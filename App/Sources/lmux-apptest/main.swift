@@ -85,6 +85,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runScrollback()
             } else if args.contains("--gpu-idle") || args.contains("--gpu-idle-control") {
                 code = await runGpuIdle(control: args.contains("--gpu-idle-control"))
+            } else if args.contains("--liquid-glass") {
+                code = await runLiquidGlass()
             } else if args.contains("--codex-real-restore") {
                 code = await runCodexRealRestore()
             } else if args.contains("--codex-real") {
