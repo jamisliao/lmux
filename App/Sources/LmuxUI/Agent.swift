@@ -216,6 +216,8 @@ extension LmuxController {
             return
         }
         apply(t, to: pane, focused: focused)
+        pane.agent.recordToolEvent(e)
+        model.telemetryStore?.noteHookUpdate(for: pane)
     }
 
     /// Badge, row detail, bell list and the one notification for a state transition.
