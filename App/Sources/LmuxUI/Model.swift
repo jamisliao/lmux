@@ -114,9 +114,6 @@ public final class Pane: Identifiable {
             let presentation = AgentPresentation(agent)
             if presentation != agentPresentation { agentPresentation = presentation }
             if agent.state != oldValue.state { agentStateChanged() }
-            if agent != oldValue {
-                workspace?.model?.telemetryStore?.noteHookUpdate(for: self)
-            }
         }
     }
     /// Last main-agent tool name while running.
