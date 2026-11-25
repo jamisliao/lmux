@@ -89,6 +89,8 @@ public final class SettingsModel {
     public var codexFound = false
     public var codexHooksInstalled = false
     public var codexTrust: CodexHookInstaller.Trust = .notInstalled
+    public var agyFound = false
+    public var agyHooksInstalled = false
     public var cmuxFound = false
     @ObservationIgnored lazy var families: [String] = LmuxFonts.families()
     @ObservationIgnored var palettes: [String: ThemePalette] = [:]
@@ -130,6 +132,8 @@ public final class SettingsModel {
         codexHooksInstalled = CodexHooksSetup.isInstalled()
         codexFound = codexHooksInstalled || CodexHookInstaller.isInstalled()
         codexTrust = codexHooksInstalled ? CodexHooksSetup.trust() : .notInstalled
+        agyHooksInstalled = AgyHooksSetup.isInstalled()
+        agyFound = agyHooksInstalled || AgyHookInstaller.isInstalled()
     }
 
     func palette(_ name: String) -> ThemePalette? {
@@ -546,6 +550,12 @@ struct GeneralTab: View {
         return "Installed: states, alerts and History work."
     }
 
+    private var agyStatus: String {
+        model.agyHooksInstalled
+            ? "Installed: states, alerts and resume work."
+            : "Not installed: rows can’t show what Antigravity is doing."
+    }
+
     var body: some View {
         Form {
             Section {
@@ -606,6 +616,23 @@ struct GeneralTab: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Codex hooks")
                             Text(codexStatus).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if model.agyFound {
+                    LabeledContent {
+                        HStack {
+                            if model.agyHooksInstalled {
+                                Button("Uninstall") { model.controller?.presentHooksSheet(install: false, agent: .agy) }
+                            }
+                            Button(model.agyHooksInstalled ? "Update" : "Install") {
+                                model.controller?.presentHooksSheet(install: true, agent: .agy)
+                            }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Antigravity hooks")
+                            Text(agyStatus).font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                     }
                 }
