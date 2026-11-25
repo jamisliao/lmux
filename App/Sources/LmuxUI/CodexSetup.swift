@@ -52,10 +52,12 @@ extension LmuxController {
             }
             return
         }
-        guard !defaults.bool(forKey: CodexHooksSetup.onboardingDoneKey), CodexHookInstaller.isInstalled() else { return }
+        guard !defaults.bool(forKey: CodexHooksSetup.onboardingDoneKey), CodexHookInstaller.isInstalled() else {
+            return offerAgyHooksIfNeeded()
+        }
         if CodexHooksSetup.isInstalled(hooksPath: path) {
             defaults.set(true, forKey: CodexHooksSetup.onboardingDoneKey)
-            return
+            return offerAgyHooksIfNeeded()
         }
         presentWhenWindowIsUp { $0.presentHooksSheet(install: true, firstRun: true, agent: .codex) }
     }
