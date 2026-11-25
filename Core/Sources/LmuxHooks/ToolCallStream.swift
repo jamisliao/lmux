@@ -10,13 +10,13 @@ public enum ToolCategory: String, Sendable, Equatable, CaseIterable {
     public static func from(name: String) -> ToolCategory {
         let n = name.trimmingCharacters(in: .whitespaces).lowercased()
         switch n {
-        case "read", "view":
+        case "read", "view", "read_file", "view_file", "list_dir", "list_permissions":
             return .read
-        case "edit", "write", "multiedit", "notebookedit":
+        case "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content":
             return .edit
-        case "bash", "run":
+        case "bash", "run", "run_command":
             return .bash
-        case "grep", "glob", "search", "websearch", "webfetch", "toolsearch", "searchtools":
+        case "grep", "glob", "search", "websearch", "webfetch", "toolsearch", "searchtools", "grep_search", "find_by_name", "search_web", "read_url_content":
             return .search
         default:
             return .other

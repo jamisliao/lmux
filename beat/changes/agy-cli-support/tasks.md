@@ -159,29 +159,29 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Dual-format camelCase parsing + event normalization (`PostToolUse`+non-empty `error` → `.postToolUseFailure`; `Stop`+`ERROR` → `.stopFailure`; `Stop`+`USER_CANCELED`/`USER_CANCELLED` → `.interrupt`)
   - PascalCase argument extraction in `HookEvent.argument(...)` and Antigravity `snake_case` mappings in `ToolCategory.from(name:)`.
 
-- [ ] **Step 1: Write failing payload & tool stream tests in `Core/Tests/LmuxHooksTests/AgyPayloadTests.swift`**
+- [x] **Step 1: Write failing payload & tool stream tests in `Core/Tests/LmuxHooksTests/AgyPayloadTests.swift`**
   - Parse realistic Antigravity JSON payloads for all 6 events (`SessionStart`, `PreInvocation` with `invocationNum: 0`, `PostInvocation`, `PreToolUse` with `toolCall: {id, name, args}`, `PostToolUse` with/without `error`, `Stop` with `"ERROR"`, `"error"`, `"USER_CANCELED"`, `"NO_TOOL_CALL"`, `"model_stop"`, and empty/whitespace `"error": "   "`).
   - Test malformed/type-confused payloads (`toolCall: "bad"`, `args: []`, `invocationNum: false`, `error: "   "`) decode safely without crashing or setting `invocationNum = 0`.
   - Assert `sessionID`, `transcriptPath`, `model`, `toolName`, `toolUseID`, `toolArgument` (`CommandLine`, `AbsolutePath`, `TargetFile`, `Query`, `query`, `Url`), `invocationNum`, and normalized `kind`.
   - Assert `ToolCategory.from(name:)` classifies Antigravity tools (`run_command`, `read_file`, `view_file`, `edit_file`, `write_to_file`, `replace_file_content`, `grep_search`, `find_by_name`, `list_dir`, `search_web`, `read_url_content`).
   - Assert `ToolCallStream` records `PreToolUse` + `PostToolUse(error: "exit status 1")` as `.failed` (matched by `toolUseID`).
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `swift test --package-path Core --filter AgyPayloadTests`
   - Expected: FAIL (`missingEventName` on camelCase payloads, missing `.preInvocation`, wrong `ToolCategory`).
 
-- [ ] **Step 3: Implement normalization and metadata extraction in `HookEvent.swift`, `ToolCallStream.swift`, and compile stub in `AgentState.swift`**
+- [x] **Step 3: Implement normalization and metadata extraction in `HookEvent.swift`, `ToolCallStream.swift`, and compile stub in `AgentState.swift`**
   - Add `.preInvocation`, `.postInvocation`, and `invocationNum: Int?` (with `CFGetTypeID(num) != CFBooleanGetTypeID()` guard) to `HookEvent`.
   - Add camelCase fallbacks, trim/filter empty `error` strings to `nil`, and normalize `PostToolUse`+error / `Stop`+`terminationReason`.
   - Extend `HookEvent.argument(_:toolName:)` with Antigravity PascalCase keys (`CommandLine` with `collapseIfUnclosed`, path keys with basename extraction, search/URL keys).
   - Extend `ToolCategory.from(name:)` in `ToolCallStream.swift` with Antigravity `snake_case` tool names.
   - Add `case .preInvocation, .postInvocation: break` in `AgentState.swift` so `Core` compiles cleanly.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   - Run: `swift test --package-path Core --filter "AgyPayloadTests|EventParsingTests|ToolCallStreamTests"`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   - `git add Core/Sources/LmuxHooks/HookEvent.swift Core/Sources/LmuxHooks/ToolCallStream.swift Core/Sources/LmuxHooks/AgentState.swift Core/Tests/LmuxHooksTests/AgyPayloadTests.swift && git commit -m "feat(hooks): parse Antigravity camelCase payloads and tool metadata"`
 
 ---

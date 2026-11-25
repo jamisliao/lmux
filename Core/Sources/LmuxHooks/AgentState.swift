@@ -154,6 +154,8 @@ public struct PaneAgent: Sendable, Equatable {
             if e.source != "compact" { reset() }
         case .sessionEnd:
             reset()
+        case .preInvocation, .postInvocation:
+            break
         case .userPromptSubmit:
             state = .running
             blockingAgent = nil
