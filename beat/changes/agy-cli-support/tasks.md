@@ -236,7 +236,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - `AgyCommand.isResume(_ argv: [String], session: String) -> Bool`
   - Exhaustive `switch agent` in `Persistence.swift:resumeCommand` re-parsing saved `.agy` commands safely.
 
-- [ ] **Step 1: Write failing tests in `App/Sources/lmux-apptest/Agy.swift` (`agyCommandChecks`) and register `--agy` in `main.swift`**
+- [x] **Step 1: Write failing tests in `App/Sources/lmux-apptest/Agy.swift` (`agyCommandChecks`) and register `--agy` in `main.swift`**
   - Test `AgyCommand.resume`:
     1. `argv: nil` → `"agy --resume <id>"`.
     2. Preserves safe flags: `--model`, `--mode`, `--effort`, `--agent`, `--add-dir` (repeatable), `--project`, `--sandbox`, `--dangerously-skip-permissions`, `--settings /path/to/file.json` (and `--settings=/path/to/file.json`).
@@ -245,19 +245,19 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Test `Persistence.swift:resumeCommand(_:saved:agent: .agy)`: valid saved command, mismatched session ID, shell-injection string (`rm -rf / ; agy --resume <id>`), `VAR=val` prefix, ANSI escapes, and non-UUID session ID.
   - Test `HookClient.replayable` rejects `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `ANTIGRAVITY_TOKEN`.
 
-- [ ] **Step 2: Run build to verify it fails**
+- [x] **Step 2: Run build to verify it fails**
   - Run: `swift build --package-path App --product lmux-apptest`
   - Expected: FAIL (`AgyCommand` not defined).
 
-- [ ] **Step 3: Create `App/Sources/LmuxUI/AgyCommand.swift` and update `App/Sources/LmuxUI/Persistence.swift`**
+- [x] **Step 3: Create `App/Sources/LmuxUI/AgyCommand.swift` and update `App/Sources/LmuxUI/Persistence.swift`**
   - Implement `AgyCommand.resume(argv:sessionID:) -> String` and `AgyCommand.isResume(_:session:) -> Bool` mirroring `CodexCommand.swift`, with trimmed path-only `--settings` filter, `ClaudeCommand.hasControlCharacter` guard, `lastPathComponent == "agy"` check, and `ClaudeCommand.shellQuote`.
   - Update `Persistence.swift:resumeCommand` to exhaustive `switch agent` re-parsing saved `.agy` commands via `hasControlCharacter` + `shellWords` + `AgyCommand.isResume` + `AgyCommand.resume`.
 
-- [ ] **Step 4: Build and run `--agy` tests**
+- [x] **Step 4: Build and run `--agy` tests**
   - Run: `swift build --package-path App --product lmux-apptest && LMUX_STATE_DIR=$(mktemp -d) App/.build/debug/lmux-apptest --agy`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   - `git add App/Sources/LmuxUI/AgyCommand.swift App/Sources/LmuxUI/Persistence.swift App/Sources/lmux-apptest/Agy.swift App/Sources/lmux-apptest/main.swift && git commit -m "feat(resume): add AgyCommand safe resume builder and Persistence routing"`
 
 ---
