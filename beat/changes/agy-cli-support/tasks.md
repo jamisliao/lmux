@@ -374,16 +374,16 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Claude-only guards (`pane.agentKind == .claude`) on hover rewind/edit (`editable`, `bar`, Undo Send) in `MessageActions.swift` and `Rewind.swift`.
   - `.agy` guards on `MessageActions.swift:refreshTurns` and `loadTurns` so Antigravity `transcript.jsonl` is never fed to Claude's `TranscriptIndex`.
 
-- [ ] **Step 1: Update `App/Sources/LmuxUI/MessageActions.swift` and `App/Sources/LmuxUI/Rewind.swift`**
+- [x] **Step 1: Update `App/Sources/LmuxUI/MessageActions.swift` and `App/Sources/LmuxUI/Rewind.swift`**
   - Update `foregroundName`, `runningProcess`, and `copyOriginal` with exhaustive `switch pane.agentKind`.
   - Gate hover rewind/edit (`editable`, `bar`, Undo Send) in `MessageActions.swift` and `Rewind.swift` on `pane.agentKind == .claude`.
   - Guard `refreshTurns` and `loadTurns` in `MessageActions.swift` to return early when `pane.agentKind == .agy`.
 
-- [ ] **Step 2: Build `App`**
+- [x] **Step 2: Build `App`**
   - Run: `swift build --package-path App`
   - Expected: Build succeeds cleanly.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
   - `git add App/Sources/LmuxUI/MessageActions.swift App/Sources/LmuxUI/Rewind.swift && git commit -m "refactor(ui): guard MessageActions and Rewind for Antigravity panes"`
 
 ---
