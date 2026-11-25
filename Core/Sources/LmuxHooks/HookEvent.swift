@@ -47,6 +47,9 @@ public struct HookEvent: Sendable, Equatable {
         case interrupt = "Interrupt"
         /// After a compaction (Codex, and Claude Code 2.1.318).
         case postCompact = "PostCompact"
+        /// Antigravity: before/after a model invocation within a turn.
+        case preInvocation = "PreInvocation"
+        case postInvocation = "PostInvocation"
         case unknown
     }
 
@@ -89,6 +92,8 @@ public struct HookEvent: Sendable, Equatable {
     public var backgroundSubagentIDs: [String]?
     /// Model identifier reported in hook payloads (e.g. SessionStart `model`).
     public var model: String?
+    /// Antigravity `invocationNum` (0-indexed within a turn).
+    public var invocationNum: Int?
     /// Wall clock (unix ns) when lmux-hook started, if sent.
     public var sentAtNanos: UInt64?
     /// Wall clock (unix ns) when the server parsed the line.
@@ -118,30 +123,39 @@ public struct HookEvent: Sendable, Equatable {
         self.kind = Kind(rawValue: name) ?? .unknown
     }
 
-    /// Builds an event from an already-decoded hook payload (the JSON Claude Code writes to stdin).
+    /// Builds an event from an already-decoded hook payload (the JSON Claude Code / Codex / Antigravity writes to stdin).
     public init(paneID: String, payload: [String: Any]) throws {
-        guard let name = payload["hook_event_name"] as? String, !name.isEmpty else {
+        let rawName = (payload["hook_event_name"] as? String) ?? (payload["hookEventName"] as? String)
+        guard let name = rawName, !name.isEmpty else {
             throw ParseError.missingEventName
         }
         self.init(paneID: paneID, name: name)
         func s(_ k: String) -> String? { payload[k] as? String }
-        sessionID = s("session_id")
-        transcriptPath = s("transcript_path")
+        let toolCall = payload["toolCall"] as? [String: Any]
+        sessionID = s("session_id") ?? s("conversationId")
+        transcriptPath = s("transcript_path") ?? s("transcriptPath")
         cwd = s("cwd")
         agentID = s("agent_id")
         agentType = s("agent_type")
         notificationType = s("notification_type")
         message = s("message")
-        toolName = s("tool_name")
-        toolArgument = Self.argument(payload["tool_input"] as? [String: Any], toolName: toolName)
-        toolUseID = s("tool_use_id")
+        toolName = s("tool_name") ?? (toolCall?["name"] as? String)
+        let rawInput = (payload["tool_input"] as? [String: Any]) ?? (toolCall?["args"] as? [String: Any])
+        toolArgument = Self.argument(rawInput, toolName: toolName)
+        toolUseID = s("tool_use_id") ?? (toolCall?["id"] as? String)
         source = s("source")
         reason = s("reason")
         stopHookActive = payload["stop_hook_active"] as? Bool
         lastAssistantMessage = s("last_assistant_message")
         prompt = s("prompt")
-        errorType = s("error") ?? s("error_type")
+        if let rawErr = s("error") ?? s("error_type") {
+            let trimmed = rawErr.trimmingCharacters(in: .whitespacesAndNewlines)
+            errorType = trimmed.isEmpty ? nil : trimmed
+        }
         permissionMode = s("permission_mode")
+        if let num = payload["invocationNum"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            invocationNum = num.intValue
+        }
         if let tasks = payload["background_tasks"] as? [Any] {
             backgroundSubagentIDs = tasks.compactMap { item in
                 guard let task = item as? [String: Any], task["type"] as? String == "subagent",
@@ -150,7 +164,17 @@ public struct HookEvent: Sendable, Equatable {
                 return id
             }
         }
-        model = s("model")
+        model = s("model") ?? s("modelName")
+
+        if kind == .postToolUse, errorType != nil {
+            kind = .postToolUseFailure
+        } else if kind == .stop, let term = s("terminationReason")?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+            switch term {
+            case "ERROR": kind = .stopFailure
+            case "USER_CANCELED", "USER_CANCELLED": kind = .interrupt
+            default: break
+            }
+        }
     }
 
     /// The one-line gist of a tool call: Bash's command, a file's name, a search pattern, SendMessage recipient, etc.
@@ -203,14 +227,16 @@ public struct HookEvent: Sendable, Equatable {
         }
 
         let stringKeys = [
-            "command", "file_path", "notebook_path", "path", "pattern", "url",
-            "query", "description", "prompt", "subject", "title", "name",
+            "command", "CommandLine",
+            "file_path", "notebook_path", "path", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchDirectory", "SearchPath",
+            "pattern", "Pattern", "url", "Url",
+            "query", "Query", "description", "prompt", "subject", "title", "name",
             "summary", "message", "content_id", "pageId", "channel_id", "taskId", "id",
         ]
         for k in stringKeys {
             guard let raw = input[k] as? String else { continue }
-            var v = oneLine(raw, collapseIfUnclosed: k == "command")
-            if k.hasSuffix("_path") || k == "path" {
+            var v = oneLine(raw, collapseIfUnclosed: k == "command" || k == "CommandLine")
+            if k.hasSuffix("_path") || k == "path" || k.hasSuffix("Path") || k.hasSuffix("Directory") || k == "TargetFile" {
                 let last = (v as NSString).lastPathComponent
                 if !last.isEmpty { v = last }
             }
