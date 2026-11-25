@@ -65,6 +65,16 @@ extension LmuxController {
         }
     }
 
+    func openScopedGitPreview(_ file: URL, from snapshot: GitDiffSnapshot, workspace: Workspace?) {
+        guard let workspace, model.selected === workspace,
+              let cwd = workspace.focusedPane?.cwd ?? workspace.panes.first?.cwd,
+              GitDiffService.sameDirectory(snapshot.cwd, cwd),
+              GitDiffService.sameDirectory(model.gitDiffService.snapshot.cwd, cwd),
+              let root = snapshot.previewRoot, root == model.gitDiffService.snapshot.previewRoot,
+              PreviewTarget.openContainedFile(url: file, inRoot: root) != nil else { return }
+        openInInspectorPreview(file, workspace: workspace, approvedRoot: root)
+    }
+
     /// 跳出開啟選單，執行使用者選的項目。
     func showOpenMenu(_ file: URL, pane: Pane, view: SurfaceView?) {
         guard isLivePane(pane) else { return }

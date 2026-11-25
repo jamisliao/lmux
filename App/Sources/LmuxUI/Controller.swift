@@ -197,6 +197,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         if model.telemetryStore == nil {
             model.telemetryStore = AgentTelemetryStore()
         }
+        model.gitDiffService.observeActiveWorktree { [weak model] in
+            model?.inspectorVisible == true && model?.inspectorTab == .diff
+        }
         previewCoordinator.onFileChange = { [weak self] newURL in
             guard let self,
                   let wsID = self.previewCoordinator.workspaceID ?? self.model.selectedID else { return }

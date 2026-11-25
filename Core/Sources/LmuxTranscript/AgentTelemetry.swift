@@ -5,6 +5,7 @@ public struct AgentTelemetrySnapshot: Sendable, Equatable {
     public var turnCount: Int
     public var contextUsedTokens: Int
     public var contextLimitTokens: Int
+    public internal(set) var hasReportedContextLimit = false
     public var inputTokens: Int
     public var outputTokens: Int
     public var cacheCreationTokens: Int

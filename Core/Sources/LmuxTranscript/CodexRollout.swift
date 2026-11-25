@@ -252,7 +252,6 @@ public final class CodexRollout: @unchecked Sendable {
         var threadName: String?
         var recs: [Rec] = []
         var telemetry = AgentTelemetrySnapshot()
-        var hasAuthoritativeContextWindow = false
         var firstTimestamp: Date?
         var lastTimestamp: Date?
         nonisolated(unsafe) static let iso: ISO8601DateFormatter = {
@@ -278,6 +277,16 @@ public final class CodexRollout: @unchecked Sendable {
             }
         }
 
+        private mutating func recordModel(_ model: String) {
+            if let previous = telemetry.model, previous != model {
+                telemetry.hasReportedContextLimit = false
+            }
+            telemetry.model = model
+            if !telemetry.hasReportedContextLimit {
+                telemetry.contextLimitTokens = ModelPricing.contextLimit(for: model)
+            }
+        }
+
         mutating func consume(_ o: [String: Any], _ range: Range<Int>) {
             let ts = o["timestamp"] as? String
             if let ts, let d = Self.iso.date(from: ts) ?? ISO8601DateFormatter().date(from: ts) {
@@ -291,30 +300,18 @@ public final class CodexRollout: @unchecked Sendable {
                 meta.cliVersion = meta.cliVersion ?? (p["cli_version"] as? String)
                 if let b = (p["git"] as? [String: Any])?["branch"] as? String, !b.isEmpty { meta.gitBranch = b }
                 if let s = p["source"] as? [String: Any], s["subagent"] != nil { meta.isSubagent = true }
-                if let m = p["model"] as? String {
-                    if !hasAuthoritativeContextWindow || telemetry.model != m {
-                        if telemetry.model != m { hasAuthoritativeContextWindow = false }
-                        telemetry.contextLimitTokens = ModelPricing.contextLimit(for: m)
-                    }
-                    telemetry.model = m
-                }
+                if let model = p["model"] as? String { recordModel(model) }
                 return
             }
             if o["type"] as? String == "turn_context", let p = o["payload"] as? [String: Any] {
-                if let m = p["model"] as? String {
-                    if !hasAuthoritativeContextWindow || telemetry.model != m {
-                        if telemetry.model != m { hasAuthoritativeContextWindow = false }
-                        telemetry.contextLimitTokens = ModelPricing.contextLimit(for: m)
-                    }
-                    telemetry.model = m
-                }
+                if let model = p["model"] as? String { recordModel(model) }
                 return
             }
             if p?["type"] as? String == "token_count", let info = p?["info"] as? [String: Any] {
                 let limit = ModelPricing.clampedTokenCount(info["model_context_window"])
                 if limit > 0 {
                     telemetry.contextLimitTokens = limit
-                    hasAuthoritativeContextWindow = true
+                    telemetry.hasReportedContextLimit = true
                 }
                 if let usage = info["last_token_usage"] as? [String: Any] {
                     let input = ModelPricing.clampedTokenCount(usage["input_tokens"])
