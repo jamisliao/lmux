@@ -39,7 +39,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - `HookInstaller.command(hookPath:argument:event:style:) -> String` (shell-quoting `hookPath`, `argument`, and `event`)
   - Flat vs grouped support in `install`, `uninstall`, `status`, `planInstall`, `planUninstall`, `Kept(original:target:)`.
 
-- [ ] **Step 1: Write failing tests in `Core/Tests/LmuxHooksTests/AgyInstallerTests.swift`**
+- [x] **Step 1: Write failing tests in `Core/Tests/LmuxHooksTests/AgyInstallerTests.swift`**
   - Test installing a `.agyLifecycle` target (`rootKey: "lmux"`) into:
     1. An empty/nil file (creates `{"lmux": { ... }}` with flat arrays for `SessionStart`/`PreInvocation`/`PostInvocation`/`Stop` and `{"matcher": "*", "hooks": [...]}` for `PreToolUse`/`PostToolUse`).
     2. A realistic `~/.gemini/config/hooks.json` containing foreign groups (`secret-and-env-guard`, `orca-status`), asserting foreign bytes are untouched and diff only adds `"lmux"`.
@@ -50,20 +50,20 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
     1. With `LMUX_PANE_ID` unset AND with non-existent `hookPath`: exits `0`, prints exact `{"decision":"allow"}\n` for `PreToolUse` (NEVER `"auto_approve"`) and `{}\n` for all other 5 events.
     2. With `LMUX_PANE_ID` set pointing to a mock executable: confirms `exec` replaces `sh`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `swift test --package-path Core --filter AgyInstallerTests`
   - Expected: FAIL (compile error: `GroupStyle`, `rootKey`, `style` do not exist).
 
-- [ ] **Step 3: Implement minimal changes in `Core/Sources/LmuxHooks/HookInstaller.swift`**
+- [x] **Step 3: Implement minimal changes in `Core/Sources/LmuxHooks/HookInstaller.swift`**
   - Add `GroupStyle` enum and `rootKey`/`style` properties with backward-compatible defaults on `HookInstaller.Target`.
   - Add `command(hookPath:argument:event:style:)` (single-quote escaping `hookPath`, `argument`, and `event`), `desired(for:hookPath:target:)`, and `isFlatEvent(_:target:)`.
   - Parameterize `containsLmux(_:flat:)`, `strip(_:_:flat:)`, `removeLmux(_:event:target:keepEmpty:)`, `status(of:target:)`, `document(_:events:target:)`, `Kept.init(original:target:)`, `planUninstall`, `uninstall`, and `InstallError.description` to use `target.rootKey` and `target.style`.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   - Run: `swift test --package-path Core --filter "AgyInstallerTests|InstallerTests|CodexTests"`
   - Expected: PASS (new tests + zero regression on Claude/Codex installer tests).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   - `git add Core/Sources/LmuxHooks/HookInstaller.swift Core/Tests/LmuxHooksTests/AgyInstallerTests.swift && git commit -m "feat(hooks): generalize HookInstaller.Target with rootKey and GroupStyle"`
 
 ---
