@@ -6,7 +6,7 @@ Native macOS terminal multiplexer built directly on Swift/AppKit/libghostty (`Ap
 
 ```mermaid
 graph LR
-  CLI["Claude Code / Codex CLI"] -->|Hook Socket| Hooks["Core/LmuxHooks"]
+  CLI["Claude Code / Codex CLI / Antigravity"] -->|Hook Socket| Hooks["Core/LmuxHooks"]
   CLI -->|Append JSONL| Transcript["Core/LmuxTranscript"]
   Sessions["Core/LmuxSessions"] -->|Search / Archive| AppUI
   Hooks -->|State + Live Tools| AppUI["App/LmuxUI"]
@@ -22,7 +22,7 @@ graph LR
 
 | Module | Purpose | Docs / Reference |
 |---|---|---|
-| `Core/LmuxHooks` | Hook IPC socket, Codex/Claude state machine & live tool stream | [HookEvent.swift](../Core/Sources/LmuxHooks/HookEvent.swift) |
+| `Core/LmuxHooks` | Hook IPC socket, Claude/Codex/Antigravity state machine & live tool stream | [README.md](../Core/Sources/LmuxHooks/README.md) |
 | `Core/LmuxTranscript` | Incremental Claude JSONL & Codex rollout parser (turns, usage telemetry) | [FORMAT.md](../Core/Sources/LmuxTranscript/FORMAT.md) |
 | `Core/LmuxSessions` | SQLite session FTS index & archive cleanup protection | [SessionIndex.swift](../Core/Sources/LmuxSessions/SessionIndex.swift) |
 | `App/LmuxTokens` | Dual-theme Liquid Glass colors, typography, layout & contrast tokens | [App README](../App/README.md) |

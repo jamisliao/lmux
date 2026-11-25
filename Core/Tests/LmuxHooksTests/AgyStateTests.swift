@@ -72,6 +72,7 @@ import Testing
         let tErr = agent.handle(errStop, focused: false)
         #expect(agent.state == .done)
         #expect(tErr.alert == .failed(errorType: nil))
+        #expect(tErr.notify == .failed(errorType: nil))
 
         agent.handle(try agyEvent(#"{"hookEventName":"PreInvocation","conversationId":"c1","invocationNum":0}"#), focused: false)
         #expect(agent.state == .running)
@@ -80,5 +81,29 @@ import Testing
         #expect(agent.state == .idle)
         #expect(tCancel.alert == nil)
         #expect(tCancel.notify == nil)
+    }
+
+    // @scenario: Antigravity 多輪工具迴圈執行與正常結束的狀態轉換
+    @Test func stopWithFullyIdleFalseKeepsRunningAndDelaysNotification() throws {
+        var agent = PaneAgent()
+        agent.handle(try agyEvent(#"{"hookEventName":"PreInvocation","conversationId":"c1","invocationNum":0}"#), focused: false)
+        agent.handle(try agyEvent(#"{"hookEventName":"PreToolUse","conversationId":"c1","stepIdx":1,"toolCall":{"name":"run_command","args":{"CommandLine":"bg-job"}}}"#), focused: false)
+        #expect(agent.state == .running)
+        #expect(agent.toolStream.entries.count == 1)
+        #expect(agent.toolStream.entries[0].status == .running)
+
+        let partialStop = try agyEvent(#"{"hookEventName":"Stop","conversationId":"c1","terminationReason":"model_stop","fullyIdle":false}"#)
+        let tMid = agent.handle(partialStop, focused: false)
+        #expect(agent.state == .running)
+        #expect(tMid.alert == nil)
+        #expect(tMid.notify == nil)
+        #expect(agent.toolStream.entries[0].status == .running)
+
+        let finalStop = try agyEvent(#"{"hookEventName":"Stop","conversationId":"c1","terminationReason":"model_stop","fullyIdle":true}"#)
+        let tEnd = agent.handle(finalStop, focused: false)
+        #expect(agent.state == .done)
+        #expect(tEnd.alert == .done(lastMessage: nil))
+        #expect(tEnd.notify == .done(lastMessage: nil))
+        #expect(agent.toolStream.entries[0].status == .succeeded)
     }
 }

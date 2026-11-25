@@ -34,6 +34,7 @@ public enum ToolStatus: String, Sendable, Equatable {
 public struct ToolCallEntry: Sendable, Equatable, Identifiable {
     public var id: String
     public var toolUseID: String?
+    public var stepIndex: Int?
     public var name: String
     public var category: ToolCategory
     public var argument: String?
@@ -49,10 +50,12 @@ public struct ToolCallEntry: Sendable, Equatable, Identifiable {
         status: ToolStatus = .running,
         startedAtNanos: UInt64,
         durationMs: Int? = nil,
-        toolUseID: String? = nil
+        toolUseID: String? = nil,
+        stepIndex: Int? = nil
     ) {
         self.id = id
         self.toolUseID = toolUseID
+        self.stepIndex = stepIndex
         self.name = name
         self.category = category
         self.argument = argument
@@ -106,7 +109,8 @@ public struct ToolCallStream: Sendable, Equatable {
                 argument: event.toolArgument,
                 status: .running,
                 startedAtNanos: nowNanos,
-                toolUseID: rawID
+                toolUseID: rawID,
+                stepIndex: event.stepIdx
             )
             entries.append(entry)
             if entries.count > Self.cap {
@@ -122,8 +126,18 @@ public struct ToolCallStream: Sendable, Equatable {
                     return entries.lastIndex(where: { $0.status == .running && ($0.toolUseID == uid || $0.id == uid) })
                         ?? entries.lastIndex(where: { $0.toolUseID == uid || $0.id == uid })
                 }
+                if let step = event.stepIdx {
+                    if let hit = entries.lastIndex(where: { $0.status == .running && $0.stepIndex == step })
+                        ?? entries.lastIndex(where: { $0.stepIndex == step }) {
+                        return hit
+                    }
+                }
                 if let name = event.toolName {
-                    return entries.lastIndex(where: { $0.status == .running && $0.name.caseInsensitiveCompare(name) == .orderedSame })
+                    return entries.lastIndex(where: {
+                        $0.status == .running
+                            && ($0.stepIndex == nil || event.stepIdx == nil || $0.stepIndex == event.stepIdx)
+                            && $0.name.caseInsensitiveCompare(name) == .orderedSame
+                    })
                 }
                 return entries.lastIndex(where: { $0.status == .running })
             }()
@@ -139,7 +153,7 @@ public struct ToolCallStream: Sendable, Equatable {
             return
         }
 
-        if kind == .interrupt || (!event.isSubagent && (kind == .stop || kind == .stopFailure)) {
+        if kind == .interrupt || (!event.isSubagent && ((kind == .stop && event.fullyIdle != false) || kind == .stopFailure)) {
             let finalStatus: ToolStatus = kind == .interrupt ? .interrupted : (kind == .stopFailure ? .failed : .succeeded)
             finalizeRunning(as: finalStatus, at: nowNanos)
             return

@@ -27,9 +27,9 @@
   場景: 在非 lmux 環境執行 Antigravity Hook 時快速輸出合法 JSON 並退出
     假設 **Antigravity** 的 `"lmux"` Hook 已安裝於全域設定檔
     而且 目前執行環境不在 lmux 的 **終端機 tab** 內
-    當 **Antigravity** 觸發 `PreToolUse` 事件
-    那麼 Hook 指令在純 Shell 路徑即輸出允許交由預設政策決定的 JSON 並以成功碼結束
-    當 **Antigravity** 觸發 `Stop` 或其他非工具前置事件
+    當 **Antigravity** 觸發 `PreToolUse` 或 `Stop` 事件
+    那麼 Hook 指令在純 Shell 路徑即輸出含 `decision` 的放行 JSON 並以成功碼結束
+    當 **Antigravity** 觸發 `SessionStart`、`PreInvocation`、`PostInvocation` 或 `PostToolUse` 事件
     那麼 Hook 指令輸出空 JSON 物件並以成功碼結束
 
   @behavior @happy-path
@@ -45,10 +45,10 @@
 
   @behavior @happy-path
   # @covered-by: Core/Tests/LmuxHooksTests/AgyStateTests.swift
-  場景: Antigravity 提出問題或權限請求時顯示待輸入，作答後恢復進行中
+  場景: Antigravity 提出問題或權限請求時顯示等待回應，作答後恢復進行中
     假設 一個 **終端機 tab** 正在執行 **Antigravity** 且目前為進行中
     當 **Antigravity** 呼叫向使用者提問的工具
-    那麼 這個 **tab** 轉為待輸入（提問）狀態並觸發待輸入提醒
+    那麼 這個 **tab** 轉為**等待回應**（提問）狀態並觸發**等待回應**提醒
     當 該提問工具完成並回報結果
     那麼 這個 **tab** 恢復為進行中狀態
 
@@ -69,7 +69,7 @@
     當 該工具結束事件攜帶非空錯誤訊息
     那麼 **Agent 遙測** 的工具呼叫串流將該筆紀錄標記為失敗而非成功
 
-  @behavior @happy-path
+  @e2e @happy-path
   # @covered-by: App/Sources/lmux-apptest/Agy.swift
   場景: 重啟 lmux 時以安全旗標自動恢復 Antigravity 對話
     假設 一個 **終端機 tab** 以模型與權限模式旗標啟動 **Antigravity** 並綁定對話識別碼

@@ -212,7 +212,7 @@ import Testing
             proc.waitUntilExit()
             #expect(proc.terminationStatus == 0)
             let stdout = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            if event == "PreToolUse" {
+            if event == "PreToolUse" || event == "Stop" {
                 #expect(stdout == "{\"decision\":\"allow\"}\n")
                 #expect(!stdout.contains("auto_approve"))
             } else {
@@ -295,6 +295,29 @@ import Testing
         try HookInstaller.apply(planOut, pristineDirectory: pristine)
         #expect(!FileManager.default.fileExists(atPath: hooksFile))
         #expect(!AgyHookInstaller.isComplete(hooksPath: hooksFile))
+    }
+
+    @Test func disabledGroupAndSwappedEventCommandsAreReportedNotHealthy() throws {
+        let installed = try HookInstaller.install(into: nil, hookPath: hookPath, target: target)
+        let disabled = installed.replacingOccurrences(of: "\"lmux\": {", with: "\"lmux\": {\n    \"enabled\": false,")
+        let disabledStatus = try HookInstaller.status(of: disabled, target: target)
+        #expect(disabledStatus.isDisabled)
+        #expect(!disabledStatus.isComplete)
+        #expect(disabledStatus.commands.isEmpty)
+        #expect(disabledStatus.missingEvents == agyEvents)
+
+        let preCmd = HookInstaller.command(hookPath: hookPath, argument: "agy", event: "PreToolUse", style: .agyLifecycle)
+        let stopCmd = HookInstaller.command(hookPath: hookPath, argument: "agy", event: "Stop", style: .agyLifecycle)
+        let swapped = installed
+            .replacingOccurrences(of: "agy PreToolUse;", with: "__TMP_STOP__")
+            .replacingOccurrences(of: "agy Stop;", with: "agy PreToolUse;")
+            .replacingOccurrences(of: "__TMP_STOP__", with: "agy Stop;")
+        let swappedStatus = try HookInstaller.status(of: swapped, target: target)
+        #expect(!swappedStatus.isComplete)
+        #expect(swappedStatus.missingEvents.contains("PreToolUse"))
+        #expect(swappedStatus.missingEvents.contains("Stop"))
+        #expect(swappedStatus.commandsByEvent["PreToolUse"] == [stopCmd])
+        #expect(swappedStatus.commandsByEvent["Stop"] == [preCmd])
     }
 }
 

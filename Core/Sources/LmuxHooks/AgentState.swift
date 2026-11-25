@@ -247,6 +247,13 @@ public struct PaneAgent: Sendable, Equatable {
                 state = .running
                 break
             }
+            if e.fullyIdle == false {
+                // Antigravity: active background commands or async tasks are still running.
+                if case .needsInput = state { break }
+                blockingAgent = nil
+                state = .running
+                break
+            }
             awaitingBackgroundSubagents = false
             activeSubagents.removeAll()
             blockingAgent = nil

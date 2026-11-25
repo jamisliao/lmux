@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import LmuxHooks
 import LmuxTerminal
 import LmuxSessions
@@ -36,10 +37,12 @@ func agyCommandChecks(_ r: Report) {
     // 3. Strips one-shot, remote, unknown, positional, -- trailing, and secret/inline JSON/non-path settings
     let dirtyArgv = [
         "agy", "--model", "m1",
-        "-p", "prompt", "--print", "--prompt", "hi",
-        "-i", "img.png", "-c", "-r", "old-id", "--resume", "old-id", "--conversation", "old-id",
+        "-p", "prompt", "--print", "print prompt", "--prompt", "hi",
+        "-i", "interactive prompt", "--prompt-interactive", "start prompt",
+        "-c", "--continue", "-r", "old-id", "--resume", "old-id", "--conversation", "old-id",
+        "--print-timeout", "30s", "--disable-slash-commands",
         "--new-project", "--output-format", "json", "--input-format", "text",
-        "--json-schema", "{}", "--log-file", "/tmp/l", "--remote-control", "--remote-agent", "x",
+        "--json-schema", "{}", "--log-file", "/tmp/l", "--remote-control", "--remote-agent",
         "--api-key", "sk-secret", "--unknown-flag", "val", "positionalPrompt",
         "--settings", #"{"apiKey":"secret"}"#,
         "--settings={\"apiKey\":\"secret\"}",
@@ -54,6 +57,16 @@ func agyCommandChecks(_ r: Report) {
     r.check("strips one-shot, remote, unknown, inline/empty/non-path settings, and -- trailing",
             stripped == "agy --model m1 --resume \(id)",
             stripped)
+
+    let remoteSwitch = AgyCommand.resume(argv: ["agy", "--remote-agent", "--model", "m2"], sessionID: id)
+    r.check("--remote-agent switch does not swallow --model",
+            remoteSwitch == "agy --model m2 --resume \(id)",
+            remoteSwitch)
+
+    let printVal = AgyCommand.resume(argv: ["agy", "--print", "--model", "m3", "--effort", "high"], sessionID: id)
+    r.check("--print consumes its prompt value without keeping positional flag text",
+            printVal == "agy --effort high --resume \(id)",
+            printVal)
 
     let danglingBeforeFlag = AgyCommand.resume(argv: ["agy", "--settings", "--model", "m1"], sessionID: id)
     r.check("drops flag-like value after --settings",
@@ -141,6 +154,36 @@ func agySetupChecks(_ r: Report) {
         try mutated.write(toFile: hooksPath, atomically: true, encoding: .utf8)
         r.check("installedHookIsStale detects when 1 of 6 events is stale",
                 AgyHooksSetup.installedHookIsStale(hooksPath: hooksPath, hookBinary: bin1))
+
+        // Swapped event commands (PreToolUse <-> Stop) must be detected as both stale and incomplete
+        let swapped = text
+            .replacingOccurrences(of: "agy PreToolUse;", with: "__TMP_STOP__")
+            .replacingOccurrences(of: "agy Stop;", with: "agy PreToolUse;")
+            .replacingOccurrences(of: "__TMP_STOP__", with: "agy Stop;")
+        let swappedPath = tmp.appendingPathComponent("swapped-hooks.json").path
+        try swapped.write(toFile: swappedPath, atomically: true, encoding: .utf8)
+        r.check("installedHookIsStale detects swapped event assignments",
+                AgyHooksSetup.installedHookIsStale(hooksPath: swappedPath, hookBinary: bin1))
+        r.check("AgyHooksSetup.isInstalled rejects swapped event assignments",
+                !AgyHooksSetup.isInstalled(hooksPath: swappedPath))
+
+        // Disabled lmux group must report not installed
+        let disabled = text.replacingOccurrences(of: "\"lmux\": {", with: "\"lmux\": {\n    \"enabled\": false,")
+        let disabledPath = tmp.appendingPathComponent("disabled-hooks.json").path
+        try disabled.write(toFile: disabledPath, atomically: true, encoding: .utf8)
+        r.check("AgyHooksSetup.isInstalled rejects disabled lmux group",
+                !AgyHooksSetup.isInstalled(hooksPath: disabledPath))
+
+        // Agent-specific Move-to-Applications warning & stale-update onboarding continuation
+        r.check("moveToApplicationsMessage names the selected agent",
+                HooksSetup.moveToApplicationsMessage(for: .agy).contains("Antigravity hooks")
+                    && !HooksSetup.moveToApplicationsMessage(for: .agy).contains("Claude Code")
+                    && HooksSetup.moveToApplicationsMessage(for: .codex).contains("Codex hooks")
+                    && HooksSetup.moveToApplicationsMessage(for: .claude).contains("Claude Code hooks"))
+        r.check("onboarding continues to next agent after stale hook update sheet",
+                HooksSetup.shouldContinueOnboarding(firstRun: false, update: true)
+                    && HooksSetup.shouldContinueOnboarding(firstRun: true, update: false)
+                    && !HooksSetup.shouldContinueOnboarding(firstRun: false, update: false))
 
         let planOut = try AgyHooksSetup.planUninstall(hooksPath: hooksPath)
         r.check("AgyHooksSetup.planUninstall plans removal", planOut.changed)
@@ -243,41 +286,50 @@ func agyE2EChecks(_ r: Report, c: LmuxController) async {
     try? FileManager.default.createDirectory(atPath: (isoHooks as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
     try? foreign.write(toFile: isoHooks, atomically: true, encoding: .utf8)
 
-    if let ch = try? AgyHooksSetup.planInstall(hooksPath: isoHooks, hookBinary: hookBin) {
+    do {
+        let ch = try AgyHooksSetup.planInstall(hooksPath: isoHooks, hookBinary: hookBin)
         let diff = HooksSetup.diff(ch)
         r.check("AgyHooksSetup diff adds only lmux group", diff.contains("+\"lmux\"") || diff.contains("+  \"lmux\""))
-        try? HooksSetup.apply(ch)
+        let sheetView = HooksSheetView(install: true, diff: diff, settingsPath: isoHooks, cancelTitle: "Not Now", agent: .agy, done: { _ in })
+        let sheetHost = NSHostingView(rootView: sheetView)
+        sheetHost.frame = NSRect(x: 0, y: 0, width: 480, height: 320)
+        sheetHost.layoutSubtreeIfNeeded()
+        r.check("HooksSheetView renders non-zero frame for .agy", sheetHost.fittingSize.height > 0)
+
+        let applyErr = c.applyHooksChange(ch, install: true, agent: .agy)
+        r.check("applyHooksChange installs Antigravity hooks without error", applyErr == nil, "\(String(describing: applyErr))")
         if env["LMUX_AGY_HOOKS_PATH"] != nil {
             let sm = SettingsModel(controller: c)
-            r.check("SettingsModel reports agyFound and agyHooksInstalled after install",
-                    sm.agyFound && sm.agyHooksInstalled)
+            let settingsHost = NSHostingView(rootView: SettingsTabView(tab: .general, model: sm).frame(width: SettingsTabView.width))
+            settingsHost.layoutSubtreeIfNeeded()
+            r.check("SettingsModel & SettingsTabView reflect agyFound and agyHooksInstalled after install",
+                    sm.agyFound && sm.agyHooksInstalled && settingsHost.fittingSize.height > 0)
         }
-        if let un = try? AgyHooksSetup.planUninstall(hooksPath: isoHooks) {
-            try? HooksSetup.apply(un)
-            let afterUninstall = (try? String(contentsOfFile: isoHooks, encoding: .utf8)) ?? ""
-            r.check("AgyHooksSetup uninstall restores foreign hooks.json", afterUninstall == foreign)
-            if env["LMUX_AGY_HOOKS_PATH"] != nil {
-                let sm = SettingsModel(controller: c)
-                r.check("SettingsModel reports agyHooksInstalled == false after uninstall", !sm.agyHooksInstalled)
-            }
+        let un = try AgyHooksSetup.planUninstall(hooksPath: isoHooks)
+        let unErr = c.applyHooksChange(un, install: false, agent: .agy)
+        r.check("applyHooksChange uninstalls Antigravity hooks without error", unErr == nil, "\(String(describing: unErr))")
+        let afterUninstall = try String(contentsOfFile: isoHooks, encoding: .utf8)
+        r.check("AgyHooksSetup uninstall restores foreign hooks.json", afterUninstall == foreign)
+        if env["LMUX_AGY_HOOKS_PATH"] != nil {
+            let sm = SettingsModel(controller: c)
+            r.check("SettingsModel reports agyHooksInstalled == false after uninstall", !sm.agyHooksInstalled)
         }
-    } else {
-        r.check("AgyHooksSetup.planInstall succeeded", false)
+    } catch {
+        r.check("AgyHooksSetup install/uninstall roundtrip failed: \(error)", false)
     }
 
-    // Launch a real fake `agy` foreground process in a pane sending payloads through real `lmux-hook agy <Event>`
+    // Launch a real fake `agy` foreground process in a pane sending documented Antigravity payloads (no hookEventName) through real `lmux-hook agy <Event>`
     let sid = "01a19afa-3664-79f1-b4d9-2fd9b2ca2250"
     let dir = stateDir.appendingPathComponent("fakeagy", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let agyTranscript = dir.appendingPathComponent("agy-transcript.jsonl").path
     try? "{\"invalid\":true}\n".write(toFile: agyTranscript, atomically: true, encoding: .utf8)
 
-    func jsonPayload(_ event: String, _ extra: [String: Any] = [:]) -> String {
+    func jsonPayload(_ extra: [String: Any] = [:]) -> String {
         var o: [String: Any] = [
-            "hookEventName": event,
             "conversationId": sid,
             "transcriptPath": agyTranscript,
-            "cwd": "/tmp",
+            "workspacePaths": ["/tmp"],
         ]
         for (k, v) in extra { o[k] = v }
         return String(decoding: try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]), as: UTF8.self)
@@ -286,20 +338,20 @@ func agyE2EChecks(_ r: Report, c: LmuxController) async {
     let steps: [[(String, [String: Any])]] = [
         [
             ("SessionStart", ["modelName": "gemini-3.8-flash-high"]),
-            ("PreInvocation", ["invocationNum": 0]),
-            ("PreToolUse", ["toolCall": ["id": "q-1", "name": "ask_question", "args": ["questions": [["question": "Proceed?"]]]]]),
+            ("PreInvocation", ["invocationNum": 0, "initialNumSteps": 0]),
+            ("PreToolUse", ["stepIdx": 1, "toolCall": ["name": "ask_question", "args": ["questions": [["question": "Proceed?"]]]]]),
         ],
         [
-            ("PostToolUse", ["toolCall": ["id": "q-1", "name": "ask_question"]]),
-            ("PreInvocation", ["invocationNum": 1]),
-            ("Stop", ["terminationReason": "NO_TOOL_CALL"]),
+            ("PostToolUse", ["stepIdx": 1, "toolCall": ["name": "ask_question"]]),
+            ("PreInvocation", ["invocationNum": 1, "initialNumSteps": 2]),
+            ("Stop", ["executionNum": 1, "terminationReason": "NO_TOOL_CALL", "fullyIdle": true]),
         ],
     ]
     for (i, step) in steps.enumerated() {
         var stepScript = "#!/bin/sh\n"
         for (j, (ev, extra)) in step.enumerated() {
             let f = dir.appendingPathComponent("\(i)-\(j)-\(ev).json")
-            try? jsonPayload(ev, extra).write(to: f, atomically: true, encoding: .utf8)
+            try? jsonPayload(extra).write(to: f, atomically: true, encoding: .utf8)
             stepScript += "'\(hookBin)' agy \(ev) < '\(f.path)' > /dev/null\n"
         }
         let sFile = dir.appendingPathComponent("step\(i).sh")
@@ -358,7 +410,36 @@ func agyE2EChecks(_ r: Report, c: LmuxController) async {
     r.check("runningProcess returns Antigravity for ⌘W prompt",
             await waitFor(5) { c.runningProcess(pane) == "Antigravity" },
             c.runningProcess(pane) ?? "nil")
+    c.requestClosePane(pane)
+    let cardMsg = pane.view.overlay.card?.message.stringValue ?? ""
+    r.check("⌘W close confirmation card names Antigravity",
+            pane.view.overlay.card != nil && cardMsg.contains("Close this pane? Antigravity is still running."),
+            cardMsg)
+    pane.view.overlay.card?.cancel.performClick()
     r.check("foregroundName is Antigravity", ClaudeProcess.foregroundName(pane) == "Antigravity")
+    r.check("pane headerTitles reports Antigravity",
+            ws.headerTitles(running: ClaudeProcess.foregroundName)[pane.id] == "Antigravity")
+    let waitingTelem = c.model.telemetryStore!.display(for: pane)
+    let tracePres = InspectorTraceView.presentation(for: waitingTelem)
+    let traceHost = NSHostingView(rootView: InspectorTraceView(display: waitingTelem))
+    traceHost.frame = NSRect(x: 0, y: 0, width: 320, height: 420)
+    traceHost.layoutSubtreeIfNeeded()
+    r.check("Rendered InspectorTraceView displays active Antigravity model and tool",
+            tracePres.hasActiveAgent && tracePres.modelName == "gemini-3.8-flash-high"
+                && tracePres.toolCalls.last?.name == "ask_question" && traceHost.fittingSize.height > 0)
+    let waitingFooter = WindowFooterView.presentation(telemetry: waitingTelem, git: nil)
+    r.check("WindowFooterView.presentation reflects waiting (needsInput) state from selected pane",
+            { if case .needsInput = waitingFooter.agentState { return waitingFooter.statusText != nil }; return false }())
+    let failedTelem = PaneTelemetryDisplay(
+        model: "gemini-3.8-flash-high", turnCount: 1,
+        toolCalls: [ToolCallEntry(id: "i1", name: "run_command", category: .bash, argument: "ls", status: .interrupted, startedAtNanos: 0)],
+        isActiveAgent: false, agentDisplay: .failed("rate_limit")
+    )
+    let failedFooter = WindowFooterView.presentation(telemetry: failedTelem, git: nil)
+    r.check("WindowFooterView.presentation reflects failed pane state and interrupted tool prefix",
+            failedFooter.agentState == .failed("rate_limit")
+                && failedFooter.statusText == "rate_limit"
+                && failedFooter.latestToolText == "⏹ run_command")
     r.check("AgentTelemetryStore emits model from SessionStart (or antigravity fallback)",
             c.model.telemetryStore?.display(for: pane).model == "gemini-3.8-flash-high",
             c.model.telemetryStore?.display(for: pane).model ?? "nil")

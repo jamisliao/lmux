@@ -50,6 +50,16 @@ public enum HooksSetup {
         return (try? HookInstaller.status(of: text))?.isComplete ?? false
     }
 
+    public static func moveToApplicationsMessage(for agent: AgentKind) -> String {
+        let agentName = agent == .claude ? "Claude Code" : agent.displayName
+        return "macOS is running lmux from a temporary copy, so \(agentName) hooks installed now "
+            + "would stop working after you quit. Quit lmux, drag lmux.app to Applications, and open it from there."
+    }
+
+    public static func shouldContinueOnboarding(firstRun: Bool, update: Bool) -> Bool {
+        firstRun || update
+    }
+
     /// Unified diff of a planned change (what the sheet shows).
     public static func diff(_ change: HookInstaller.Change) -> String {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-diff-\(UUID().uuidString)")
@@ -115,11 +125,10 @@ extension LmuxController {
         pendingSheetObserver = token
     }
 
-    func presentMoveToApplications() {
+    func presentMoveToApplications(agent: AgentKind = .claude) {
         let a = NSAlert()
         a.messageText = "Move lmux to Applications first"
-        a.informativeText = "macOS is running lmux from a temporary copy, so Claude Code hooks installed now "
-            + "would stop working after you quit. Quit lmux, drag lmux.app to Applications, and open it from there."
+        a.informativeText = HooksSetup.moveToApplicationsMessage(for: agent)
         a.beginSheetModal(for: window)
     }
 
@@ -127,7 +136,7 @@ extension LmuxController {
     func presentHooksSheet(install: Bool, firstRun: Bool = false, update: Bool = false, agent: AgentKind = .claude,
                            settingsPath: String? = nil) {
         guard !headless else { return }
-        if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) { presentMoveToApplications(); return }
+        if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) { presentMoveToApplications(agent: agent); return }
         let settings: String
         let name: String
         switch agent {
@@ -198,8 +207,8 @@ extension LmuxController {
             }
             self.settingsModel?.refreshHooks()
             self.focusCurrent()
-            // First run: Codex is offered after Claude Code, Antigravity after Codex (one sheet at a time).
-            if firstRun {
+            // Onboarding & stale updates run one agent sheet at a time: Claude Code -> Codex -> Antigravity.
+            if HooksSetup.shouldContinueOnboarding(firstRun: firstRun, update: update) {
                 switch agent {
                 case .claude: DispatchQueue.main.async { self.offerCodexHooksIfNeeded() }
                 case .codex: DispatchQueue.main.async { self.offerAgyHooksIfNeeded() }

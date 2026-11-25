@@ -94,6 +94,10 @@ public struct HookEvent: Sendable, Equatable {
     public var model: String?
     /// Antigravity `invocationNum` (0-indexed within a turn).
     public var invocationNum: Int?
+    /// Antigravity `stepIdx` (0-indexed trajectory step on PreToolUse / PostToolUse).
+    public var stepIdx: Int?
+    /// Antigravity `Stop` `fullyIdle` (`false` when background commands/tasks are still active).
+    public var fullyIdle: Bool?
     /// Wall clock (unix ns) when lmux-hook started, if sent.
     public var sentAtNanos: UInt64?
     /// Wall clock (unix ns) when the server parsed the line.
@@ -124,8 +128,10 @@ public struct HookEvent: Sendable, Equatable {
     }
 
     /// Builds an event from an already-decoded hook payload (the JSON Claude Code / Codex / Antigravity writes to stdin).
-    public init(paneID: String, payload: [String: Any]) throws {
-        let rawName = (payload["hook_event_name"] as? String) ?? (payload["hookEventName"] as? String)
+    public init(paneID: String, payload: [String: Any], fallbackEventName: String? = nil) throws {
+        let rawName = (payload["hook_event_name"] as? String)
+            ?? (payload["hookEventName"] as? String)
+            ?? fallbackEventName
         guard let name = rawName, !name.isEmpty else {
             throw ParseError.missingEventName
         }
@@ -155,6 +161,12 @@ public struct HookEvent: Sendable, Equatable {
         permissionMode = s("permission_mode")
         if let num = payload["invocationNum"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
             invocationNum = num.intValue
+        }
+        if let step = payload["stepIdx"] as? NSNumber, CFGetTypeID(step) != CFBooleanGetTypeID() {
+            stepIdx = step.intValue
+        }
+        if let idle = payload["fullyIdle"] as? NSNumber, CFGetTypeID(idle) == CFBooleanGetTypeID() {
+            fullyIdle = idle.boolValue
         }
         if let tasks = payload["background_tasks"] as? [Any] {
             backgroundSubagentIDs = tasks.compactMap { item in
@@ -283,7 +295,8 @@ public struct HookEvent: Sendable, Equatable {
               let dict = obj as? [String: Any] else { throw ParseError.notJSONObject }
         guard let pane = dict["pane"] as? String, !pane.isEmpty else { throw ParseError.missingPane }
         guard let hook = dict["hook"] as? [String: Any] else { throw ParseError.missingHook }
-        var event = try HookEvent(paneID: pane, payload: hook)
+        let envelopeEvent = (dict["event"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        var event = try HookEvent(paneID: pane, payload: hook, fallbackEventName: envelopeEvent)
         event.paneToken = dict["token"] as? String
         if let a = dict["agent"] as? String, let k = AgentKind(rawValue: a) { event.agent = k }
         if let n = dict["sent_ns"] as? NSNumber { event.sentAtNanos = n.uint64Value }

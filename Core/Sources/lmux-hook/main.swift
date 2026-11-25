@@ -14,7 +14,7 @@ import LmuxHooks
 // Hook mode always exits 0 (Antigravity requires a JSON response on stdout).
 
 func emitAgyResponse(event: String?) {
-    let json = event == "PreToolUse" ? "{\"decision\":\"allow\"}\n" : "{}\n"
+    let json = (event == "PreToolUse" || event == "Stop") ? "{\"decision\":\"allow\"}\n" : "{}\n"
     let bytes = Array(json.utf8)
     bytes.withUnsafeBytes { raw in
         guard let base = raw.baseAddress else { return }
@@ -29,8 +29,11 @@ func emitAgyResponse(event: String?) {
 }
 
 func runHookMode(agent: AgentKind? = nil, event: String? = nil) -> Never {
+    let recognizedEvent: String? = agent == .agy
+        ? event.flatMap { AgyHookInstaller.events.contains($0) ? $0 : nil }
+        : event
     func finish() -> Never {
-        if agent == .agy { emitAgyResponse(event: event) }
+        if agent == .agy { emitAgyResponse(event: recognizedEvent) }
         exit(0)
     }
     let startNanos = clock_gettime_nsec_np(CLOCK_REALTIME)
@@ -52,7 +55,7 @@ func runHookMode(agent: AgentKind? = nil, event: String? = nil) -> Never {
     func variable(_ name: String) -> String? { getenv(name).flatMap { $0.pointee != 0 ? String(cString: $0) : nil } }
     let token = variable("LMUX_PANE_NONCE") ?? variable("LMUX_PANE_TOKEN")
     if let line = HookClient.envelope(pane: String(cString: paneC), payload: input, sentNanos: startNanos,
-                                       process: .current(), token: token, agent: agent) {
+                                       process: .current(), token: token, agent: agent, eventName: recognizedEvent) {
         let path = getenv("LMUX_SOCKET").flatMap { $0.pointee != 0 ? String(cString: $0) : nil }
             ?? HookSocket.defaultPath()
         HookClient.send(line, socketPath: path)

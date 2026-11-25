@@ -20,13 +20,15 @@ enum AgyCommand {
 
     /// Flags dropped with their value (if any): one-shot, remote, other sessions, secrets.
     static let dropped: [String: Bool] = [
-        "-p": true, "--print": false, "--prompt": true,
-        "-i": true, "-c": false,
+        "-p": true, "--print": true, "--prompt": true,
+        "--print-timeout": true, "--disable-slash-commands": false,
+        "-i": true, "--prompt-interactive": true,
+        "-c": false, "--continue": false,
         "-r": true, "--resume": true, "--conversation": true,
         "--new-project": false,
         "--output-format": true, "--input-format": true, "--json-schema": true,
         "--log-file": true,
-        "--remote-control": false, "--remote-agent": true,
+        "--remote-control": false, "--remote-agent": false,
         "--api-key": true,
     ]
 
