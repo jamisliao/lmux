@@ -199,25 +199,25 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - `ToolCallStream.recordTurn()` (called from `PaneAgent.handle` only on new-turn `.preInvocation`)
   - `PaneAgent.handle(_:focused:)` transitions for `.preInvocation`, `.postInvocation`, `ask_question`, `ask_permission`, `PostToolUse` clearing `.needsInput`.
 
-- [ ] **Step 1: Write failing state-machine tests in `Core/Tests/LmuxHooksTests/AgyStateTests.swift`**
+- [x] **Step 1: Write failing state-machine tests in `Core/Tests/LmuxHooksTests/AgyStateTests.swift`**
   - Multi-invocation turn: `.idle` → `PreInvocation(0)` → `.running` (`turnCount == 1`) → `PreToolUse(run_command)` → `PostToolUse` → `PreInvocation(1)` → stays `.running` (`turnCount` still `1`, `toolStream.entries` and latest tool summary intact) → `Stop("NO_TOOL_CALL")` → `.done` + `.done` alert.
   - Question & permission tools: `.running` → `PreToolUse(ask_question)` → `.needsInput(.question)` + alert → `PostToolUse(ask_question)` → `.running`; same for `ask_permission` → `.needsInput(.permission)`.
   - Error & cancel stops: `.running` → `Stop("ERROR")` → `.done` + `.failed` alert; `.running` → `Stop("USER_CANCELED")` → `.idle` with `alert == nil` and `notify == nil`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `swift test --package-path Core --filter AgyStateTests`
   - Expected: FAIL (`.preInvocation` is a no-op stub, `ask_question`/`ask_permission` unhandled).
 
-- [ ] **Step 3: Implement Antigravity transitions in `AgentState.swift` and `ToolCallStream.swift`**
+- [x] **Step 3: Implement Antigravity transitions in `AgentState.swift` and `ToolCallStream.swift`**
   - Add `mutating func recordTurn()` to `ToolCallStream`.
   - In `PaneAgent.handle`: on `.preInvocation`, start a new turn (clear `activeSubagents`/`awaitingBackgroundSubagents`/`usageLimitResets`, call `toolStream.recordTurn()`, transition `.running`) ONLY when `state == .idle || state == .done || e.invocationNum == 0`; when `state == .needsInput`, clear blocking dialog and resume `.running`; when already `.running`, keep state/turnCount/tools intact.
   - Recognize `ask_question` (`.needsInput(.question)`) and `ask_permission` (`.needsInput(.permission)`) in `.preToolUse`, and ensure `.postToolUse` clears `.needsInput` back to `.running`.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   - Run: `swift test --package-path Core --filter "AgyStateTests|AgentStateTests|BackgroundSubagentTests"`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   - `git add Core/Sources/LmuxHooks/AgentState.swift Core/Sources/LmuxHooks/ToolCallStream.swift Core/Tests/LmuxHooksTests/AgyStateTests.swift && git commit -m "feat(state): handle Antigravity PreInvocation, ask tools, and Stop transitions"`
 
 ---

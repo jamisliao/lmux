@@ -154,7 +154,19 @@ public struct PaneAgent: Sendable, Equatable {
             if e.source != "compact" { reset() }
         case .sessionEnd:
             reset()
-        case .preInvocation, .postInvocation:
+        case .preInvocation:
+            guard !e.isSubagent else { break }
+            if state == .idle || state == .done || e.invocationNum == 0 {
+                state = .running
+                blockingAgent = nil
+                if !awaitingBackgroundSubagents { activeSubagents.removeAll() }
+                awaitingBackgroundSubagents = false
+                clearUsageLimit()
+                toolStream.recordTurn()
+            } else if case .needsInput = state {
+                resumeIfBlockedBy(agent)
+            }
+        case .postInvocation:
             break
         case .userPromptSubmit:
             state = .running
@@ -163,8 +175,10 @@ public struct PaneAgent: Sendable, Equatable {
             if !awaitingBackgroundSubagents { activeSubagents.removeAll() }
             awaitingBackgroundSubagents = false
         case .preToolUse:
-            if !e.isSubagent, e.toolName == "AskUserQuestion" {
+            if !e.isSubagent, e.toolName == "AskUserQuestion" || e.toolName == "ask_question" {
                 needInput(.question, nil)
+            } else if !e.isSubagent, e.toolName == "ask_permission" {
+                needInput(.permission, nil)
             } else if !e.isSubagent, e.toolName == "ExitPlanMode" {
                 needInput(.planApproval, nil)
             } else if case .needsInput = state {
