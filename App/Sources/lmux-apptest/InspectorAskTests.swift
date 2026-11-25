@@ -1583,22 +1583,26 @@ private func runAskFocusAndShortcutTests(_ r: Report, ctrl: LmuxController) asyn
     r.check("toggleInspector returns firstResponder from NSText to pane.surface",
             win.firstResponder === pane1.surface)
 
-    // Re-open inspector at 400pt width and resize window narrow to test >=120pt center guard -> hide + focus return
+    // Shrink the Inspector to its minimum, then cross that boundary to verify focus return.
     ctrl.toggleInspector()
     ctrl.model.inspectorWidth = 400
     ctrl.model.sidebarVisible = true
-    ctrl.model.sidebarWidth = 220
-    win.setFrame(NSRect(x: 0, y: 0, width: 740, height: 800), display: false)
+    ctrl.model.sidebarWidth = 260
+    win.setFrame(NSRect(x: 0, y: 0, width: 780, height: 800), display: false)
     ctrl.root.layoutSubtreeIfNeeded()
     let visibleWhenFit = !ctrl.root.rightInspectorHost.isHidden
     let widthWhenFit = ctrl.root.rightInspectorHost.frame.width
 
+    win.setFrame(NSRect(x: 0, y: 0, width: 620, height: 800), display: false)
+    ctrl.root.layoutSubtreeIfNeeded()
+    let minimumFits = !ctrl.root.rightInspectorHost.isHidden && abs(ctrl.root.rightInspectorHost.frame.width - 240) < 0.5
+
     win.makeFirstResponder(tv)
-    win.setFrame(NSRect(x: 0, y: 0, width: 739, height: 800), display: false)
+    win.setFrame(NSRect(x: 0, y: 0, width: 619, height: 800), display: false)
     ctrl.root.layoutSubtreeIfNeeded()
     await sleepMs(30)
     r.check("narrow window hides inspector below 120pt center budget and returns focus to pane.surface",
-            visibleWhenFit && abs(widthWhenFit - 400) < 0.5
+            visibleWhenFit && abs(widthWhenFit - 400) < 0.5 && minimumFits
             && ctrl.root.rightInspectorHost.isHidden
             && win.firstResponder === pane1.surface,
             "visibleFit=\(visibleWhenFit) widthFit=\(widthWhenFit) hiddenNarrow=\(ctrl.root.rightInspectorHost.isHidden)")

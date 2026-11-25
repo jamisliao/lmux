@@ -13,18 +13,48 @@ final class PreviewWatcher {
     }
 
     private var stream: FSEventStreamRef?
-    private let path: String
-    private let caseSensitive: Bool
+    private let includes: (String, FSEventStreamEventFlags) -> Bool
     private let onChange: @MainActor () -> Void
 
-    init(file: URL, onChange: @escaping @MainActor () -> Void) {
+    convenience init(file: URL, onChange: @escaping @MainActor () -> Void) {
         // FSEvents 回報的是真實路徑（/private/var/…）；先取磁碟真實大小寫與真實上層路徑，再去除 /private。
-        path = Self.canonicalDiskPath(PreviewTarget.resolvingPath(file))
-        self.onChange = onChange
+        let path = Self.canonicalDiskPath(PreviewTarget.resolvingPath(file))
         let folder = (path as NSString).deletingLastPathComponent
-        caseSensitive = (try? URL(fileURLWithPath: folder)
+        let caseSensitive = (try? URL(fileURLWithPath: folder)
             .resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
             .volumeSupportsCaseSensitiveNames) ?? true
+        self.init(directory: folder, includes: { pathOnDisk, _ in
+            let event = PreviewTarget.canonicalPath(pathOnDisk)
+            return caseSensitive ? event == path : event.caseInsensitiveCompare(path) == .orderedSame
+        }, onChange: onChange)
+    }
+
+    convenience init(worktree: URL, onChange: @escaping @MainActor () -> Void) {
+        let directory = Self.canonicalDiskPath(worktree.resolvingSymlinksInPath())
+        let prefix = directory == "/" ? "/" : directory + "/"
+        self.init(directory: directory, watchRoot: true, includes: { pathOnDisk, flags in
+            let rescan = UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged)
+            if flags & rescan != 0 { return true }
+            let changes = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+                | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemInodeMetaMod)
+            let path = PreviewTarget.canonicalPath(pathOnDisk)
+            guard flags & changes != 0, path.hasPrefix(prefix) else { return false }
+            let relative = path.dropFirst(prefix.count)
+            if relative.hasPrefix(".git/") {
+                return relative == ".git/HEAD" || relative == ".git/index"
+            }
+            return true
+        }, onChange: onChange)
+    }
+
+    private init(
+        directory: String,
+        watchRoot: Bool = false,
+        includes: @escaping (String, FSEventStreamEventFlags) -> Bool,
+        onChange: @escaping @MainActor () -> Void
+    ) {
+        self.includes = includes
+        self.onChange = onChange
         let box = CallbackBox(self)
         var context = FSEventStreamContext(
             version: 0,
@@ -39,21 +69,26 @@ final class PreviewWatcher {
             },
             copyDescription: nil
         )
-        let callback: FSEventStreamCallback = { _, info, count, paths, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             MainActor.assumeIsolated {
                 guard let me = Unmanaged<CallbackBox>.fromOpaque(info).takeUnretainedValue().watcher else { return }
                 let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
-                if list.prefix(count).contains(where: { me.matches($0) }) {
+                if list.prefix(count).enumerated().contains(where: { me.includes($0.element, flags[$0.offset]) }) {
                     me.onChange()
                 }
             }
         }
         let flags = UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer)
-        guard let s = FSEventStreamCreate(nil, callback, &context, [folder] as CFArray,
+            | (watchRoot ? UInt32(kFSEventStreamCreateFlagWatchRoot) : 0)
+        guard let s = FSEventStreamCreate(nil, callback, &context, [directory] as CFArray,
                                           FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.1, flags) else { return }
         FSEventStreamSetDispatchQueue(s, .main)
-        FSEventStreamStart(s)
+        guard FSEventStreamStart(s) else {
+            FSEventStreamInvalidate(s)
+            FSEventStreamRelease(s)
+            return
+        }
         stream = s
     }
 
@@ -75,11 +110,6 @@ final class PreviewWatcher {
             out.appendPathComponent(component)
         }
         return PreviewTarget.canonicalPath(out.path)
-    }
-
-    private func matches(_ eventPath: String) -> Bool {
-        let event = PreviewTarget.canonicalPath(eventPath)
-        return caseSensitive ? event == path : event.caseInsensitiveCompare(path) == .orderedSame
     }
 
     deinit {

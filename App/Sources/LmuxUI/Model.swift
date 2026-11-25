@@ -913,7 +913,7 @@ public final class AppModel {
     }
     /// The selected workspaces in sidebar order (the active one alone without a multi-selection).
     public var selectedWorkspaces: [Workspace] {
-        isMultiSelection ? workspaces.filter { selection.contains($0.id) } : (selected.map { [$0] } ?? [])
+        isMultiSelection ? filteredWorkspaces.filter { selection.contains($0.id) } : (selected.map { [$0] } ?? [])
     }
     public var totalUnread: Int { workspaces.reduce(0) { $0 + $1.unread } }
 

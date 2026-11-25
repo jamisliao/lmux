@@ -171,6 +171,18 @@ final class AgentTelemetryTests: XCTestCase {
         XCTAssertEqual(whole.telemetry.contextLimitTokens, 200_000)
     }
 
+    func testCodexWindowSurvivesTheFirstModelName() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("model-late-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let tokenCount = #"{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":300000,"last_token_usage":{"input_tokens":150000}}}}"#
+        let firstModel = #"{"type":"turn_context","payload":{"model":"gpt-5.3-codex"}}"#
+        try ([tokenCount, firstModel].joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        let rollout = try CodexRollout.parse(file)
+        XCTAssertEqual(rollout.telemetry.model, "gpt-5.3-codex")
+        XCTAssertEqual(rollout.telemetry.contextLimitTokens, 300_000)
+        XCTAssertEqual(rollout.telemetry.contextPercent, 0.5)
+    }
+
     func testOversizedMalformedTokenCountsAreBoundedWithoutArithmeticOverflow() throws {
         // 1. ModelPricing.clampedTokenCount & estimateCostUSD handle extreme / boolean / non-finite values
         XCTAssertEqual(ModelPricing.clampedTokenCount(true as NSNumber), 0)

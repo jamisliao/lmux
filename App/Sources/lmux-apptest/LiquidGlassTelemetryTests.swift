@@ -1550,5 +1550,56 @@ func runLiquidGlassTelemetry() async -> Int32 {
             && LmuxController.shouldRefreshGitAfterTool("Write")
             && LmuxController.shouldRefreshGitAfterTool("Bash"))
 
+    let liveState = fm.temporaryDirectory.appendingPathComponent("lmux-live-git-\(UUID().uuidString)")
+    let liveRepo = liveState.appendingPathComponent("repo")
+    let otherDirectory = liveState.appendingPathComponent("other")
+    defer { try? fm.removeItem(at: liveState) }
+    do {
+        let nested = liveRepo.appendingPathComponent("nested")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        try fm.createDirectory(at: otherDirectory, withIntermediateDirectories: true)
+        let tracked = nested.appendingPathComponent("tracked.txt")
+        try "original\n".write(to: tracked, atomically: true, encoding: .utf8)
+        let initialized = await runProcess("/usr/bin/git", ["-C", liveRepo.path, "init", "-q"])
+        let added = await runProcess("/usr/bin/git", ["-C", liveRepo.path, "add", "nested/tracked.txt"])
+        let committed = await runProcess("/usr/bin/git", ["-C", liveRepo.path, "-c", "user.name=Test",
+            "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"])
+        let liveWorkspace = c.newWorkspace(cwd: liveRepo.path, select: true)
+        c.showInspectorTab(.diff)
+        let liveService = c.model.gitDiffService
+        let initial = await waitFor(5) { !liveService.isLoading && liveService.snapshot.isGitRepo }
+        try "original\neditor save\n".write(to: tracked, atomically: true, encoding: .utf8)
+        let refreshed = await waitFor(5) {
+            liveService.snapshot.files.first?.lines.contains(where: { $0.text == "+editor save" }) == true
+                && liveService.snapshot.totalAdded == 1
+        }
+        r.check("an external save refreshes the selected worktree's Git stats and hunks",
+                initialized.status == 0 && added.status == 0 && committed.status == 0 && initial && refreshed
+                && c.model.selected === liveWorkspace)
+        let previousSnapshot = liveService.snapshot
+        let nextWorkspace = c.newWorkspace(cwd: otherDirectory.path, select: true)
+        c.openScopedGitPreview(tracked, from: previousSnapshot, workspace: liveWorkspace)
+        r.check("switching directories clears stale Git rows and totals before the refresh completes",
+                liveService.isLoading && liveService.snapshot.branch == nil
+                && liveService.snapshot.totalAdded == 0 && liveService.snapshot.files.isEmpty
+                && c.model.inspectorPreviewURLByWorkspace[nextWorkspace.id] == nil
+                && c.model.inspectorPreviewURLByWorkspace[liveWorkspace.id] == nil)
+    } catch {
+        r.check("live Git worktree fixtures", false, String(describing: error))
+    }
+
+    let rolloutURL = liveState.appendingPathComponent("model-less.jsonl")
+    let noModelRollout = #"{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":272000,"last_token_usage":{"input_tokens":136000}}}}"#
+    try? (noModelRollout + "\n").write(to: rolloutURL, atomically: true, encoding: .utf8)
+    if let parsed = try? CodexRollout.parse(rolloutURL) {
+        store.recordSnapshot(parsed.telemetry, for: pane.id)
+        let display = store.display(for: pane)
+        r.check("Codex footer and trace preserve the reported window even without a model name",
+                parsed.telemetry.model == nil && display.contextLimitTokens == 272_000
+                && display.contextUsedTokens == 136_000 && display.contextPercent == 0.5)
+    } else {
+        r.check("Codex model-less context fixture parses", false)
+    }
+
     return finish(r, c)
 }

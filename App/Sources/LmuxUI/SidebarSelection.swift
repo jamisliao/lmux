@@ -11,8 +11,9 @@ extension LmuxController {
         guard model.workspaces.contains(where: { $0 === ws }) else { return }
         let m = modifiers.intersection([.command, .shift, .control])
         if m.contains(.control) { return }
-        let ids = model.filteredWorkspaces.map(\.id)  // a filter-hidden row never joins a range
-        var sel = model.isMultiSelection ? model.selection : Set([model.selectedID].compactMap { $0 })
+        let ids = model.filteredWorkspaces.map(\.id)
+        guard ids.contains(ws.id) else { return }
+        var sel = (model.isMultiSelection ? model.selection : Set([model.selectedID].compactMap { $0 })).intersection(ids)
         if m.contains(.shift), let anchor = model.selectionAnchorID ?? model.selectedID,
            let a = ids.firstIndex(of: anchor), let b = ids.firstIndex(of: ws.id) {
             select(ws)
@@ -42,10 +43,11 @@ extension LmuxController {
 
     func setSelection(_ ids: Set<String>, anchor: String?) {
         let wasMulti = model.isMultiSelection
-        model.selection = ids.count > 1 ? ids : []
+        let visibleSelection = ids.count > 1 ? ids.intersection(model.filteredWorkspaces.map(\.id)) : []
+        model.selection = visibleSelection.count > 1 ? visibleSelection : []
         model.selectionAnchorID = anchor
         if model.isMultiSelection || wasMulti {
-            let n = model.isMultiSelection ? model.selection.count : 1
+            let n = model.selectedWorkspaces.count
             announceSelection(n == 1 ? "1 workspace selected" : "\(n) workspaces selected")
         }
     }
@@ -93,7 +95,8 @@ extension LmuxController {
     /// What closing from `ws`'s row (×, menu) closes: the whole selection when the row is in a
     /// multi-selection, else just that row.
     public func closeTargets(for ws: Workspace) -> [Workspace] {
-        model.isMultiSelection && model.selection.contains(ws.id) ? model.selectedWorkspaces : [ws]
+        guard model.filteredWorkspaces.contains(where: { $0 === ws }) else { return [] }
+        return model.isMultiSelection && model.selection.contains(ws.id) ? model.selectedWorkspaces : [ws]
     }
 
     public func closeTitle(count n: Int) -> String { n > 1 ? "Close \(n) Workspaces" : "Close Workspace" }
@@ -147,7 +150,7 @@ extension LmuxController {
     public func rowMenu(for ws: Workspace) -> [(title: String, run: () -> Void)?] {
         let targets = closeTargets(for: ws)
         var items: [(title: String, run: () -> Void)?] = [
-            (closeTitle(count: targets.count), { [weak self] in self?.requestCloseWorkspaces(targets) }),
+            (closeTitle(count: targets.count), { [weak self] in self?.closeFromRow(ws) }),
         ]
         if targets.count == 1 { items.append(("Rename Workspace…", { [weak self] in self?.promptRename(ws) })) }
         items.append(nil)
@@ -168,10 +171,15 @@ extension LmuxController: NSMenuItemValidation {
     /// Close titles follow the selection ("Close 3 Workspaces"); Zoom Split's title tracks
     /// whether the selected workspace is currently zoomed.
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        let n = model.isMultiSelection ? model.selection.count : 1
-        if item.action == #selector(menuCloseWorkspace(_:)) { item.title = closeTitle(count: n) }
+        let multi = model.isMultiSelection
+        let n = multi ? model.selectedWorkspaces.count : 1
+        if item.action == #selector(menuCloseWorkspace(_:)) {
+            item.title = closeTitle(count: n)
+            if n == 0 { return false }
+        }
         if item.action == #selector(menuClosePane(_:)) {
-            item.title = n > 1 ? closeTitle(count: n) : focusedLeafHasTabs ? "Close Tab" : "Close Pane"
+            item.title = multi ? closeTitle(count: n) : focusedLeafHasTabs ? "Close Tab" : "Close Pane"
+            if n == 0 { return false }
         }
         if item.action == #selector(menuToggleSplitZoom(_:)) { item.title = model.selected?.isZoomed == true ? "Unzoom Split" : "Zoom Split" }
         if item.action == #selector(menuForkSession(_:)) { return model.selected?.focusedPane.flatMap(Self.forkCommand) != nil }

@@ -110,11 +110,12 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     }
 
     private var hasAsk: Bool { activeAskSession != nil }
-    private var compactTabs: Bool { hasAsk || model.inspectorWidth < 340 }
-
     public var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            GeometryReader { geometry in
+                headerBar(compactTabs: hasAsk || geometry.size.width < 340)
+            }
+            .frame(height: 38)
             Divider()
                 .overlay(T.Colors.glassBorder.color)
 
@@ -148,7 +149,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         }
     }
 
-    private var headerBar: some View {
+    private func headerBar(compactTabs: Bool) -> some View {
         let tabs = Self.visibleTabs(hasAsk: hasAsk)
         let unanswered = activeAskSession.map { max(0, $0.spec.questions.count - $0.answeredCount) } ?? 0
         return HStack(spacing: 2) {
@@ -286,7 +287,9 @@ public struct InspectorContainerView: View {
     }
 
     public var body: some View {
-        RightInspectorView(
+        let workspace = model.selected
+        let snapshot = model.gitDiffService.snapshot
+        return RightInspectorView(
             model: model,
             onSelectTab: { [weak controller] tab in
                 controller?.showInspectorTab(tab)
@@ -294,28 +297,23 @@ public struct InspectorContainerView: View {
             onLeavePreview: { [weak controller] in
                 controller?.focusCurrent()
             },
-            previewContent: { [weak controller] in
-                if let controller {
-                    InspectorPreviewPane(
-                        coordinator: controller.previewCoordinator,
-                        workspaceCwd: model.gitDiffService.snapshot.repoRoot ?? model.gitDiffService.snapshot.cwd ?? model.selected?.focusedPane?.cwd
-                    )
+            previewContent: {
+                InspectorPreviewPane(
+                    coordinator: controller.previewCoordinator,
+                    workspaceCwd: snapshot.repoRoot ?? snapshot.cwd ?? workspace?.focusedPane?.cwd,
+                    candidates: snapshot.previewRoot == nil ? [] : snapshot.previewCandidates
+                ) { [weak controller] url in
+                    controller?.openScopedGitPreview(url, from: snapshot, workspace: workspace)
                 }
             },
             diffContent: { [weak controller] in
-                InspectorDiffView(
-                    snapshot: model.gitDiffService.snapshot,
-                    onOpenPreview: { [weak controller] url in
-                        if let sel = controller?.model.selected {
-                            controller?.openInInspectorPreview(url, workspace: sel)
-                        }
-                    },
-                    onOpenPreviewWithRoot: { [weak controller] url, root in
-                        if let sel = controller?.model.selected {
-                            controller?.openInInspectorPreview(url, workspace: sel, approvedRoot: root)
-                        }
-                    }
-                )
+                if model.gitDiffService.isLoading && !snapshot.isGitRepo {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    InspectorDiffView(snapshot: snapshot, onOpenPreviewWithRoot: { url, _ in
+                        controller?.openScopedGitPreview(url, from: snapshot, workspace: workspace)
+                    })
+                }
             },
             traceContent: { [weak controller] in
                 let disp = controller?.model.telemetryStore?.display(for: model.selected?.focusedPane)

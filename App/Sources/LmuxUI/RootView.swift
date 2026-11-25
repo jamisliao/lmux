@@ -302,9 +302,9 @@ final class RootView: FlippedView {
 
         // Right Inspector layout & narrow-window protection (keep >= 120pt center content)
         let wasInspectorHidden = rightInspectorHost.isHidden
-        let iw = model.inspectorWidth
-        let canFitInspector = model.inspectorVisible && (W - effectiveSw - iw >= 120)
-        let rw: CGFloat = canFitInspector ? iw : 0
+        let fittedWidth = min(model.inspectorWidth, W - effectiveSw - 120)
+        let canFitInspector = model.inspectorVisible && fittedWidth >= T.Layout.rightInspectorWidthMin
+        let rw: CGFloat = canFitInspector ? fittedWidth : 0
 
         rightInspectorBackdrop.isHidden = !canFitInspector
         rightInspectorEdge.isHidden = !canFitInspector

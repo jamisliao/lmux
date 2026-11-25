@@ -14,6 +14,11 @@ public final class GitDiffService {
     public private(set) var snapshotHasHunks = true
     @ObservationIgnored
     private var requestedIncludeHunks = true
+    @ObservationIgnored private var requestedCwd: String?
+    @ObservationIgnored private var watchedRoot: String?
+    @ObservationIgnored private var worktreeWatcher: PreviewWatcher?
+    @ObservationIgnored private var worktreeRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var worktreeHunkMode: (() -> Bool)?
 
     @ObservationIgnored
     private var currentGeneration: UInt64 = 0
@@ -30,9 +35,47 @@ public final class GitDiffService {
 
     public func needsHunksRefresh(for cwd: String?) -> Bool {
         guard let cwd, !cwd.isEmpty else { return false }
-        let snapCwd = snapshot.cwd.map(PreviewTarget.canonicalPath)
-        let targetCwd = PreviewTarget.canonicalPath(cwd)
-        return !snapshotHasHunks || !requestedIncludeHunks || snapCwd != targetCwd
+        return !snapshotHasHunks || !requestedIncludeHunks || !Self.sameDirectory(snapshot.cwd, cwd)
+    }
+
+    static func sameDirectory(_ lhs: String?, _ rhs: String?) -> Bool {
+        func normalized(_ value: String) -> String {
+            PreviewTarget.canonicalPath(URL(fileURLWithPath: value).standardizedFileURL.path)
+        }
+        return lhs.map(normalized) == rhs.map(normalized)
+    }
+
+    func observeActiveWorktree(includeHunks: @escaping () -> Bool) {
+        worktreeHunkMode = includeHunks
+    }
+
+    private func stopWorktreeObservation() {
+        worktreeRefreshTask?.cancel()
+        worktreeRefreshTask = nil
+        worktreeWatcher?.stop()
+        worktreeWatcher = nil
+        watchedRoot = nil
+    }
+
+    private func watchWorktree(root: String, cwd: String) {
+        guard worktreeHunkMode != nil, !Self.sameDirectory(watchedRoot, root) else { return }
+        stopWorktreeObservation()
+        watchedRoot = root
+        worktreeWatcher = PreviewWatcher(worktree: URL(fileURLWithPath: root)) { [weak self] in
+            guard let self, Self.sameDirectory(self.requestedCwd, cwd) else { return }
+            self.worktreeRefreshTask?.cancel()
+            self.worktreeRefreshTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                // Let a running Git query finish. Re-read once more if the tree changed during it.
+                while self?.isLoading == true, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                guard !Task.isCancelled, let self, Self.sameDirectory(self.requestedCwd, cwd),
+                      let includeHunks = self.worktreeHunkMode else { return }
+                self.worktreeRefreshTask = nil
+                self.refresh(cwd: cwd, immediate: true, includeHunks: includeHunks())
+            }
+        }
     }
 
     struct IsolatedGitContext {
@@ -61,6 +104,12 @@ public final class GitDiffService {
     }
 
     public func refresh(cwd: String?, immediate: Bool = false, debounceMs: Int = 250, includeHunks: Bool = true) {
+        if !Self.sameDirectory(requestedCwd, cwd) {
+            stopWorktreeObservation()
+            requestedCwd = cwd
+            snapshot = GitDiffSnapshot(cwd: cwd)
+            snapshotHasHunks = true
+        }
         currentGeneration &+= 1
         let gen = currentGeneration
 
@@ -73,6 +122,7 @@ public final class GitDiffService {
         guard let cwd, !cwd.isEmpty,
               FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir),
               isDir.boolValue else {
+            stopWorktreeObservation()
             snapshot = GitDiffSnapshot(cwd: cwd, isGitRepo: false)
             requestedIncludeHunks = true
             snapshotHasHunks = true
@@ -100,11 +150,14 @@ public final class GitDiffService {
             case .ok(let isolated):
                 ctx = isolated
             case .notGitRepo:
-                let candidates = await Task.detached(priority: .utility) {
-                    Self.scanPreviewCandidates(in: cwd)
+                self.stopWorktreeObservation()
+                let local = await Task.detached(priority: .utility) {
+                    (PreviewRoot(URL(fileURLWithPath: cwd)), Self.scanPreviewCandidates(in: cwd))
                 }.value
                 guard self.currentGeneration == gen else { return }
-                self.snapshot = GitDiffSnapshot(cwd: cwd, isGitRepo: false, previewCandidates: candidates)
+                var snapshot = GitDiffSnapshot(cwd: cwd, isGitRepo: false, previewCandidates: local.1)
+                snapshot.previewRoot = local.0
+                self.snapshot = snapshot
                 self.snapshotHasHunks = true
                 self.requestedIncludeHunks = true
                 self.isLoading = false
@@ -118,6 +171,7 @@ public final class GitDiffService {
             }
             defer { ctx.cleanup() }
             let previewRoot = PreviewRoot(URL(fileURLWithPath: ctx.repoRoot))
+            self.watchWorktree(root: ctx.repoRoot, cwd: cwd)
 
             let branch = await self.resolveBranch(in: cwd, repoRoot: ctx.repoRoot, env: ctx.env, gen: gen)
             guard self.currentGeneration == gen else { return }
@@ -572,7 +626,8 @@ public final class GitDiffService {
             if aIsReadme != bIsReadme { return aIsReadme }
             return aName < bName
         }
-        return Array(resolvedList.prefix(5))
+        var seen: Set<URL> = []
+        return Array(resolvedList.filter { seen.insert($0).inserted }.prefix(5))
     }
 
     private func runGit(
