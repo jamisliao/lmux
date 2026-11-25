@@ -20,14 +20,17 @@ public enum AgyHooksSetup {
         AgyHookInstaller.isComplete(hooksPath: hooksPath)
     }
 
-    /// lmux's Antigravity hooks run another `lmux-hook` than this lmux's (the app moved).
+    /// lmux's Antigravity hooks are out of date (point to another `lmux-hook` binary, or
+    /// have mismatched event commands within the `"lmux"` group). Disabled groups are inactive.
     public static func installedHookIsStale(hooksPath: String, hookBinary: String) -> Bool {
         guard let text = try? HookInstaller.read(hooksPath),
-              let status = try? HookInstaller.status(of: text, target: AgyHookInstaller.target) else { return false }
-        let expected = Set(AgyHookInstaller.events.map {
-            HookInstaller.command(hookPath: hookBinary, argument: AgentKind.agy.rawValue, event: $0, style: .agyLifecycle)
-        })
-        return status.commands.contains { !expected.contains($0) }
+              let status = try? HookInstaller.status(of: text, target: AgyHookInstaller.target),
+              !status.isDisabled else { return false }
+        for (event, cmds) in status.commandsByEvent {
+            let expected = HookInstaller.command(hookPath: hookBinary, argument: AgentKind.agy.rawValue, event: event, style: .agyLifecycle)
+            if cmds.contains(where: { $0 != expected }) { return true }
+        }
+        return false
     }
 }
 

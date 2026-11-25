@@ -65,7 +65,7 @@ _Avoid_: footer bar, status strip, telemetry bar
 _Avoid_: inline tab bar, pane header
 
 **Agent 遙測**:
-從 Claude Code / Codex / **Antigravity** 的 Hook 事件與對話紀錄檔即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊。
+從 Claude Code / Codex 的 Hook 事件與對話紀錄檔（含 token、context window 與費用估算）即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊；**Antigravity** 不解析對話紀錄檔，僅由 Hook 事件（`SessionStart`、`PreInvocation`、`PreToolUse` / `PostToolUse`）衍生模型名稱、Turn 計數與工具呼叫串流。
 _Avoid_: agent stats, token metrics
 
 **Antigravity**:

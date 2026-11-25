@@ -120,9 +120,10 @@ public enum HookClient {
     }
 
     /// Wraps the raw hook stdin into one wire line. Returns nil if the payload is not a JSON object.
-    /// `agent`: set for a non-Claude agent (`lmux-hook codex`), nil for Claude Code.
+    /// `agent`: set for a non-Claude agent (`lmux-hook codex` / `lmux-hook agy`), nil for Claude Code.
+    /// `eventName`: optional hook event name supplied via CLI args when the agent omits it from stdin JSON (Antigravity).
     public static func envelope(pane: String, payload: [UInt8], sentNanos: UInt64, process: Origin? = nil,
-                                token: String? = nil, agent: AgentKind? = nil,
+                                token: String? = nil, agent: AgentKind? = nil, eventName: String? = nil,
                                 scopedVerification: UUID? = nil, verificationLegacySettings: String? = nil) -> [UInt8]? {
         var body = payload
         while let l = body.last, l == 0x20 || l == 0x0A || l == 0x0D || l == 0x09 { body.removeLast() }
@@ -133,6 +134,10 @@ public enum HookClient {
         out += Array(#"{"lmux":1,"pane":""#.utf8)
         appendEscaped(pane, to: &out)
         if let agent, agent != .claude { out += Array(#"","agent":""#.utf8) + Array(agent.rawValue.utf8) }
+        if let eventName, !eventName.isEmpty {
+            out += Array(#"","event":""#.utf8)
+            appendEscaped(eventName, to: &out)
+        }
         if let token {
             out += Array(#"","token":""#.utf8)
             appendEscaped(token, to: &out)

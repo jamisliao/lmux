@@ -32,7 +32,7 @@ import Testing
             (["agy", "PostInvocation"], "{}\n"),
             (["agy", "PreToolUse"], "{\"decision\":\"allow\"}\n"),
             (["agy", "PostToolUse"], "{}\n"),
-            (["agy", "Stop"], "{}\n"),
+            (["agy", "Stop"], "{\"decision\":\"allow\"}\n"),
             (["agy"], "{}\n"),
             (["agy", "Unknown"], "{}\n"),
         ]
@@ -44,7 +44,7 @@ import Testing
         }
     }
 
-    @Test func transmitsEnvelopeAndEmitsJsonInsideLmux() throws {
+    @Test func transmitsAllSixDocumentedPayloadsThroughSocketWithoutHookEventName() throws {
         let sockPath = tempSocketPath()
         let inbox = Inbox()
         let server = HookSocketServer(path: sockPath, onEvent: inbox.add, onError: inbox.addError)
@@ -57,15 +57,26 @@ import Testing
             "LMUX_PANE_NONCE": "tok-agy",
             "LMUX_SOCKET": sockPath,
         ]
-        let payload = #"{"hook_event_name":"PreToolUse","conversationId":"conv-1","toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"ls"}}}"#
-        let (status, out, _) = try runHook(bin, ["agy", "PreToolUse"], stdin: payload, env: env)
-        #expect(status == 0)
-        #expect(out == "{\"decision\":\"allow\"}\n")
-        #expect(inbox.wait(count: 1))
-        let received = inbox.received[0].0
-        #expect(received.agent == .agy)
-        #expect(received.paneID == "pane-agy")
-        #expect(received.paneToken == "tok-agy")
+        let documented: [(event: String, payload: String, stdout: String, kind: HookEvent.Kind)] = [
+            ("SessionStart", #"{"conversationId":"conv-1","transcriptPath":"/tmp/t.jsonl","modelName":"gemini-3.6-flash-medium"}"#, "{}\n", .sessionStart),
+            ("PreInvocation", #"{"conversationId":"conv-1","invocationNum":0,"initialNumSteps":1}"#, "{}\n", .preInvocation),
+            ("PreToolUse", #"{"conversationId":"conv-1","stepIdx":4,"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}"#, "{\"decision\":\"allow\"}\n", .preToolUse),
+            ("PostToolUse", #"{"conversationId":"conv-1","stepIdx":4,"error":"exit 1","toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}"#, "{}\n", .postToolUseFailure),
+            ("PostInvocation", #"{"conversationId":"conv-1","invocationNum":0,"initialNumSteps":2}"#, "{}\n", .postInvocation),
+            ("Stop", #"{"conversationId":"conv-1","executionNum":1,"terminationReason":"model_stop","fullyIdle":true}"#, "{\"decision\":\"allow\"}\n", .stop),
+        ]
+        for (idx, item) in documented.enumerated() {
+            let (status, out, _) = try runHook(bin, ["agy", item.event], stdin: item.payload, env: env)
+            #expect(status == 0)
+            #expect(out == item.stdout)
+            #expect(inbox.wait(count: idx + 1))
+            let received = inbox.received[idx].0
+            #expect(received.agent == .agy)
+            #expect(received.paneID == "pane-agy")
+            #expect(received.paneToken == "tok-agy")
+            #expect(received.kind == item.kind)
+            #expect(received.sessionID == "conv-1")
+        }
         #expect(inbox.errorList.isEmpty)
     }
 
@@ -78,7 +89,7 @@ import Testing
             "LMUX_SOCKET": badSock,
         ]
         for event in ["PreToolUse", "Stop"] {
-            let expected = event == "PreToolUse" ? "{\"decision\":\"allow\"}\n" : "{}\n"
+            let expected = "{\"decision\":\"allow\"}\n"
             for stdin in ["", "not json at all {{{", "{\"hook_event_name\":\"\(event)\"}"] {
                 let (status, out, _) = try runHook(bin, ["agy", event], stdin: stdin, env: env)
                 #expect(status == 0)

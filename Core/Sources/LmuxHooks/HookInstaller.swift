@@ -70,7 +70,9 @@ public enum HookInstaller {
         public var installedEvents: [String]
         public var missingEvents: [String]
         public var commands: [String]
-        public var isComplete: Bool { missingEvents.isEmpty }
+        public var isDisabled: Bool = false
+        public var commandsByEvent: [String: [String]] = [:]
+        public var isComplete: Bool { !isDisabled && missingEvents.isEmpty }
     }
 
     public struct Change: Sendable {
@@ -108,7 +110,7 @@ public enum HookInstaller {
         case .standard:
             return "[ -n \"$LMUX_PANE_ID\" ] && [ -x \(q) ] && exec \(invocation); exit 0 \(marker)"
         case .agyLifecycle:
-            let fallback = event == "PreToolUse" ? "{\"decision\":\"allow\"}" : "{}"
+            let fallback = (event == "PreToolUse" || event == "Stop") ? "{\"decision\":\"allow\"}" : "{}"
             return "[ -n \"$LMUX_PANE_ID\" ] && [ -x \(q) ] && exec \(invocation); printf '%s\\n' '\(fallback)'; exit 0 \(marker)"
         }
     }
@@ -184,6 +186,10 @@ public enum HookInstaller {
         for m in doc.span([.key(rootKey)])?.members.reversed() ?? [] where !events.contains(m.key) {
             try removeLmux(&doc, event: m.key, target: target)
         }
+        if let enabledSpan = doc.span([.key(rootKey), .key("enabled")]),
+           case .bool(false)? = try? doc.value(enabledSpan) {
+            try doc.removeMember([.key(rootKey)], "enabled")
+        }
         return doc.text
     }
 
@@ -220,6 +226,14 @@ public enum HookInstaller {
         return doc.text
     }
 
+    private static func matchesTargetEvent(_ command: String, event: String, target: Target) -> Bool {
+        guard target.style == .agyLifecycle else { return true }
+        var args = ""
+        if let arg = target.argument { args += " " + shellSafeArg(arg) }
+        args += " " + shellSafeArg(event)
+        return command.contains("\(args);")
+    }
+
     public static func status(of text: String?, target: Target = .claude) throws -> Status {
         let events = target.events
         guard var text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -235,28 +249,38 @@ public enum HookInstaller {
                 hooks.append(mem)
             }
         }
+        if case .bool(false)? = hooks.last(where: { $0.key == "enabled" })?.value {
+            return Status(installedEvents: [], missingEvents: events, commands: [], isDisabled: true, commandsByEvent: [:])
+        }
         var installed: [String] = []
         var commands: [String] = []
+        var commandsByEvent: [String: [String]] = [:]
+        func record(_ h: JSONValue, for event: String) {
+            guard isLmuxHandler(h), case .string(let c)? = h["command"] else { return }
+            if !commands.contains(c) { commands.append(c) }
+            if !(commandsByEvent[event]?.contains(c) ?? false) {
+                commandsByEvent[event, default: []].append(c)
+            }
+            if matchesTargetEvent(c, event: event, target: target), !installed.contains(event) {
+                installed.append(event)
+            }
+        }
         for m in hooks {
             guard case .array(let groups) = m.value else { continue }
             if isFlatEvent(m.key, target: target) {
-                for h in groups where isLmuxHandler(h) {
-                    if !installed.contains(m.key) { installed.append(m.key) }
-                    if case .string(let c)? = h["command"], !commands.contains(c) { commands.append(c) }
-                }
+                for h in groups { record(h, for: m.key) }
             } else {
                 for g in groups {
                     guard case .array(let hs)? = g["hooks"] else { continue }
-                    for h in hs where isLmuxHandler(h) {
-                        if !installed.contains(m.key) { installed.append(m.key) }
-                        if case .string(let c)? = h["command"], !commands.contains(c) { commands.append(c) }
-                    }
+                    for h in hs { record(h, for: m.key) }
                 }
             }
         }
         return Status(installedEvents: installed,
                       missingEvents: events.filter { !installed.contains($0) },
-                      commands: commands)
+                      commands: commands,
+                      isDisabled: false,
+                      commandsByEvent: commandsByEvent)
     }
 
     // MARK: File operations
