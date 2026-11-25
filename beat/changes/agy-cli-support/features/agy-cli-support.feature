@@ -23,6 +23,7 @@
 
   @behavior @edge-case
   # @covered-by: Core/Tests/LmuxHooksTests/AgyCliContractTests.swift
+  # @covered-by: Core/Tests/LmuxHooksTests/AgyInstallerTests.swift
   場景: 在非 lmux 環境執行 Antigravity Hook 時快速輸出合法 JSON 並退出
     假設 **Antigravity** 的 `"lmux"` Hook 已安裝於全域設定檔
     而且 目前執行環境不在 lmux 的 **終端機 tab** 內

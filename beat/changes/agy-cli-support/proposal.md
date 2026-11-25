@@ -33,7 +33,7 @@
   - `Core/Sources/LmuxHooks/`（`HookInstaller.swift`、`AgyHookInstaller.swift`、`HookEvent.swift`、`AgentState.swift`、`ToolCallStream.swift`）
   - `Core/Sources/lmux-hook/main.swift`
   - `Core/Tests/LmuxHooksTests/`（新增 `AgyInstallerTests`、`AgyPayloadTests`、`AgyStateTests`、`AgyCommandTests` 等測試）
-  - `App/Sources/LmuxUI/`（`AgyHooksSetup.swift`、`AgyCommand.swift`、`HooksSetup.swift`、`Menu.swift`、`SettingsWindow.swift`、`Agent.swift`、`Persistence.swift`、`MessageActions.swift`、`Rewind.swift`、`Titles.swift`、`AgentTelemetryStore.swift`、`Model.swift`）
+  - `App/Sources/LmuxUI/`（`AgySetup.swift`、`AgyCommand.swift`、`HooksSetup.swift`、`Menu.swift`、`SettingsWindow.swift`、`Agent.swift`、`Persistence.swift`、`MessageActions.swift`、`Rewind.swift`、`Titles.swift`、`AgentTelemetryStore.swift`、`Model.swift`）
   - `beat/CONTEXT.md`
 - **不變**：
   - `App/Sources/LmuxTerminal/` 與 `vendor/ghostty` 終端機繪圖路徑不變。

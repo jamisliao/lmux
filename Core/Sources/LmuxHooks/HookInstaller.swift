@@ -58,9 +58,9 @@ public enum HookInstaller {
         public var description: String {
             switch self {
             case .changedSincePlanned(let p): return "\(p) changed since the change was shown; nothing was written"
-            case .notAnObject(let w): return "unexpected settings shape: \(w) is not what Claude Code expects; refusing to edit"
+            case .notAnObject(let w): return "unexpected hooks file shape: \(w) has an invalid type; refusing to edit"
             case .duplicateKey(let k):
-                return "\"\(k)\" appears more than once in settings.json (Claude Code only reads the last one); "
+                return "\"\(k)\" appears more than once in the hooks file (JSON parsers only read the last one); "
                     + "merge them first, lmux won't guess which one to edit"
             }
         }

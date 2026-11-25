@@ -73,12 +73,12 @@ flowchart LR
 - `ToolCategory.from(name:)` 與 `Agent.swift:readOnlyTools` 補齊 Antigravity `snake_case` 工具名稱（`run_command`、`read_file`、`view_file`、`edit_file`、`write_file`、`write_to_file`、`replace_file_content`、`multi_replace_file_content`、`list_dir`、`find_by_name`、`grep_search`、`search_web`、`read_url_content`、`list_permissions`）。
 - `PaneAgent.handle` 實作 `.preInvocation` 新回合判定與 `ask_question` → `.needsInput(.question)`、`ask_permission` → `.needsInput(.permission)`，並於 `PostToolUse` / 後續工具呼叫清除待輸入狀態。
 
-### 4. `App/Sources/LmuxUI/AgyHooksSetup.swift` & `AgyCommand.swift`
+### 4. `App/Sources/LmuxUI/AgySetup.swift` & `AgyCommand.swift`
 - `AgyHooksSetup`：`agyHooksOnboardingDone` / `agyHooksUpdateOfferedFor`、逐事件 `installedHookIsStale`、`offerAgyHooksIfNeeded()`（串接於 Claude → Codex 之後）、`captureAgyResumeCommand`。
-- `AgyCommand`：產生 `agy <safe flags> --resume <id>`；保留 `--model`、`--mode`、`--effort`、`--agent`、`--add-dir`、`--project`、`--sandbox`、`--dangerously-skip-permissions`、`--remote-agent`、`--settings`（僅檔案路徑，過濾內聯 JSON）；剔除 `-p`/`--print`/`--prompt`、`-i`、`-c`、`-r`/`--resume`/`--conversation`、`--new-project`、`--output-format`、`--input-format`、`--json-schema`、`--log-file`、`--remote-control`。
+- `AgyCommand`：產生 `agy <safe flags> --resume <id>`；保留 `--model`、`--mode`、`--effort`、`--agent`、`--add-dir`、`--project`、`--sandbox`、`--dangerously-skip-permissions`、`--settings`（僅檔案路徑，過濾內聯 JSON）；剔除 `-p`/`--print`/`--prompt`、`-i`、`-c`、`-r`/`--resume`/`--conversation`、`--new-project`、`--output-format`、`--input-format`、`--json-schema`、`--log-file`、`--remote-control`、`--remote-agent`。
 
 ### 5. `App/Sources/LmuxUI/` 既有檔案整合
-- `Agent.swift`：新增 `agyRunnerAsAgy`（若 `agy` 子程序組跑 hook 且 `ancestorGroups.first == fg` 則對齊至前台 `agy`）；`captureResumeCommand` 支援 `.agy`；`describe(.question)` 改用 `agent.displayName`；`interruptKeyPressed` 僅限 `.claude`；阻斷 `.agy` 進入 Claude `TranscriptCache`。
+- `Agent.swift`：依賴 `exec` 使 `getppid()` 直接指向 `agy`，並嚴格拒絕 `ancestorGroups` 包含前台 PGID 的巢狀子程序（`isNestedClaude` / `acceptHook`）；`captureResumeCommand` 支援 `.agy`；`describe(.question)` 與 `body(_:agent:)` 依 `agent.displayName` 輸出；`interruptKeyPressed` 僅限 `.claude`；阻斷 `.agy` 進入 Claude `TranscriptCache`。
 - `HooksSetup.swift`、`Persistence.swift`、`Menu.swift`、`SettingsWindow.swift`、`MessageActions.swift`、`Rewind.swift`、`Titles.swift`、`AgentTelemetryStore.swift`、`Model.swift`：全面重構二元判斷為三方 `switch agent`，新增選單項目與 Settings → General 區塊。
 
 ---

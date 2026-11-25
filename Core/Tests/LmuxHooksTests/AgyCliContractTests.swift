@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import LmuxHooks
 
+// @feature: agy-cli-support.feature
 @Suite struct AgyCliContractTests {
     private func runHook(_ bin: URL, _ args: [String], stdin: String = "{}", env: [String: String] = [:]) throws -> (Int32, String, String) {
         let p = Process()
@@ -22,6 +23,7 @@ import Testing
         return (p.terminationStatus, out, err)
     }
 
+    // @scenario: 在非 lmux 環境執行 Antigravity Hook 時快速輸出合法 JSON 並退出
     @Test func stdoutContractOutsideLmux() throws {
         let bin = try hookBinary()
         let cases: [(args: [String], expected: String)] = [

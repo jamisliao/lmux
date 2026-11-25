@@ -144,7 +144,8 @@ public struct PaneAgent: Sendable, Equatable {
             return AgentTransition(from: from, to: state, alert: nil, notify: nil)
         }
         // 回合或 session 換了：記住的狀態作廢（之後才到的結束回報不再改變狀態）。
-        if !e.isSubagent, [.userPromptSubmit, .stop, .stopFailure, .interrupt, .sessionStart, .sessionEnd].contains(e.kind) {
+        let newAgyTurn = e.kind == .preInvocation && (state == .idle || state == .done || e.invocationNum == 0)
+        if !e.isSubagent, [.userPromptSubmit, .stop, .stopFailure, .interrupt, .sessionStart, .sessionEnd].contains(e.kind) || newAgyTurn {
             stateBeforeCompaction = nil
         }
 

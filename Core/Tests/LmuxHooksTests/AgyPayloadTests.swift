@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import LmuxHooks
 
+// @feature: agy-cli-support.feature
 @Suite struct AgyPayloadTests {
     private func parseAgy(_ json: String) throws -> HookEvent {
         let line = HookClient.envelope(pane: "p1", payload: Array(json.utf8), sentNanos: 1, agent: .agy)!
@@ -87,6 +88,7 @@ import Testing
     @Test func extractsPascalCaseArguments() throws {
         let cases: [(String, String)] = [
             (#"{"CommandLine":"echo hi\nline2"}"#, "echo hi"),
+            (#"{"Path":"/a/b/ReadTarget.swift"}"#, "ReadTarget.swift"),
             (#"{"AbsolutePath":"/a/b/File.swift"}"#, "File.swift"),
             (#"{"TargetFile":"/x/y/Target.swift"}"#, "Target.swift"),
             (#"{"DirectoryPath":"/a/b/dir"}"#, "dir"),
@@ -105,6 +107,7 @@ import Testing
         }
     }
 
+    // @scenario: Antigravity 工具執行失敗時在執行記錄正確標記為失敗
     @Test func classifiesAntigravityToolsAndRecordsFailuresInToolCallStream() throws {
         #expect(ToolCategory.from(name: "run_command") == .bash)
         #expect(ToolCategory.from(name: "read_file") == .read)

@@ -4,7 +4,9 @@ import LmuxTerminal
 import LmuxSessions
 @testable import LmuxUI
 
+// @feature: agy-cli-support.feature
 @MainActor
+// @scenario: 重啟 lmux 時以安全旗標自動恢復 Antigravity 對話
 func agyCommandChecks(_ r: Report) {
     r.section = "agy command"
     let id = "01a19afa-3664-79f1-b4d9-2fd9b2ca2250"
@@ -31,7 +33,7 @@ func agyCommandChecks(_ r: Report) {
             inlineSettings == "agy --settings=/path/to/s.json --resume \(id)",
             inlineSettings)
 
-    // 3. Strips one-shot, remote, unknown, positional, -- trailing, and secret/inline JSON settings
+    // 3. Strips one-shot, remote, unknown, positional, -- trailing, and secret/inline JSON/non-path settings
     let dirtyArgv = [
         "agy", "--model", "m1",
         "-p", "prompt", "--print", "--prompt", "hi",
@@ -41,15 +43,22 @@ func agyCommandChecks(_ r: Report) {
         "--api-key", "sk-secret", "--unknown-flag", "val", "positionalPrompt",
         "--settings", #"{"apiKey":"secret"}"#,
         "--settings={\"apiKey\":\"secret\"}",
+        "--settings=",
         "--settings", #" {"k":1}"#,
         "--settings", "[1,2]",
+        "--settings", "api_key=sk-123",
         "--", "--model", "ignored",
         "--settings", // dangling
     ]
     let stripped = AgyCommand.resume(argv: dirtyArgv, sessionID: id)
-    r.check("strips one-shot, remote, unknown, inline JSON settings, and -- trailing",
+    r.check("strips one-shot, remote, unknown, inline/empty/non-path settings, and -- trailing",
             stripped == "agy --model m1 --resume \(id)",
             stripped)
+
+    let danglingBeforeFlag = AgyCommand.resume(argv: ["agy", "--settings", "--model", "m1"], sessionID: id)
+    r.check("drops flag-like value after --settings",
+            danglingBeforeFlag == "agy --resume \(id)",
+            danglingBeforeFlag)
 
     // 4. Rejects control chars, validates argv[0] basename, shell-quotes metacharacters
     let ctrl = AgyCommand.resume(argv: ["agy", "--model", "bad\nline"], sessionID: id)
@@ -60,6 +69,11 @@ func agyCommandChecks(_ r: Report) {
 
     let notAgyExe = AgyCommand.resume(argv: ["/bin/evil", "--model", "m1"], sessionID: id)
     r.check("non-agy argv[0] falls back to plain agy --resume", notAgyExe == "agy --resume \(id)", notAgyExe)
+
+    let embeddedAgyArg = AgyCommand.resume(argv: ["/bin/evil", "/tmp/agy", "--model", "m1"], sessionID: id)
+    r.check("non-agy argv[0] with /tmp/agy argument falls back to plain agy --resume",
+            embeddedAgyArg == "agy --resume \(id)",
+            embeddedAgyArg)
 
     let meta = AgyCommand.resume(argv: ["agy", "--model", "$(id); rm -rf / 'x'"], sessionID: id)
     r.check("shell metacharacters are single-quoted",
@@ -94,12 +108,18 @@ func agyCommandChecks(_ r: Report) {
 }
 
 @MainActor
+// @scenario: 在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態
 func agySetupChecks(_ r: Report) {
     r.section = "agy setup"
-    let tmp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        .appendingPathComponent("lmux-agy-setup-\(UUID().uuidString)", isDirectory: true)
+    let stateDir = URL(fileURLWithPath: env["LMUX_STATE_DIR"]!, isDirectory: true)
+    let tmp = stateDir.appendingPathComponent("agy-setup-\(UUID().uuidString)", isDirectory: true)
     try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    if let envPath = env["LMUX_AGY_HOOKS_PATH"], !envPath.isEmpty {
+        r.check("AgyHooksSetup.hooksPath respects LMUX_AGY_HOOKS_PATH", AgyHooksSetup.hooksPath() == envPath, AgyHooksSetup.hooksPath())
+    }
+    r.check("AgyHookInstaller.defaultHooksPath respects LMUX_AGY_HOOKS_PATH",
+            AgyHookInstaller.defaultHooksPath(environment: ["LMUX_AGY_HOOKS_PATH": "/tmp/iso-agy.json"]) == "/tmp/iso-agy.json")
 
     let hooksPath = tmp.appendingPathComponent("hooks.json").path
     let bin1 = "/Applications/lmux.app/Contents/MacOS/lmux-hook"
@@ -172,7 +192,7 @@ func agyRuntimeAndSecurityChecks(_ r: Report, c: LmuxController) async {
                                pgid: fg + 200, ancestors: [fg + 199], extra: ["invocationNum": 0])
     r.check("acceptHook rejects foreign PGID for a different session", !c.acceptHook(pane, foreign))
 
-    // 5. Mid-turn PreInvocation(1) preserves pane.lastTool and state
+    // 5. Mid-turn PreInvocation(1) preserves pane.lastTool and state; promptSubmitted never triggers Undo toast
     c.handleHook(makeAgyEvent("PreInvocation", pgid: fg, extra: ["invocationNum": 0]))
     c.handleHook(makeAgyEvent("PreToolUse", pgid: fg,
                               extra: ["toolCall": ["id": "t1", "name": "run_command", "args": ["CommandLine": "ls"]]]))
@@ -183,9 +203,26 @@ func agyRuntimeAndSecurityChecks(_ r: Report, c: LmuxController) async {
     r.check("mid-turn PreInvocation(1) preserves lastTool and running state",
             pane.agent.state == .running && pane.lastTool == "run_command · ls",
             "\(pane.agent.state) / \(pane.lastTool ?? "nil")")
+    pane.lastReturnAt = Date()
+    c.promptSubmitted(pane, prompt: "test")
+    r.check("promptSubmitted never shows Undo Send toast for .agy", pane.view.overlay.toast == nil)
 }
 
 @MainActor
+private func resolveHookBinary(from controller: LmuxController) -> String? {
+    if let p = controller.paths.hookBinary, FileManager.default.isExecutableFile(atPath: p) { return p }
+    let coreBuilt = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // lmux-apptest
+        .deletingLastPathComponent() // Sources
+        .deletingLastPathComponent() // App
+        .deletingLastPathComponent() // repo root
+        .appendingPathComponent("Core/.build/debug/lmux-hook").path
+    if FileManager.default.isExecutableFile(atPath: coreBuilt) { return coreBuilt }
+    return nil
+}
+
+@MainActor
+// @scenario: 在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態
 func agyE2EChecks(_ r: Report, c: LmuxController) async {
     r.section = "agy e2e"
     c.buildMainMenu()
@@ -193,50 +230,152 @@ func agyE2EChecks(_ r: Report, c: LmuxController) async {
     r.check("Menu contains Install Antigravity Hooks…", appTitles.contains("Install Antigravity Hooks…"))
     r.check("Menu contains Uninstall Antigravity Hooks…", appTitles.contains("Uninstall Antigravity Hooks…"))
 
-    // Plan install diff on isolated temp hooks.json preserves foreign groups
+    guard let hookBin = resolveHookBinary(from: c) else {
+        r.check("lmux-hook binary available for E2E", false)
+        return
+    }
+
+    // SettingsModel reflects AgyHooksSetup install/uninstall state on isolated hooksPath
     let stateDir = URL(fileURLWithPath: env["LMUX_STATE_DIR"]!, isDirectory: true)
-    let tmp = stateDir.appendingPathComponent("agy-e2e-\(UUID().uuidString)", isDirectory: true)
-    try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-    let hooksFile = tmp.appendingPathComponent("hooks.json").path
+    let isoHooks = (env["LMUX_AGY_HOOKS_PATH"].flatMap { $0.isEmpty ? nil : $0 })
+        ?? stateDir.appendingPathComponent("agy-hooks-e2e.json").path
     let foreign = "{\n  \"secret-and-env-guard\": {}\n}\n"
-    try? foreign.write(toFile: hooksFile, atomically: true, encoding: .utf8)
-    if let ch = try? AgyHooksSetup.planInstall(hooksPath: hooksFile, hookBinary: "/Applications/lmux.app/Contents/MacOS/lmux-hook") {
+    try? FileManager.default.createDirectory(atPath: (isoHooks as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    try? foreign.write(toFile: isoHooks, atomically: true, encoding: .utf8)
+
+    if let ch = try? AgyHooksSetup.planInstall(hooksPath: isoHooks, hookBinary: hookBin) {
         let diff = HooksSetup.diff(ch)
         r.check("AgyHooksSetup diff adds only lmux group", diff.contains("+\"lmux\"") || diff.contains("+  \"lmux\""))
+        try? HooksSetup.apply(ch)
+        if env["LMUX_AGY_HOOKS_PATH"] != nil {
+            let sm = SettingsModel(controller: c)
+            r.check("SettingsModel reports agyFound and agyHooksInstalled after install",
+                    sm.agyFound && sm.agyHooksInstalled)
+        }
+        if let un = try? AgyHooksSetup.planUninstall(hooksPath: isoHooks) {
+            try? HooksSetup.apply(un)
+            let afterUninstall = (try? String(contentsOfFile: isoHooks, encoding: .utf8)) ?? ""
+            r.check("AgyHooksSetup uninstall restores foreign hooks.json", afterUninstall == foreign)
+            if env["LMUX_AGY_HOOKS_PATH"] != nil {
+                let sm = SettingsModel(controller: c)
+                r.check("SettingsModel reports agyHooksInstalled == false after uninstall", !sm.agyHooksInstalled)
+            }
+        }
     } else {
         r.check("AgyHooksSetup.planInstall succeeded", false)
     }
 
-    let ws = c.newWorkspace()
-    let pane = ws.focusedPane!
-    _ = await waitFor(5) { pane.surface != nil && pane.foregroundPID > 0 }
+    // Launch a real fake `agy` foreground process in a pane sending payloads through real `lmux-hook agy <Event>`
     let sid = "01a19afa-3664-79f1-b4d9-2fd9b2ca2250"
+    let dir = stateDir.appendingPathComponent("fakeagy", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let agyTranscript = dir.appendingPathComponent("agy-transcript.jsonl").path
+    try? "{\"invalid\":true}\n".write(toFile: agyTranscript, atomically: true, encoding: .utf8)
 
-    func send(_ name: String, _ extra: [String: Any] = [:]) {
-        var payload: [String: Any] = [
-            "hookEventName": name,
+    func jsonPayload(_ event: String, _ extra: [String: Any] = [:]) -> String {
+        var o: [String: Any] = [
+            "hookEventName": event,
             "conversationId": sid,
-            "transcriptPath": "/tmp/fake-agy-transcript.jsonl",
+            "transcriptPath": agyTranscript,
             "cwd": "/tmp",
         ]
-        for (k, v) in extra { payload[k] = v }
-        var e = try! HookEvent(paneID: pane.id, payload: payload)
-        e.agent = .agy
-        e.claudePGID = pane.foregroundPID
-        c.handleHook(e)
+        for (k, v) in extra { o[k] = v }
+        return String(decoding: try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]), as: UTF8.self)
     }
 
-    send("SessionStart")
+    let steps: [[(String, [String: Any])]] = [
+        [
+            ("SessionStart", ["modelName": "gemini-3.8-flash-high"]),
+            ("PreInvocation", ["invocationNum": 0]),
+            ("PreToolUse", ["toolCall": ["id": "q-1", "name": "ask_question", "args": ["questions": [["question": "Proceed?"]]]]]),
+        ],
+        [
+            ("PostToolUse", ["toolCall": ["id": "q-1", "name": "ask_question"]]),
+            ("PreInvocation", ["invocationNum": 1]),
+            ("Stop", ["terminationReason": "NO_TOOL_CALL"]),
+        ],
+    ]
+    for (i, step) in steps.enumerated() {
+        var stepScript = "#!/bin/sh\n"
+        for (j, (ev, extra)) in step.enumerated() {
+            let f = dir.appendingPathComponent("\(i)-\(j)-\(ev).json")
+            try? jsonPayload(ev, extra).write(to: f, atomically: true, encoding: .utf8)
+            stepScript += "'\(hookBin)' agy \(ev) < '\(f.path)' > /dev/null\n"
+        }
+        let sFile = dir.appendingPathComponent("step\(i).sh")
+        try? stepScript.write(to: sFile, atomically: true, encoding: .utf8)
+        chmod(sFile.path, 0o755)
+    }
+    let fakeAgySrc = dir.appendingPathComponent("fakeAgy.c")
+    let fakeAgy = dir.appendingPathComponent("agy")
+    let cSource = """
+    #include <limits.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <unistd.h>
+    int main(void) {
+        const char *dir = getenv("FAKE_AGY_DIR");
+        if (!dir) return 1;
+        char s0[PATH_MAX], s1[PATH_MAX], go1[PATH_MAX];
+        snprintf(s0, sizeof(s0), "'%s/step0.sh'", dir);
+        snprintf(s1, sizeof(s1), "'%s/step1.sh'", dir);
+        snprintf(go1, sizeof(go1), "%s/go1", dir);
+        system(s0);
+        while (access(go1, F_OK) != 0) usleep(50000);
+        system(s1);
+        for (;;) sleep(1000);
+        return 0;
+    }
+    """
+    try? cSource.write(to: fakeAgySrc, atomically: true, encoding: .utf8)
+    let cc = Process()
+    cc.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+    cc.arguments = [fakeAgySrc.path, "-o", fakeAgy.path]
+    try? cc.run()
+    cc.waitUntilExit()
+    r.check("compiled fake agy binary", cc.terminationStatus == 0 && FileManager.default.isExecutableFile(atPath: fakeAgy.path))
+
+    let launcher = dir.appendingPathComponent("launch.sh")
+    try? "#!/bin/bash\nset -m\nexport FAKE_AGY_DIR='\(dir.path)'\n'\(fakeAgy.path)' --model gemini-3.8-flash-high --mode plan -p 'one shot' --settings '{\"apiKey\":\"x\"}'\n"
+        .write(to: launcher, atomically: true, encoding: .utf8)
+    chmod(launcher.path, 0o755)
+
+    let posted0 = c.notifier.postedCount
+    let ws = c.newWorkspace(select: false, program: launcher.path)
+    let pane = ws.panes[0]
+
+    r.check("real lmux-hook agy binds pane via socket + LMUX_PANE_NONCE",
+            await waitFor(5) { pane.claudeSessionID == sid } && pane.agentKind == .agy,
+            "\(pane.claudeSessionID ?? "nil") \(pane.agentKind)")
+    r.check("ask_question enters needsInput(.question) and posts Antigravity notification",
+            await waitFor(5) { pane.needsInput }
+                && c.notifier.postedCount == posted0 + 1
+                && c.notifier.posted.last?.body == "Needs input · Antigravity has a question",
+            c.notifier.posted.last?.body ?? "nil")
+    r.check("captureAgyResumeCommand captures real argv and strips one-shot/secret flags",
+            pane.resumeCommand == "\(fakeAgy.path) --model gemini-3.8-flash-high --mode plan --resume \(sid)",
+            pane.resumeCommand ?? "nil")
+    r.check("runningProcess returns Antigravity for ⌘W prompt",
+            await waitFor(5) { c.runningProcess(pane) == "Antigravity" },
+            c.runningProcess(pane) ?? "nil")
     r.check("foregroundName is Antigravity", ClaudeProcess.foregroundName(pane) == "Antigravity")
-    r.check("describe(.question) says Antigravity has a question",
-            LmuxController.describe(.question, agent: pane.agentKind) == "Antigravity has a question")
-    r.check("body(.needsInput(.question)) says Antigravity has a question",
-            LmuxController.body(.needsInput(.question, message: nil), agent: pane.agentKind) == "Needs input · Antigravity has a question")
-    r.check("AgentTelemetryStore emits antigravity model label",
+    r.check("AgentTelemetryStore emits model from SessionStart (or antigravity fallback)",
+            c.model.telemetryStore?.display(for: pane).model == "gemini-3.8-flash-high",
+            c.model.telemetryStore?.display(for: pane).model ?? "nil")
+
+    pane.hookModel = nil
+    r.check("AgentTelemetryStore emits antigravity fallback when hookModel is nil",
             c.model.telemetryStore?.display(for: pane).model == "antigravity",
             c.model.telemetryStore?.display(for: pane).model ?? "nil")
 
-    // Claude-only actions disabled for .agy
+    try? "".write(to: dir.appendingPathComponent("go1"), atomically: true, encoding: .utf8)
+    r.check("Stop(NO_TOOL_CALL) finishes turn and posts Done notification",
+            await waitFor(5) { pane.agent.state == .done }
+                && c.notifier.postedCount == posted0 + 2
+                && c.notifier.posted.last?.body == "Done",
+            "\(pane.agent.state) \(c.notifier.posted.last?.body ?? "nil")")
+
+    // Claude-only actions & TranscriptCache disabled for .agy
     let rewindOut = await c.rewind(pane, turnUuid: "t1", mode: .remove)
     let isClaudeOnly: Bool = {
         if case .failed(let msg) = rewindOut { return msg == "rewind is Claude Code only" }
@@ -245,11 +384,13 @@ func agyE2EChecks(_ r: Report, c: LmuxController) async {
     r.check("rewind is refused for .agy", isClaudeOnly)
     let turns = await c.loadTurns(pane)
     r.check("loadTurns returns empty for .agy", turns.isEmpty)
+    let askCtx = await AskContextBuilder.build(for: pane, transcripts: c.transcripts, activeGitSnapshot: nil)
+    r.check("AskContextBuilder skips TranscriptCache for .agy",
+            askCtx.sessionTitle == nil && askCtx.recentTurns.isEmpty)
 
     // Save layout for --agy-restore
-    pane.resumeCommand = AgyCommand.resume(argv: ["agy", "--model", "gemini-3.8-flash-high"], sessionID: sid)
     c.saveNow()
-    let expect = ["session": sid]
+    let expect: [String: String] = ["pane": pane.id, "session": sid, "resume": pane.resumeCommand ?? ""]
     if let data = try? JSONSerialization.data(withJSONObject: expect) {
         try? data.write(to: stateDir.appendingPathComponent("agy-expect.json"))
     }
@@ -267,25 +408,31 @@ func runAgy() async -> Int32 {
 }
 
 @MainActor
+// @scenario: 重啟 lmux 時以安全旗標自動恢復 Antigravity 對話
 func runAgyRestore() async -> Int32 {
     let r = Report()
     r.section = "agy restore"
     let stateDir = URL(fileURLWithPath: env["LMUX_STATE_DIR"]!, isDirectory: true)
     guard let data = try? Data(contentsOf: stateDir.appendingPathComponent("agy-expect.json")),
           let exp = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-          let sid = exp["session"] else {
+          let paneID = exp["pane"], let sid = exp["session"], let resume = exp["resume"], !resume.isEmpty else {
         r.check("agy-expect.json present", false)
         return 1
     }
+    // makeController() already calls c.start() -> restoreLayout(); do NOT call restoreLayout() twice.
     let c = makeController()
-    let restored = c.restoreLayout()
-    r.check("restoreLayout succeeded", restored)
-    let pane = c.model.workspaces.flatMap(\.panes).last
+    let pane = c.pane(id: paneID)
     r.check("restored pane has agentKind == .agy and session ID",
-            pane?.agentKind == .agy && pane?.claudeSessionID == sid)
-    let cmd = LmuxController.resumeCommand(pane?.claudeSessionID, saved: pane?.resumeCommand, agent: pane?.agentKind ?? .claude)
-    r.check("restored resume command uses agy --resume <id>",
-            cmd == " agy --model gemini-3.8-flash-high --resume \(sid)\n",
-            cmd ?? "nil")
+            pane?.agentKind == .agy && pane?.claudeSessionID == sid,
+            "\(String(describing: pane?.agentKind)) \(pane?.claudeSessionID ?? "nil")")
+    let rebuilt = LmuxController.resumeCommand(pane?.claudeSessionID, saved: pane?.resumeCommand, agent: pane?.agentKind ?? .claude)
+    r.check("rebuilt resume command preserves safe flags and --resume <id>",
+            rebuilt == " \(resume)\n",
+            rebuilt ?? "nil")
+    if env["LMUX_SINK_DIR"] != nil {
+        r.check("restored shell typed captured agy --resume command",
+                await sinks.wait(paneID, contains: resume, timeout: 5),
+                sinks.text(paneID))
+    }
     return finish(r, c)
 }

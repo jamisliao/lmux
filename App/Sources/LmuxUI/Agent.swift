@@ -117,7 +117,8 @@ extension LmuxController {
             if let tp = e.transcriptPath, !tp.isEmpty, tp != pane.transcriptPath { pane.transcriptPath = tp }
             if pane.claudePID == nil { pane.claudePID = e.claudePID }
         }
-        let isNewAgyTurn = e.kind == .preInvocation && (pane.agent.state == .idle || pane.agent.state == .done || e.invocationNum == 0)
+        let isNewAgyTurn = !e.isSubagent && e.kind == .preInvocation
+            && (pane.agent.state == .idle || pane.agent.state == .done || e.invocationNum == 0)
         // A new prompt or session: a pending look for an Esc interrupt is about the old turn.
         if [.userPromptSubmit, .sessionStart, .sessionEnd].contains(e.kind) || isNewAgyTurn { interruptChecks[pane.id] = nil }
         if pane.claudeSessionID != before {

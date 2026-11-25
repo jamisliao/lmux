@@ -231,7 +231,7 @@ public struct HookEvent: Sendable, Equatable {
 
         let stringKeys = [
             "command", "CommandLine",
-            "file_path", "notebook_path", "path", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchDirectory", "SearchPath",
+            "file_path", "notebook_path", "path", "Path", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchDirectory", "SearchPath",
             "pattern", "Pattern", "url", "Url",
             "query", "Query", "description", "prompt", "subject", "title", "name",
             "summary", "message", "content_id", "pageId", "channel_id", "taskId", "id",
