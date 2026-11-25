@@ -300,6 +300,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         if let pendingClaudeMigration { clearClaudeMigration(pendingClaudeMigration) }
         saveScrollback()
         saveNow()
+        controlServer?.prepareForShutdown()
         model.askStore.markAllLost()
         hookServer?.stop()
         controlServer?.stop()
@@ -828,7 +829,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             // Switching workspace any other way (⌘1, jump to unread, …) ends a multi-selection.
             model.selection = []
             model.selectionAnchorID = ws.id
-            previewCoordinator.switchWorkspace(to: ws.id, targetURL: model.inspectorPreviewURLByWorkspace[ws.id])
+            previewCoordinator.switchWorkspace(
+                to: ws.id,
+                targetURL: model.inspectorPreviewURLByWorkspace[ws.id],
+                approvedRoot: model.inspectorPreviewRootByWorkspace[ws.id]
+            )
         }
         model.selectedID = ws.id
         model.gitDiffService.refresh(
@@ -863,6 +868,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         model.workspaces.remove(at: i)
         model.selection.remove(ws.id)
         model.inspectorPreviewURLByWorkspace.removeValue(forKey: ws.id)
+        model.inspectorPreviewRootByWorkspace.removeValue(forKey: ws.id)
         if ws.id == previewCoordinator.workspaceID {
             previewCoordinator.reset()
         }
@@ -907,14 +913,21 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         focusCurrent()
     }
 
+    func refreshDiffHunksIfVisible() {
+        guard model.inspectorVisible,
+              model.inspectorTab == .diff,
+              let cwd = model.selected?.focusedPane?.cwd ?? model.selected?.panes.first?.cwd else {
+            return
+        }
+        if model.gitDiffService.needsHunksRefresh(for: cwd) {
+            model.gitDiffService.refresh(cwd: cwd, immediate: true, includeHunks: true)
+        }
+    }
+
     public func toggleInspector() {
         model.inspectorVisible.toggle()
         model.inspectorAutoOpenedByAsk = false
-        if model.inspectorVisible && model.inspectorTab == .diff,
-           !model.gitDiffService.snapshotHasHunks,
-           let cwd = model.selected?.focusedPane?.cwd ?? model.selected?.panes.first?.cwd {
-            model.gitDiffService.refresh(cwd: cwd, immediate: true, includeHunks: true)
-        }
+        refreshDiffHunksIfVisible()
         root.needsLayout = true
         scheduleSave()
         focusCurrent()
@@ -931,11 +944,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         if !model.inspectorVisible {
             model.inspectorVisible = true
         }
-        if tab == .diff,
-           !model.gitDiffService.snapshotHasHunks,
-           let cwd = model.selected?.focusedPane?.cwd ?? model.selected?.panes.first?.cwd {
-            model.gitDiffService.refresh(cwd: cwd, immediate: true, includeHunks: true)
-        }
+        refreshDiffHunksIfVisible()
         root.needsLayout = true
         scheduleSave()
         if (wasPreview || wasAsk) && tab != .preview {

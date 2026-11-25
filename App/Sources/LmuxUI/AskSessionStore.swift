@@ -9,6 +9,7 @@ public struct AskFileRefResult: Sendable, Equatable, Identifiable {
     public var raw: String
     public var relativePath: String
     public var resolvedURL: URL?
+    public var approvedRoot: PreviewRoot?
     public var startLine: Int?
     public var endLine: Int?
     public var lines: [String]
@@ -20,6 +21,7 @@ public struct AskFileRefResult: Sendable, Equatable, Identifiable {
         raw: String,
         relativePath: String,
         resolvedURL: URL? = nil,
+        approvedRoot: PreviewRoot? = nil,
         startLine: Int? = nil,
         endLine: Int? = nil,
         lines: [String] = [],
@@ -30,6 +32,7 @@ public struct AskFileRefResult: Sendable, Equatable, Identifiable {
         self.raw = raw
         self.relativePath = relativePath
         self.resolvedURL = resolvedURL
+        self.approvedRoot = approvedRoot
         self.startLine = startLine
         self.endLine = endLine
         self.lines = lines
@@ -210,6 +213,7 @@ public final class AskSessionStore {
 
     private struct Waiter {
         let token: UUID
+        let requireAck: Bool
         let reply: (AskWaitOutcome) -> Void
     }
 
@@ -290,15 +294,17 @@ public final class AskSessionStore {
     }
 
     /// Attaches a waiter to `sessionID` or delivers an unclaimed cached outcome immediately.
+    /// When `requireAck` is true, cached outcomes remain retained until `acknowledgeOutcome(sessionID:)` is called.
     /// Returns a detach closure that cleans up only this waiter handle without removing the form.
     @discardableResult
     public func attachWaiter(
         sessionID: String,
+        requireAck: Bool = false,
         reply: @escaping (AskWaitOutcome) -> Void
     ) -> (() -> Void)? {
         pruneExpiredCache()
         if let cachedIdx = cachedOutcomes.firstIndex(where: { $0.sessionID == sessionID }) {
-            let entry = cachedOutcomes.remove(at: cachedIdx)
+            let entry = requireAck ? cachedOutcomes[cachedIdx] : cachedOutcomes.remove(at: cachedIdx)
             reply(entry.outcome)
             return nil
         }
@@ -313,10 +319,15 @@ public final class AskSessionStore {
         }
 
         let token = UUID()
-        waitersByID[sessionID] = Waiter(token: token, reply: reply)
+        waitersByID[sessionID] = Waiter(token: token, requireAck: requireAck, reply: reply)
         return { [weak self] in
             self?.detachWaiter(sessionID: sessionID, token: token)
         }
+    }
+
+    public func acknowledgeOutcome(sessionID: String) {
+        pruneExpiredCache()
+        cachedOutcomes.removeAll { $0.sessionID == sessionID }
     }
 
     @discardableResult
@@ -364,15 +375,17 @@ public final class AskSessionStore {
                 paneQueues[session.paneID] = queue
             }
         }
-        if let waiter = waitersByID.removeValue(forKey: sessionID) {
-            waiter.reply(outcome)
-        } else {
+        let waiter = waitersByID.removeValue(forKey: sessionID)
+        if waiter == nil || waiter?.requireAck == true {
             recordCachedOutcome(
                 sessionID: sessionID,
                 paneID: session.paneID,
                 createdInsidePane: session.createdInsidePane,
                 outcome: outcome
             )
+        }
+        if let waiter {
+            waiter.reply(outcome)
         }
         onChange?()
     }

@@ -19,6 +19,7 @@ public struct InspectorAskView: View {
     @Bindable public var session: AskSession
     public let queueCount: Int
     public var onOpenPreview: ((URL) -> Void)?
+    public var onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)?
     public var onSubmit: () -> Void
     public var onCancel: () -> Void
 
@@ -26,12 +27,14 @@ public struct InspectorAskView: View {
         session: AskSession,
         queueCount: Int,
         onOpenPreview: ((URL) -> Void)? = nil,
+        onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)? = nil,
         onSubmit: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.session = session
         self.queueCount = queueCount
         self.onOpenPreview = onOpenPreview
+        self.onOpenPreviewWithRoot = onOpenPreviewWithRoot
         self.onSubmit = onSubmit
         self.onCancel = onCancel
     }
@@ -205,7 +208,7 @@ public struct InspectorAskView: View {
                 AskMermaidCardView(code: mermaid)
             }
             ForEach(session.loadedFileRefs[question.id] ?? []) { ref in
-                AskRefCardView(fileRef: ref, onOpenPreview: onOpenPreview)
+                AskRefCardView(fileRef: ref, onOpenPreview: onOpenPreview, onOpenPreviewWithRoot: onOpenPreviewWithRoot)
             }
             ForEach(session.loadedGitDiffs[question.id] ?? []) { diff in
                 AskRefCardView(gitDiffRef: diff)

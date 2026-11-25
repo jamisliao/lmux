@@ -69,10 +69,11 @@ enum AskContextBuilder {
             return (activeGitSnapshot.branch, activeGitSnapshot.files.count)
         }
 
-        let topRes = await GitDiffService.runGitHardened(["rev-parse", "--show-toplevel"], cwd: cwd)
-        let repoRoot = topRes.status == 0 ? topRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        guard !repoRoot.isEmpty else { return (nil, 0) }
+        let setup = await GitDiffService.createIsolatedGitContext(in: cwd)
+        guard case .ok(let ctx) = setup else { return (nil, 0) }
+        defer { ctx.cleanup() }
 
+        let repoRoot = ctx.repoRoot
         var branch: String?
         if let local = GitBranch.readStatus(cwd: repoRoot) ?? GitBranch.readStatus(cwd: cwd) {
             if !local.isDetached {
@@ -81,26 +82,20 @@ enum AskContextBuilder {
             }
         }
         if branch == nil {
-            let bRes = await GitDiffService.runGitHardened(["branch", "--show-current"], cwd: cwd)
+            let bRes = await GitDiffService.runGitHardened(["branch", "--show-current"], env: ctx.env, cwd: cwd)
             let bStr = PreviewTarget.replacingUnsafeScalars(bRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
             if !bStr.isEmpty {
                 branch = bStr
             } else {
-                let headRes = await GitDiffService.runGitHardened(["rev-parse", "--short", "HEAD"], cwd: cwd)
+                let headRes = await GitDiffService.runGitHardened(["rev-parse", "--short", "HEAD"], env: ctx.env, cwd: cwd)
                 let hStr = PreviewTarget.replacingUnsafeScalars(headRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
                 if !hStr.isEmpty { branch = "(detached: \(hStr))" }
             }
         }
 
-        guard let filterEnv = await GitDiffService.buildFilterOverrideEnv(in: cwd),
-              let emptyTree = await GitDiffService.emptyTreeHash(in: cwd) else {
-            return (branch, 0)
-        }
-        var statusEnv = filterEnv
-        statusEnv["GIT_ATTR_SOURCE"] = emptyTree
         let statusRes = await GitDiffService.runGitHardened(
             ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all"],
-            env: statusEnv,
+            env: ctx.env,
             cwd: cwd
         )
         let count = statusRes.status == 0 ? countStatusEntries(statusRes.stdout) : 0

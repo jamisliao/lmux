@@ -194,7 +194,7 @@ public final class TranscriptIndex: @unchecked Sendable {
             n.prompt = p.count > Self.promptCap ? String(p.prefix(Self.promptCap)) : p
             n.promptTruncated = p.count > Self.promptCap
             if !n.isSidechain {
-                telemetry.turnCount += 1
+                telemetry.turnCount = ModelPricing.saturatingAdd(telemetry.turnCount, 1)
             }
         }
         if type == "user", let r = o["toolUseResult"] as? [String: Any], r["type"] as? String == "create",
@@ -209,14 +209,17 @@ public final class TranscriptIndex: @unchecked Sendable {
                 telemetry.contextLimitTokens = ModelPricing.contextLimit(for: m)
             }
             if !isSynthetic, let usage = message?["usage"] as? [String: Any] {
-                let input = max(0, (usage["input_tokens"] as? NSNumber)?.intValue ?? 0)
-                let cacheCreation = max(0, (usage["cache_creation_input_tokens"] as? NSNumber)?.intValue ?? 0)
-                let cacheRead = max(0, (usage["cache_read_input_tokens"] as? NSNumber)?.intValue ?? 0)
-                let output = max(0, (usage["output_tokens"] as? NSNumber)?.intValue ?? 0)
+                let input = ModelPricing.clampedTokenCount(usage["input_tokens"])
+                let cacheCreation = ModelPricing.clampedTokenCount(usage["cache_creation_input_tokens"])
+                let cacheRead = ModelPricing.clampedTokenCount(usage["cache_read_input_tokens"])
+                let output = ModelPricing.clampedTokenCount(usage["output_tokens"])
                 let ccDetail = usage["cache_creation"] as? [String: Any]
-                let cc5 = (ccDetail?["ephemeral_5m_input_tokens"] as? NSNumber).map { max(0, $0.intValue) }
-                let cc1h = (ccDetail?["ephemeral_1h_input_tokens"] as? NSNumber).map { max(0, $0.intValue) }
-                telemetry.contextUsedTokens = input + cacheCreation + cacheRead
+                let cc5 = ccDetail?["ephemeral_5m_input_tokens"].map { ModelPricing.clampedTokenCount($0) }
+                let cc1h = ccDetail?["ephemeral_1h_input_tokens"].map { ModelPricing.clampedTokenCount($0) }
+                telemetry.contextUsedTokens = ModelPricing.saturatingAdd(
+                    ModelPricing.saturatingAdd(input, cacheCreation),
+                    cacheRead
+                )
                 telemetry.inputTokens = input
                 telemetry.cacheCreationTokens = cacheCreation
                 telemetry.cacheReadTokens = cacheRead
@@ -231,14 +234,14 @@ public final class TranscriptIndex: @unchecked Sendable {
                 )
                 if let msgID = message?["id"] as? String {
                     if let prev = usageByMessageID[msgID] {
-                        telemetry.outputTokens = max(0, telemetry.outputTokens - prev.output)
+                        telemetry.outputTokens = ModelPricing.clampedSub(telemetry.outputTokens, prev.output)
                         if let existingCost = telemetry.estimatedCostUSD {
                             telemetry.estimatedCostUSD = max(0.0, existingCost - prev.cost)
                         }
                     }
                     usageByMessageID[msgID] = (output, cost ?? 0.0)
                 }
-                telemetry.outputTokens += output
+                telemetry.outputTokens = ModelPricing.saturatingAdd(telemetry.outputTokens, output)
                 if let cost {
                     telemetry.estimatedCostUSD = (telemetry.estimatedCostUSD ?? 0.0) + cost
                 }

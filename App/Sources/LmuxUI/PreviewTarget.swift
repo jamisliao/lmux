@@ -1,5 +1,62 @@
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
+
+/// An in-memory approval for a specific directory, retained for the life of the preview.
+public final class PreviewRoot: Sendable, Equatable {
+    fileprivate let descriptor: Int32
+    private let originalPath: String
+    let directory: URL
+    private let device: dev_t
+    private let inode: ino_t
+
+    init?(_ url: URL) {
+        let original = url.standardizedFileURL
+        guard original.isFileURL, !PreviewTarget.hasUnsafeScalar(original.path) else { return nil }
+        let fd = Darwin.open(original.resolvingSymlinksInPath().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        var info = stat()
+        guard fstat(fd, &info) == 0, let openedPath = Self.path(of: fd) else {
+            Darwin.close(fd)
+            return nil
+        }
+        descriptor = fd
+        originalPath = original.path
+        directory = URL(fileURLWithPath: openedPath, isDirectory: true)
+        device = info.st_dev
+        inode = info.st_ino
+    }
+
+    deinit { Darwin.close(descriptor) }
+
+    public static func == (lhs: PreviewRoot, rhs: PreviewRoot) -> Bool {
+        lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.directory == rhs.directory
+    }
+
+    fileprivate var isAtApprovedPath: Bool {
+        Self.path(of: descriptor).map(PreviewTarget.canonicalPath) == PreviewTarget.canonicalPath(directory.path)
+    }
+
+    fileprivate func relativePath(for file: URL) -> String? {
+        Self.relativePath(for: file, under: directory)
+            ?? Self.relativePath(for: file, under: URL(fileURLWithPath: originalPath))
+    }
+
+    static func relativePath(for file: URL, under directory: URL) -> String? {
+        guard file.isFileURL, !PreviewTarget.hasUnsafeScalar(file.path) else { return nil }
+        let target = PreviewTarget.canonicalPath(file.standardizedFileURL.path)
+        let root = PreviewTarget.canonicalPath(directory.standardizedFileURL.path)
+        let prefix = root == "/" ? "/" : root + "/"
+        guard target.hasPrefix(prefix), target.count > prefix.count else { return nil }
+        return String(target.dropFirst(prefix.count))
+    }
+
+    fileprivate static func path(of fd: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let result = buffer.withUnsafeMutableBufferPointer { fcntl(fd, F_GETPATH, $0.baseAddress!) }
+        return result == 0 ? buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) } : nil
+    }
+}
 
 /// 終端機裡 ⌘-click 的連結指向的檔案，是預覽 tab 能顯示的檔案時才有值（beat: open-menu.feature）。
 enum PreviewTarget {
@@ -152,5 +209,94 @@ enum PreviewTarget {
         case .markdown, .text: return true
         case .html, nil: return false
         }
+    }
+
+    struct ContainedOpenResult {
+        let fileHandle: FileHandle
+        let resolvedURL: URL
+        let fileSize: off_t
+    }
+
+    enum ContainedReadResult {
+        case ok(data: Data, resolvedURL: URL, truncated: Bool)
+        case tooLarge(resolvedURL: URL)
+        case missingOrBlocked
+    }
+
+    /// Walks the approved directory descriptor and rejects symlinks at every component.
+    static func openContainedFile(relativePath: String, inRoot root: PreviewRoot) -> ContainedOpenResult? {
+        guard root.isAtApprovedPath,
+              !relativePath.isEmpty,
+              !relativePath.hasPrefix("/"),
+              !relativePath.utf8.contains(0),
+              !hasUnsafeScalar(relativePath) else {
+            return nil
+        }
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !components.isEmpty,
+              !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            return nil
+        }
+
+        var dirFD = root.descriptor
+        for comp in components.dropLast() {
+            let nextFD = Darwin.openat(dirFD, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if dirFD != root.descriptor { Darwin.close(dirFD) }
+            guard nextFD >= 0 else { return nil }
+            dirFD = nextFD
+        }
+
+        let leaf = components[components.count - 1]
+        let leafFD = Darwin.openat(dirFD, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if dirFD != root.descriptor { Darwin.close(dirFD) }
+        guard leafFD >= 0 else { return nil }
+
+        var st = stat()
+        guard fstat(leafFD, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            Darwin.close(leafFD)
+            return nil
+        }
+
+        let rootPath = PreviewTarget.canonicalPath(root.directory.path)
+        let prefix = rootPath == "/" ? "/" : rootPath + "/"
+        guard let fdPath = PreviewRoot.path(of: leafFD), PreviewTarget.canonicalPath(fdPath).hasPrefix(prefix) else {
+            Darwin.close(leafFD)
+            return nil
+        }
+
+        return ContainedOpenResult(
+            fileHandle: FileHandle(fileDescriptor: leafFD, closeOnDealloc: true),
+            resolvedURL: URL(fileURLWithPath: fdPath),
+            fileSize: st.st_size
+        )
+    }
+
+    static func openContainedFile(url: URL, inRoot root: PreviewRoot) -> ContainedOpenResult? {
+        guard let relativePath = root.relativePath(for: url) else { return nil }
+        return openContainedFile(relativePath: relativePath, inRoot: root)
+    }
+
+    /// Reads up to `maxBytes` from a root-contained regular file; when `allowTruncation` is false, fails with `.tooLarge` if larger than `maxBytes`.
+    static func readContainedData(
+        relativePath: String,
+        inRoot root: PreviewRoot,
+        maxBytes: Int,
+        allowTruncation: Bool = false
+    ) -> ContainedReadResult {
+        guard let opened = openContainedFile(relativePath: relativePath, inRoot: root) else {
+            return .missingOrBlocked
+        }
+        if !allowTruncation, opened.fileSize > off_t(maxBytes) {
+            return .tooLarge(resolvedURL: opened.resolvedURL)
+        }
+        let readLimit = allowTruncation ? maxBytes : maxBytes + 1
+        guard let data = try? opened.fileHandle.read(upToCount: readLimit) else {
+            return .missingOrBlocked
+        }
+        if !allowTruncation, data.count > maxBytes {
+            return .tooLarge(resolvedURL: opened.resolvedURL)
+        }
+        let truncated = allowTruncation && (data.count == maxBytes && opened.fileSize > off_t(maxBytes))
+        return .ok(data: data, resolvedURL: opened.resolvedURL, truncated: truncated)
     }
 }

@@ -24,17 +24,23 @@ public final class PreviewView: NSView, WKNavigationDelegate {
     var pinnedHTMLRoot: URL?
     /// 此預覽頁曾合法載入並提交過的本機 HTML 規範路徑對應的根目錄，用來驗證與恢復跨 scheme 歷史返回。
     var visitedHTMLRoots: [String: URL] = [:]
+    let approvedRoot: PreviewRoot?
+    weak var schemeHandler: PreviewSchemeHandler?
     private var lastHTMLRootPath: String?
     private var showGeneration: Int = 0
     private var clickMonitor: Any?
     /// 已經關閉（`close()`）：不再監看、不再回呼。
     public private(set) var isClosed = false
 
-    public init(fileURL: URL) {
+    public init(fileURL: URL, approvedRoot: PreviewRoot? = nil) {
         self.fileURL = PreviewTarget.hasUnsafeScalar(fileURL.path)
             ? URL(fileURLWithPath: PreviewTarget.replacingUnsafeScalars(fileURL.path))
             : fileURL
-        webView = Self.takeSpareOrMakeWebView()
+        let (wv, handler) = Self.takeSpareOrMakeWebView()
+        webView = wv
+        schemeHandler = handler
+        self.approvedRoot = approvedRoot
+        handler.approvedRoot = approvedRoot
         webView.allowsBackForwardNavigationGestures = true
         super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         webView.frame = bounds
@@ -45,7 +51,7 @@ public final class PreviewView: NSView, WKNavigationDelegate {
             self?.handleMonitorEvent(event)
             return event
         }
-        show(fileURL)
+        show(fileURL, fromWatcher: false, preserveRoot: false)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -53,23 +59,25 @@ public final class PreviewView: NSView, WKNavigationDelegate {
     // 預熱：WKWebView 第一次需要時才啟動 WebContent 程序（約 0.5–1 秒），之後載入內容只要約 10 ms
     // （2026-11-16 實測，-O build）。開啟選單跳出時先建一個備用的，使用者選「在新 tab 預覽」就直接拿來用。
     // 只跑一行 JS 逼程序啟動、不載入頁面，歷史裡不會多出 about:blank。沒人用的話 30 秒後丟掉。
-    private static var spare: WKWebView?
+    private static var spare: (webView: WKWebView, handler: PreviewSchemeHandler)?
     private static var spareExpiry: Task<Void, Never>?
     static var hasSpare: Bool { spare != nil }
 
-    private static func makeWebView() -> WKWebView {
+    private static func makeWebView() -> (webView: WKWebView, handler: PreviewSchemeHandler) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(PreviewSchemeHandler(), forURLScheme: PreviewSchemeHandler.scheme)
-        return WKWebView(frame: .zero, configuration: config)
+        let handler = PreviewSchemeHandler()
+        config.setURLSchemeHandler(handler, forURLScheme: PreviewSchemeHandler.scheme)
+        config.setURLSchemeHandler(handler, forURLScheme: PreviewSchemeHandler.htmlScheme)
+        return (WKWebView(frame: .zero, configuration: config), handler)
     }
 
     public static func prewarm() {
         spareExpiry?.cancel()  // 再次跳出選單：期限重新算 30 秒
         if spare == nil {
-            let web = makeWebView()
-            spare = web
-            web.evaluateJavaScript("0", completionHandler: nil)
+            let created = makeWebView()
+            spare = created
+            created.webView.evaluateJavaScript("0", completionHandler: nil)
         }
         spareExpiry = Task { @MainActor in
             try? await Task.sleep(for: .seconds(30))
@@ -78,12 +86,12 @@ public final class PreviewView: NSView, WKNavigationDelegate {
         }
     }
 
-    private static func takeSpareOrMakeWebView() -> WKWebView {
+    private static func takeSpareOrMakeWebView() -> (webView: WKWebView, handler: PreviewSchemeHandler) {
         spareExpiry?.cancel()
         spareExpiry = nil
-        if let web = spare {
+        if let created = spare {
             spare = nil
-            return web
+            return created
         }
         return makeWebView()
     }
@@ -111,7 +119,6 @@ public final class PreviewView: NSView, WKNavigationDelegate {
             watcher?.stop()
             watcher = nil
         }
-        let real = PreviewTarget.resolvingPath(file)
         if PreviewTarget.hasUnsafeScalar(file.path) {
             if !fromWatcher {
                 watcher?.stop()
@@ -126,17 +133,45 @@ public final class PreviewView: NSView, WKNavigationDelegate {
             }
             return
         }
+        let real: URL
+        if let approvedRoot {
+            guard let contained = PreviewTarget.openContainedFile(url: file, inRoot: approvedRoot) else {
+                showFallbackHTML(MarkdownHTML.missingPage(path: file.path), for: file)
+                return
+            }
+            real = contained.resolvedURL
+            if PreviewTarget.isHTML(real), PreviewTarget.isHTML(file) {
+                guard contained.fileSize <= off_t(PreviewSchemeHandler.maxBytes) else {
+                    showFallbackHTML(MarkdownHTML.tooLargePage(
+                        path: file.path, maxMB: PreviewSchemeHandler.maxBytes / (1024 * 1024)
+                    ), for: file)
+                    return
+                }
+                let document = PreviewSchemeHandler.url(for: real, html: true)
+                let knownDirectory = (preserveRoot || fromWatcher) ? schemeHandler?.htmlDirectory(for: document) : nil
+                schemeHandler?.registerHTML(real, directory: knownDirectory ?? real.deletingLastPathComponent())
+                pendingShowURL = document
+                webView.load(URLRequest(url: document))
+                return
+            }
+        } else {
+            real = PreviewTarget.resolvingPath(file)
+        }
         if PreviewTarget.usesPreviewScheme(file) {
             guard !PreviewTarget.hasUnsafeScalar(real.path), PreviewTarget.kind(real) == PreviewTarget.kind(file) else {
                 showFallbackHTML(MarkdownHTML.missingPage(path: file.path), for: file)
                 return
             }
-            let target = PreviewTarget.resolvingSymlinksAnywhere(file, resolved: real)
+            let target = approvedRoot != nil ? real : PreviewTarget.resolvingSymlinksAnywhere(file, resolved: real)
             fileAccessDirectory = nil
             pinnedHTMLRoot = nil
             let previewURL = PreviewSchemeHandler.url(for: target)
             pendingShowURL = previewURL
             webView.load(URLRequest(url: previewURL))
+            return
+        }
+        guard approvedRoot == nil else {
+            showFallbackHTML(MarkdownHTML.missingPage(path: file.path), for: file)
             return
         }
         let fallbackDir = (preserveRoot ? existingHTMLRoot(containing: real) : nil)
@@ -154,7 +189,7 @@ public final class PreviewView: NSView, WKNavigationDelegate {
             showFallbackHTML(MarkdownHTML.missingPage(path: file.path), for: file, keepPinnedHTMLRoot: fromWatcher || PreviewTarget.isHTML(file))
             return
         }
-        switch PreviewSchemeHandler.inspectRegularFile(real) {
+        switch PreviewSchemeHandler.inspectRegularFile(file) {
         case .ok(let checked):
             let accessDir = checked.deletingLastPathComponent()
             let activeRoot = (preserveRoot ? existingHTMLRoot(containing: checked) : nil) ?? accessDir
@@ -315,6 +350,14 @@ public final class PreviewView: NSView, WKNavigationDelegate {
     /// 重新載入目前預覽檔案；若目前處於錯誤／降級頁面或檔案沙盒狀態已改變，重新走 `show(_:fromWatcher:preserveRoot:)` 驗證與恢復。
     public func reload() {
         guard !isClosed else { return }
+        if let approvedRoot {
+            if !isShowingFallbackPage, PreviewTarget.openContainedFile(url: fileURL, inRoot: approvedRoot) != nil {
+                webView.reload()
+            } else {
+                show(fileURL, fromWatcher: true, preserveRoot: true)
+            }
+            return
+        }
         let real = PreviewTarget.resolvingPath(fileURL)
         if PreviewTarget.usesPreviewScheme(fileURL) {
             if PreviewTarget.hasUnsafeScalar(real.path) || PreviewTarget.kind(real) != PreviewTarget.kind(fileURL)
@@ -331,7 +374,7 @@ public final class PreviewView: NSView, WKNavigationDelegate {
            !PreviewTarget.hasUnsafeScalar(fileURL.path),
            !PreviewTarget.hasUnsafeScalar(real.path),
            PreviewTarget.isHTML(fileURL), PreviewTarget.isHTML(real),
-           case .ok = PreviewSchemeHandler.inspectRegularFile(real),
+           case .ok = PreviewSchemeHandler.inspectRegularFile(fileURL, approvedRoot: approvedRoot),
            !isShowingFallbackPage {
             webView.reload()
         } else {

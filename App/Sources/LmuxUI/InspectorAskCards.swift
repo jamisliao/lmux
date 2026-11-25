@@ -245,24 +245,40 @@ public struct AskRefCardView: View {
     public let fileRef: AskFileRefResult?
     public let gitDiffRef: AskGitDiffRefResult?
     public var onOpenPreview: ((URL) -> Void)?
+    public var onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)?
     @State private var unsupportedHint = false
 
-    public init(fileRef: AskFileRefResult, onOpenPreview: ((URL) -> Void)? = nil) {
+    public init(
+        fileRef: AskFileRefResult,
+        onOpenPreview: ((URL) -> Void)? = nil,
+        onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)? = nil
+    ) {
         self.fileRef = fileRef
         self.gitDiffRef = nil
         self.onOpenPreview = onOpenPreview
+        self.onOpenPreviewWithRoot = onOpenPreviewWithRoot
     }
 
     public init(gitDiffRef: AskGitDiffRefResult) {
         self.fileRef = nil
         self.gitDiffRef = gitDiffRef
         self.onOpenPreview = nil
+        self.onOpenPreviewWithRoot = nil
     }
 
     @discardableResult
-    public static func handlePreviewTap(for ref: AskFileRefResult, onOpenPreview: ((URL) -> Void)?) -> Bool {
+    public static func handlePreviewTap(
+        for ref: AskFileRefResult,
+        onOpenPreview: ((URL) -> Void)?,
+        onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)? = nil
+    ) -> Bool {
         guard let url = ref.resolvedURL, PreviewTarget.kind(url) != nil else { return false }
-        onOpenPreview?(url)
+        if let onOpenPreviewWithRoot {
+            onOpenPreviewWithRoot(url, ref.approvedRoot)
+        } else {
+            guard ref.approvedRoot == nil else { return false }
+            onOpenPreview?(url)
+        }
         return true
     }
 
@@ -271,7 +287,11 @@ public struct AskRefCardView: View {
             if let fileRef {
                 HStack {
                     Button {
-                        unsupportedHint = !Self.handlePreviewTap(for: fileRef, onOpenPreview: onOpenPreview)
+                        unsupportedHint = !Self.handlePreviewTap(
+                            for: fileRef,
+                            onOpenPreview: onOpenPreview,
+                            onOpenPreviewWithRoot: onOpenPreviewWithRoot
+                        )
                     } label: {
                         Text(fileRef.raw)
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced))

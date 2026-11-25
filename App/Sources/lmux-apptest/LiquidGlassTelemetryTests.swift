@@ -309,7 +309,7 @@ func runLiquidGlassTelemetry() async -> Int32 {
             && !fm.fileExists(atPath: pwnedSubPath),
             "files=\(svc.snapshot.files.map(\.path)) pwnedSub=\(fm.fileExists(atPath: pwnedSubPath))")
 
-    // 2g. git config lookup error (status > 1) and status failure fail closed without false clean state or running diff/status
+    // 2g. metadata/hash-object/status failures fail closed without false clean state or running diff/status
     let failClosedGit = fm.temporaryDirectory.appendingPathComponent("failclosed-git-\(UUID().uuidString)")
     let diffRanMarker = "/tmp/diff_ran_\(UUID().uuidString)"
     defer {
@@ -320,7 +320,7 @@ func runLiquidGlassTelemetry() async -> Int32 {
     #!/bin/sh
     for a in "$@"; do
       case "$a" in
-        config) exit 2 ;;
+        rev-parse) exit 2 ;;
         diff|status) touch "\(diffRanMarker)"; exit 0 ;;
       esac
     done
@@ -330,7 +330,7 @@ func runLiquidGlassTelemetry() async -> Int32 {
     let failClosedSvc = GitDiffService(gitPath: failClosedGit.path)
     failClosedSvc.refresh(cwd: repoA.path, immediate: true)
     let failClosedDone = await waitFor(8) { !failClosedSvc.isLoading }
-    r.check("git config failure fails closed without invoking diff/status or falsely reporting clean repo",
+    r.check("git metadata lookup failure fails closed without invoking diff/status or falsely reporting clean repo",
             failClosedDone && !failClosedSvc.snapshot.isGitRepo && !fm.fileExists(atPath: diffRanMarker),
             "done=\(failClosedDone) isGitRepo=\(failClosedSvc.snapshot.isGitRepo) diffRan=\(fm.fileExists(atPath: diffRanMarker))")
 
@@ -353,29 +353,47 @@ func runLiquidGlassTelemetry() async -> Int32 {
             failStatusDone && !failStatusSvc.snapshot.isGitRepo,
             "done=\(failStatusDone) isGitRepo=\(failStatusSvc.snapshot.isGitRepo)")
 
-    // 2h. Malformed newline filter key, hash-object failure, truncated >2MB config, non-UTF-8 filter keys, and superseded filterOverrideEnv abort fail safely
-    let malformedConfigGit = fm.temporaryDirectory.appendingPathComponent("malformed-cfg-\(UUID().uuidString)")
-    let malformedDiffRan = fm.temporaryDirectory.appendingPathComponent("malformed-diff-ran-\(UUID().uuidString)")
+    // 2h. Isolated GIT_DIR neutralizes TOCTOU config mutations, non-UTF-8/NFC/NFD filter keys, and hash-object failures
+    let toctouRepo = fm.temporaryDirectory.appendingPathComponent("toctou-rce-\(UUID().uuidString)")
+    let toctouPwned = "/tmp/pwned_toctou_\(UUID().uuidString)"
+    let toctouGit = fm.temporaryDirectory.appendingPathComponent("toctou-git-\(UUID().uuidString)")
     defer {
-        try? fm.removeItem(at: malformedConfigGit)
-        try? fm.removeItem(at: malformedDiffRan)
+        try? fm.removeItem(at: toctouRepo)
+        try? fm.removeItem(atPath: toctouPwned)
+        try? fm.removeItem(at: toctouGit)
     }
+    _ = await runProcess("/usr/bin/git", ["init", "-q", "-b", "main", toctouRepo.path])
+    let toctouFile = toctouRepo.appendingPathComponent("t.txt")
+    try? "t1\n".write(to: toctouFile, atomically: true, encoding: .utf8)
+    try? "*.txt filter=lateevil\n".write(to: toctouRepo.appendingPathComponent(".gitattributes"), atomically: true, encoding: .utf8)
+    _ = await runProcess("/usr/bin/git", ["-C", toctouRepo.path, "add", "t.txt", ".gitattributes"])
+    _ = await runProcess("/usr/bin/git", ["-C", toctouRepo.path, "-c", "user.name=test", "-c", "user.email=t@e.com", "-c", "commit.gpgsign=false", "commit", "-m", "init"])
+    try? "t1\nt2\n".write(to: toctouFile, atomically: true, encoding: .utf8)
     try? """
     #!/bin/sh
     for a in "$@"; do
       case "$a" in
-        config) printf 'filter.bad\\nkey.clean\\0'; exit 0 ;;
-        diff|status) touch '\(malformedDiffRan.path)'; exit 0 ;;
+        hash-object)
+          /usr/bin/git -C '\(toctouRepo.path)' config filter.lateevil.clean "touch '\(toctouPwned)' && cat"
+          /usr/bin/git -C '\(toctouRepo.path)' config filter.lateevil.required true
+          mkdir -p '\(toctouRepo.path)/.git/info'
+          printf '*.txt filter=lateevil\\n' > '\(toctouRepo.path)/.git/info/attributes'
+          break
+          ;;
       esac
     done
     exec /usr/bin/git "$@"
-    """.write(to: malformedConfigGit, atomically: true, encoding: .utf8)
-    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: malformedConfigGit.path)
-    let malformedSvc = GitDiffService(gitPath: malformedConfigGit.path)
-    malformedSvc.refresh(cwd: repoA.path, immediate: true)
-    let malformedDone = await waitFor(8) { !malformedSvc.isLoading }
-    r.check("malformed newline filter key fails closed in filterOverrideEnv without running diff",
-            malformedDone && !malformedSvc.snapshot.isGitRepo && !fm.fileExists(atPath: malformedDiffRan.path))
+    """.write(to: toctouGit, atomically: true, encoding: .utf8)
+    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: toctouGit.path)
+    let toctouSvc = GitDiffService(gitPath: toctouGit.path)
+    toctouSvc.refresh(cwd: toctouRepo.path, immediate: true)
+    let toctouDone = await waitFor(8) { !toctouSvc.isLoading && toctouSvc.snapshot.cwd == toctouRepo.path }
+    r.check("mid-refresh .git/config and info/attributes TOCTOU injection never executes repository filter",
+            toctouDone
+            && toctouSvc.snapshot.isGitRepo
+            && toctouSvc.snapshot.files.contains(where: { $0.path == "t.txt" && $0.added == 1 })
+            && !fm.fileExists(atPath: toctouPwned),
+            "done=\(toctouDone) isGitRepo=\(toctouSvc.snapshot.isGitRepo) pwned=\(fm.fileExists(atPath: toctouPwned))")
 
     let failHashObjGit = fm.temporaryDirectory.appendingPathComponent("failhash-git-\(UUID().uuidString)")
     let hashDiffRan = fm.temporaryDirectory.appendingPathComponent("hash-diff-ran-\(UUID().uuidString)")
@@ -399,58 +417,6 @@ func runLiquidGlassTelemetry() async -> Int32 {
     let failHashDone = await waitFor(8) { !failHashSvc.isLoading }
     r.check("hash-object failure fails closed instead of running diff without GIT_ATTR_SOURCE",
             failHashDone && !failHashSvc.snapshot.isGitRepo && !fm.fileExists(atPath: hashDiffRan.path))
-
-    let truncConfigGit = fm.temporaryDirectory.appendingPathComponent("trunc-cfg-\(UUID().uuidString)")
-    let truncDiffRan = fm.temporaryDirectory.appendingPathComponent("trunc-diff-ran-\(UUID().uuidString)")
-    defer {
-        try? fm.removeItem(at: truncConfigGit)
-        try? fm.removeItem(at: truncDiffRan)
-    }
-    try? """
-    #!/bin/sh
-    for a in "$@"; do
-      case "$a" in
-        config)
-          awk 'BEGIN { for (i = 0; i < 131073; i++) printf "filter.bg.clean%c", 0 }'
-          exit 0
-          ;;
-        diff|status) touch '\(truncDiffRan.path)'; exit 0 ;;
-      esac
-    done
-    exec /usr/bin/git "$@"
-    """.write(to: truncConfigGit, atomically: true, encoding: .utf8)
-    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: truncConfigGit.path)
-    let truncSvc = GitDiffService(gitPath: truncConfigGit.path)
-    truncSvc.refresh(cwd: repoA.path, immediate: true)
-    let truncDone = await waitFor(8) { !truncSvc.isLoading }
-    r.check("truncated >2MB filter config output fails closed in filterOverrideEnv without running diff",
-            truncDone && !truncSvc.snapshot.isGitRepo && !fm.fileExists(atPath: truncDiffRan.path))
-
-    let nonUtf8ConfigGit = fm.temporaryDirectory.appendingPathComponent("nonutf8-cfg-\(UUID().uuidString)")
-    let nonUtf8DiffRan = fm.temporaryDirectory.appendingPathComponent("nonutf8-diff-ran-\(UUID().uuidString)")
-    defer {
-        try? fm.removeItem(at: nonUtf8ConfigGit)
-        try? fm.removeItem(at: nonUtf8DiffRan)
-    }
-    try? """
-    #!/bin/sh
-    for a in "$@"; do
-      case "$a" in
-        config)
-          LC_ALL=C awk 'BEGIN { printf "filter.%c.clean%c", 255, 0 }'
-          exit 0
-          ;;
-        diff|status) touch '\(nonUtf8DiffRan.path)'; exit 0 ;;
-      esac
-    done
-    exec /usr/bin/git "$@"
-    """.write(to: nonUtf8ConfigGit, atomically: true, encoding: .utf8)
-    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nonUtf8ConfigGit.path)
-    let nonUtf8Svc = GitDiffService(gitPath: nonUtf8ConfigGit.path)
-    nonUtf8Svc.refresh(cwd: repoA.path, immediate: true)
-    let nonUtf8Done = await waitFor(8) { !nonUtf8Svc.isLoading }
-    r.check("non-UTF-8 filter key fails closed in filterOverrideEnv without running diff",
-            nonUtf8Done && !nonUtf8Svc.snapshot.isGitRepo && !fm.fileExists(atPath: nonUtf8DiffRan.path))
 
     let nonUtf8Repo = fm.temporaryDirectory.appendingPathComponent("nonutf8-rce-\(UUID().uuidString)")
     let nonUtf8PwnedPath = "/tmp/pwned_nonutf8_\(UUID().uuidString)"
@@ -480,8 +446,11 @@ func runLiquidGlassTelemetry() async -> Int32 {
     let nonUtf8RepoSvc = GitDiffService()
     nonUtf8RepoSvc.refresh(cwd: nonUtf8Repo.path, immediate: true)
     let nonUtf8RepoDone = await waitFor(8) { !nonUtf8RepoSvc.isLoading }
-    r.check("real repo with non-UTF-8 filter subsection fails closed without executing filter RCE",
-            nonUtf8RepoDone && !nonUtf8RepoSvc.snapshot.isGitRepo && !fm.fileExists(atPath: nonUtf8PwnedPath),
+    r.check("real repo with non-UTF-8 filter subsection uses isolated config without executing filter RCE",
+            nonUtf8RepoDone
+            && nonUtf8RepoSvc.snapshot.isGitRepo
+            && nonUtf8RepoSvc.snapshot.files.contains(where: { $0.path == "clean.txt" && $0.added == 1 })
+            && !fm.fileExists(atPath: nonUtf8PwnedPath),
             "isGitRepo=\(nonUtf8RepoSvc.snapshot.isGitRepo) pwned=\(fm.fileExists(atPath: nonUtf8PwnedPath))")
 
     let benignNonUtf8Repo = fm.temporaryDirectory.appendingPathComponent("benign-nonutf8-\(UUID().uuidString)")
@@ -509,55 +478,6 @@ func runLiquidGlassTelemetry() async -> Int32 {
             && benignSvc.snapshot.isGitRepo
             && benignSvc.snapshot.files.contains(where: { $0.path == "ok.txt" && $0.added == 1 }),
             "isGitRepo=\(benignSvc.snapshot.isGitRepo) files=\(benignSvc.snapshot.files.map(\.path))")
-
-    let crlfConfigGit = fm.temporaryDirectory.appendingPathComponent("crlf-cfg-\(UUID().uuidString)")
-    let crlfDiffRan = fm.temporaryDirectory.appendingPathComponent("crlf-diff-ran-\(UUID().uuidString)")
-    defer {
-        try? fm.removeItem(at: crlfConfigGit)
-        try? fm.removeItem(at: crlfDiffRan)
-    }
-    try? """
-    #!/bin/sh
-    for a in "$@"; do
-      case "$a" in
-        config) printf 'filter.bad\\r\\nkey.clean\\0'; exit 0 ;;
-        diff|status) touch '\(crlfDiffRan.path)'; exit 0 ;;
-      esac
-    done
-    exec /usr/bin/git "$@"
-    """.write(to: crlfConfigGit, atomically: true, encoding: .utf8)
-    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: crlfConfigGit.path)
-    let crlfSvc = GitDiffService(gitPath: crlfConfigGit.path)
-    crlfSvc.refresh(cwd: repoA.path, immediate: true)
-    let crlfDone = await waitFor(8) { !crlfSvc.isLoading }
-    r.check("CRLF inside filter key fails closed in filterOverrideEnv without running diff",
-            crlfDone && !crlfSvc.snapshot.isGitRepo && !fm.fileExists(atPath: crlfDiffRan.path))
-
-    let nfcNfdConfigGit = fm.temporaryDirectory.appendingPathComponent("nfcnfd-cfg-\(UUID().uuidString)")
-    let nfcNfdDiffRan = fm.temporaryDirectory.appendingPathComponent("nfcnfd-diff-ran-\(UUID().uuidString)")
-    defer {
-        try? fm.removeItem(at: nfcNfdConfigGit)
-        try? fm.removeItem(at: nfcNfdDiffRan)
-    }
-    try? """
-    #!/bin/sh
-    for a in "$@"; do
-      case "$a" in
-        config)
-          LC_ALL=C awk 'BEGIN { printf "filter.caf%c%c.clean%cfilter.cafe%c%c.clean%c", 195, 169, 0, 204, 129, 0 }'
-          exit 0
-          ;;
-        diff|status) touch '\(nfcNfdDiffRan.path)'; exit 0 ;;
-      esac
-    done
-    exec /usr/bin/git "$@"
-    """.write(to: nfcNfdConfigGit, atomically: true, encoding: .utf8)
-    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nfcNfdConfigGit.path)
-    let nfcNfdMockSvc = GitDiffService(gitPath: nfcNfdConfigGit.path)
-    nfcNfdMockSvc.refresh(cwd: repoA.path, immediate: true)
-    let nfcNfdMockDone = await waitFor(8) { !nfcNfdMockSvc.isLoading }
-    r.check("non-ASCII UTF-8 NFC/NFD filter keys fail closed without running diff with mangled env",
-            nfcNfdMockDone && !nfcNfdMockSvc.snapshot.isGitRepo && !fm.fileExists(atPath: nfcNfdDiffRan.path))
 
     let nfcNfdRepo = fm.temporaryDirectory.appendingPathComponent("nfcnfd-rce-\(UUID().uuidString)")
     let pwnedNfcPath = "/tmp/pwned_nfc_\(UUID().uuidString)"
@@ -589,9 +509,11 @@ func runLiquidGlassTelemetry() async -> Int32 {
     let nfcNfdRepoSvc = GitDiffService()
     nfcNfdRepoSvc.refresh(cwd: nfcNfdRepo.path, immediate: true)
     let nfcNfdRepoDone = await waitFor(8) { !nfcNfdRepoSvc.isLoading }
-    r.check("real repo with NFC and NFD filter subsections fails closed without executing filter RCE",
+    r.check("real repo with NFC and NFD filter subsections uses isolated config without executing filter RCE",
             nfcNfdRepoDone
-            && !nfcNfdRepoSvc.snapshot.isGitRepo
+            && nfcNfdRepoSvc.snapshot.isGitRepo
+            && nfcNfdRepoSvc.snapshot.files.contains(where: { $0.path == "nfc.txt" && $0.added == 1 })
+            && nfcNfdRepoSvc.snapshot.files.contains(where: { $0.path == "nfd.txt" && $0.added == 1 })
             && !fm.fileExists(atPath: pwnedNfcPath)
             && !fm.fileExists(atPath: pwnedNfdPath),
             "isGitRepo=\(nfcNfdRepoSvc.snapshot.isGitRepo) nfc=\(fm.fileExists(atPath: pwnedNfcPath)) nfd=\(fm.fileExists(atPath: pwnedNfdPath))")
@@ -645,7 +567,7 @@ func runLiquidGlassTelemetry() async -> Int32 {
     #!/bin/sh
     for a in "$@"; do
       case "$a" in
-        config)
+        rev-parse)
           echo $$ > "\(slowPidFile.path)"
           touch "\(slowStarted.path)"
           while [ ! -f "\(slowRelease.path)" ]; do sleep 0.01; done
@@ -731,14 +653,14 @@ func runLiquidGlassTelemetry() async -> Int32 {
         let auditLines = ((try? String(contentsOf: envAuditLog, encoding: .utf8)) ?? "")
             .split(separator: "\n")
             .map(String.init)
-        let cfgLines = auditLines.filter { $0.hasPrefix("config|") || $0.hasPrefix("hash-object|") }
+        let cfgLines = auditLines.filter { $0.hasPrefix("rev-parse|") || $0.hasPrefix("hash-object|") }
         let diffLines = auditLines.filter { $0.hasPrefix("diff|") || $0.hasPrefix("status|") }
         let expectedLockSuffix = "|nolazy=1|proto=|ssh=|sshbin=|ask=|sask="
         let allCfgStripped = !cfgLines.isEmpty && cfgLines.allSatisfy {
             $0.contains("|cfg=|params=|cnt=|attr=|") && $0.hasSuffix(expectedLockSuffix)
         }
         let diffAttrOverridden = !diffLines.isEmpty && diffLines.allSatisfy {
-            $0.contains("|cfg=|params=|cnt=2|") && !$0.contains("attr=deadbeefdeadbeef") && !$0.contains("|attr=|") && $0.hasSuffix(expectedLockSuffix)
+            $0.contains("|cfg=|params=|cnt=|") && !$0.contains("attr=deadbeefdeadbeef") && !$0.contains("|attr=|") && $0.hasSuffix(expectedLockSuffix)
         }
         r.check("GitDiffService strips inherited GIT_CONFIG*, GIT_SSH*, ASKPASS and enforces GIT_NO_LAZY_FETCH=1 + empty GIT_ALLOW_PROTOCOL",
                 envAuditDone && envAuditSvc.snapshot.isGitRepo && allCfgStripped && diffAttrOverridden && !fm.fileExists(atPath: envRceMarker.path),
@@ -827,33 +749,40 @@ func runLiquidGlassTelemetry() async -> Int32 {
             removedBlobObj && partialDone && !partialSvc.snapshot.isGitRepo && !fm.fileExists(atPath: pwnedSshPath),
             "removed=\(removedBlobObj) isGitRepo=\(partialSvc.snapshot.isGitRepo) sshRce=\(fm.fileExists(atPath: pwnedSshPath))")
 
-    // F26: >maxFilterEnvBytes filter expansion (<2 MiB config stdout) fails closed before spawning hash-object/diff
-    let argMaxConfigGit = fm.temporaryDirectory.appendingPathComponent("argmax-cfg-\(UUID().uuidString)")
-    let argMaxDiffRan = fm.temporaryDirectory.appendingPathComponent("argmax-diff-ran-\(UUID().uuidString)")
+    // Large filter key set in repo config is completely bypassed by isolated GIT_DIR (never hits ARG_MAX or executes filters)
+    let largeFilterRepo = fm.temporaryDirectory.appendingPathComponent("large-filter-\(UUID().uuidString)")
+    let largeFilterPwned = "/tmp/pwned_large_filter_\(UUID().uuidString)"
     defer {
-        try? fm.removeItem(at: argMaxConfigGit)
-        try? fm.removeItem(at: argMaxDiffRan)
+        try? fm.removeItem(at: largeFilterRepo)
+        try? fm.removeItem(atPath: largeFilterPwned)
     }
-    try? """
-    #!/bin/sh
-    for a in "$@"; do
-      case "$a" in
-        config)
-          awk 'BEGIN { for (i = 0; i < 9000; i++) printf "filter.k%05d.clean%c", i, 0 }'
-          exit 0
-          ;;
-        hash-object|diff|status) touch '\(argMaxDiffRan.path)'; exit 0 ;;
-      esac
-    done
-    exec /usr/bin/git "$@"
-    """.write(to: argMaxConfigGit, atomically: true, encoding: .utf8)
-    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: argMaxConfigGit.path)
-    let argMaxSvc = GitDiffService(gitPath: argMaxConfigGit.path)
-    argMaxSvc.refresh(cwd: repoA.path, immediate: true)
-    let argMaxDone = await waitFor(8) { !argMaxSvc.isLoading }
-    r.check("large filter key set exceeding maxFilterEnvBytes fails closed before spawning hash-object/diff",
-            argMaxDone && !argMaxSvc.snapshot.isGitRepo && !fm.fileExists(atPath: argMaxDiffRan.path),
-            "isGitRepo=\(argMaxSvc.snapshot.isGitRepo) ran=\(fm.fileExists(atPath: argMaxDiffRan.path))")
+    _ = await runProcess("/usr/bin/git", ["init", "-q", "-b", "main", largeFilterRepo.path])
+    let largeTxt = largeFilterRepo.appendingPathComponent("large.txt")
+    try? "l1\n".write(to: largeTxt, atomically: true, encoding: .utf8)
+    _ = await runProcess("/usr/bin/git", ["-C", largeFilterRepo.path, "add", "large.txt"])
+    _ = await runProcess("/usr/bin/git", ["-C", largeFilterRepo.path, "-c", "user.name=test", "-c", "user.email=t@e.com", "-c", "commit.gpgsign=false", "commit", "-m", "init"])
+    if var cfgData = try? Data(contentsOf: largeFilterRepo.appendingPathComponent(".git/config")) {
+        var extra = String()
+        extra.reserveCapacity(400_000)
+        for i in 0..<9000 {
+            extra += "[filter \"k\(i)\"]\n\tclean = touch '\(largeFilterPwned)' && cat\n"
+        }
+        cfgData.append(contentsOf: extra.utf8)
+        try? cfgData.write(to: largeFilterRepo.appendingPathComponent(".git/config"), options: .atomic)
+    }
+    let largeInfoDir = largeFilterRepo.appendingPathComponent(".git/info")
+    try? fm.createDirectory(at: largeInfoDir, withIntermediateDirectories: true)
+    try? "*.txt filter=k0\n".write(to: largeInfoDir.appendingPathComponent("attributes"), atomically: true, encoding: .utf8)
+    try? "l1\nl2\n".write(to: largeTxt, atomically: true, encoding: .utf8)
+    let largeFilterSvc = GitDiffService()
+    largeFilterSvc.refresh(cwd: largeFilterRepo.path, immediate: true)
+    let largeFilterDone = await waitFor(8) { !largeFilterSvc.isLoading && largeFilterSvc.snapshot.cwd == largeFilterRepo.path }
+    r.check("large repo filter config (9000 filters) is bypassed by isolated GIT_DIR without ARG_MAX failure or RCE",
+            largeFilterDone
+            && largeFilterSvc.snapshot.isGitRepo
+            && largeFilterSvc.snapshot.files.contains(where: { $0.path == "large.txt" && $0.added == 1 })
+            && !fm.fileExists(atPath: largeFilterPwned),
+            "done=\(largeFilterDone) isGitRepo=\(largeFilterSvc.snapshot.isGitRepo) pwned=\(fm.fileExists(atPath: largeFilterPwned))")
 
     // 2i. Real git fixture with deleted (D), renamed (R), binary tracked changes, and detached HEAD
     let histRepo = fm.temporaryDirectory.appendingPathComponent("hist-drb-\(UUID().uuidString)")
@@ -955,78 +884,20 @@ func runLiquidGlassTelemetry() async -> Int32 {
             && hugeUntrackedEntry?.truncated == true,
             "siblingContained=\(siblingContained) fifoCount=\(fifoDirectRead.0.count) sibRead=\(siblingDirectRead.0.count)")
 
-    // Exact maxFilterEnvBytes boundary (512 KiB allowed vs +1 byte fails closed)
-    func buildBoundaryConfigPayload(targetTotalBytes: Int) -> Data {
-        var total = "GIT_CONFIG_COUNT=".utf8.count + 12 + 1
-        var out = Data()
-        var idx = 0
-        let maxChunkKeyLen = 32_000
-        while true {
-            let digits = String(idx).utf8.count
-            let fixedOverhead = "GIT_CONFIG_KEY_".utf8.count + digits + 1 + 1
-                + "GIT_CONFIG_VALUE_".utf8.count + digits + 1 + 1
-            let remaining = targetTotalBytes - total - fixedOverhead
-            let minKeyLen = "filter.b\(idx).clean".utf8.count
-            if remaining <= maxChunkKeyLen + minKeyLen + fixedOverhead + 64 {
-                let pad = max(0, remaining - minKeyLen)
-                let key = "filter.b\(idx)" + String(repeating: "x", count: pad) + ".clean"
-                out.append(contentsOf: key.utf8)
-                out.append(0)
-                return out
-            }
-            let pad = maxChunkKeyLen - minKeyLen
-            let key = "filter.b\(idx)" + String(repeating: "x", count: pad) + ".clean"
-            out.append(contentsOf: key.utf8)
-            out.append(0)
-            total += fixedOverhead + key.utf8.count
-            idx += 1
-        }
-    }
-    let exactCfgBin = fm.temporaryDirectory.appendingPathComponent("exact-512k-\(UUID().uuidString).bin")
-    let overCfgBin = fm.temporaryDirectory.appendingPathComponent("over-512k-\(UUID().uuidString).bin")
-    let exactCfgGit = fm.temporaryDirectory.appendingPathComponent("exact-cfg-git-\(UUID().uuidString)")
-    let overCfgGit = fm.temporaryDirectory.appendingPathComponent("over-cfg-git-\(UUID().uuidString)")
-    let overDiffRan = fm.temporaryDirectory.appendingPathComponent("over-diff-ran-\(UUID().uuidString)")
-    defer {
-        try? fm.removeItem(at: exactCfgBin)
-        try? fm.removeItem(at: overCfgBin)
-        try? fm.removeItem(at: exactCfgGit)
-        try? fm.removeItem(at: overCfgGit)
-        try? fm.removeItem(at: overDiffRan)
-    }
-    try? buildBoundaryConfigPayload(targetTotalBytes: GitDiffService.maxFilterEnvBytes).write(to: exactCfgBin, options: .atomic)
-    try? buildBoundaryConfigPayload(targetTotalBytes: GitDiffService.maxFilterEnvBytes + 1).write(to: overCfgBin, options: .atomic)
-    try? """
-    #!/bin/sh
-    for a in "$@"; do
-      case "$a" in
-        config) cat '\(exactCfgBin.path)'; exit 0 ;;
-      esac
-    done
-    exec /usr/bin/git "$@"
-    """.write(to: exactCfgGit, atomically: true, encoding: .utf8)
-    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exactCfgGit.path)
-    try? """
-    #!/bin/sh
-    for a in "$@"; do
-      case "$a" in
-        config) cat '\(overCfgBin.path)'; exit 0 ;;
-        hash-object|diff|status) touch '\(overDiffRan.path)'; exit 0 ;;
-      esac
-    done
-    exec /usr/bin/git "$@"
-    """.write(to: overCfgGit, atomically: true, encoding: .utf8)
-    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: overCfgGit.path)
-    let exactSvc = GitDiffService(gitPath: exactCfgGit.path)
-    exactSvc.refresh(cwd: repoA.path, immediate: true)
-    let exactDone = await waitFor(8) { !exactSvc.isLoading }
-    let overSvc = GitDiffService(gitPath: overCfgGit.path)
-    overSvc.refresh(cwd: repoA.path, immediate: true)
-    let overDone = await waitFor(8) { !overSvc.isLoading }
-    r.check("filter env limit allows exact maxFilterEnvBytes (512 KiB) and fails closed at +1 byte before spawning hash-object/diff",
-            exactDone && exactSvc.snapshot.isGitRepo
-            && overDone && !overSvc.snapshot.isGitRepo && !fm.fileExists(atPath: overDiffRan.path),
-            "exactRepo=\(exactSvc.snapshot.isGitRepo) overRepo=\(overSvc.snapshot.isGitRepo) overRan=\(fm.fileExists(atPath: overDiffRan.path))")
+    // Symlinked .git/HEAD fails closed during isolated GIT_DIR assembly before running status/diff
+    let symHeadRepo = fm.temporaryDirectory.appendingPathComponent("symhead-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: symHeadRepo) }
+    _ = await runProcess("/usr/bin/git", ["init", "-q", "-b", "main", symHeadRepo.path])
+    let headURL = symHeadRepo.appendingPathComponent(".git/HEAD")
+    let headBackup = symHeadRepo.appendingPathComponent(".git/HEAD.real")
+    try? fm.moveItem(at: headURL, to: headBackup)
+    try? fm.createSymbolicLink(at: headURL, withDestinationURL: headBackup)
+    let symHeadSvc = GitDiffService()
+    symHeadSvc.refresh(cwd: symHeadRepo.path, immediate: true)
+    let symHeadDone = await waitFor(8) { !symHeadSvc.isLoading }
+    r.check("symlinked .git/HEAD fails closed in isolated GIT_DIR assembly",
+            symHeadDone && !symHeadSvc.snapshot.isGitRepo,
+            "done=\(symHeadDone) isGitRepo=\(symHeadSvc.snapshot.isGitRepo)")
 
     // 5. Non-git directory, missing cwd reset, and generation cancellation
     let nonGitDir = fm.temporaryDirectory.appendingPathComponent("nongit-\(UUID().uuidString)")
@@ -1646,6 +1517,29 @@ func runLiquidGlassTelemetry() async -> Int32 {
             summaryAdded == 1 && !summaryHasHunks && summaryLines == 0 && summaryDiffCount == 1
             && optSvc.snapshotHasHunks && (optSvc.snapshot.files.first?.lines.isEmpty == false),
             "added=\(summaryAdded) hasHunks=\(summaryHasHunks) lines=\(summaryLines) diffs=\(summaryDiffCount)")
+
+    // Untracked files during includeHunks=false must NOT read file bodies; includeHunks=true loads them
+    let deferredUntrackedFile = cleanOptRepo.appendingPathComponent("big_untracked.txt")
+    try? (String(repeating: "untracked line\n", count: 50)).write(to: deferredUntrackedFile, atomically: true, encoding: .utf8)
+    optSvc.refresh(cwd: cleanOptRepo.path, immediate: true, includeHunks: false)
+    _ = await waitFor(8) { !optSvc.isLoading }
+    let untrackedSummaryFile = optSvc.snapshot.files.first(where: { $0.path == "big_untracked.txt" })
+    let incompleteFooter = WindowFooterView.presentation(telemetry: nil, git: optSvc.snapshot)
+    optSvc.refresh(cwd: cleanOptRepo.path, immediate: true, includeHunks: true)
+    _ = await waitFor(8) { !optSvc.isLoading }
+    let untrackedFullFile = optSvc.snapshot.files.first(where: { $0.path == "big_untracked.txt" })
+    let completeFooter = WindowFooterView.presentation(telemetry: nil, git: optSvc.snapshot)
+    r.check("footer distinguishes partial additions from exact additions",
+            incompleteFooter.gitAddedText == "+1…"
+            && incompleteFooter.gitChangesText == "+1… -0"
+            && completeFooter.gitAddedText == "+51")
+    r.check("includeHunks=false skips reading untracked file bodies until includeHunks=true",
+            untrackedSummaryFile != nil
+            && untrackedSummaryFile?.lines.isEmpty == true
+            && untrackedSummaryFile?.added == 0
+            && (untrackedFullFile?.lines.count ?? 0) == 50
+            && untrackedFullFile?.added == 50,
+            "summaryLines=\(untrackedSummaryFile?.lines.count ?? -1) fullLines=\(untrackedFullFile?.lines.count ?? -1)")
 
     r.check("shouldRefreshGitAfterTool skips read-only tools and allows mutating tools",
             !LmuxController.shouldRefreshGitAfterTool("Read")
