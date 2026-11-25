@@ -310,17 +310,17 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Menu items `Install Antigravity Hooks…` and `Uninstall Antigravity Hooks…`.
   - Settings → General "Antigravity hooks" status and Install/Update/Uninstall buttons.
 
-- [ ] **Step 1: Add Antigravity menu items in `App/Sources/LmuxUI/Menu.swift`**
+- [x] **Step 1: Add Antigravity menu items in `App/Sources/LmuxUI/Menu.swift`**
   - Add `Install Antigravity Hooks…` and `Uninstall Antigravity Hooks…` right after Codex hooks items, wired to `#selector(installAgyHooksMenu(_:))` and `#selector(uninstallAgyHooksMenu(_:))`.
 
-- [ ] **Step 2: Add Antigravity hooks section in `App/Sources/LmuxUI/SettingsWindow.swift`**
+- [x] **Step 2: Add Antigravity hooks section in `App/Sources/LmuxUI/SettingsWindow.swift`**
   - Mirror the Codex hooks row in Settings → General (`AgyHooksSetup.isInstalled`, `installedHookIsStale`, Install / Update / Uninstall buttons).
 
-- [ ] **Step 3: Build `App`**
+- [x] **Step 3: Build `App`**
   - Run: `swift build --package-path App`
   - Expected: Build succeeds cleanly.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
   - `git add App/Sources/LmuxUI/Menu.swift App/Sources/LmuxUI/SettingsWindow.swift && git commit -m "feat(ui): add Antigravity hooks to Menu and Settings"`
 
 ---
