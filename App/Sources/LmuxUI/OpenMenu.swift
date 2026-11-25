@@ -43,12 +43,17 @@ extension LmuxController {
         return model.workspaces.contains { $0 === ws }
     }
 
-    public func openInInspectorPreview(_ file: URL, workspace: Workspace? = nil) {
+    public func openInInspectorPreview(_ file: URL, workspace: Workspace? = nil, approvedRoot: PreviewRoot? = nil) {
         let ws = workspace ?? model.selected
         if let ws {
             model.inspectorPreviewURLByWorkspace[ws.id] = file
+            if let approvedRoot {
+                model.inspectorPreviewRootByWorkspace[ws.id] = approvedRoot
+            } else {
+                model.inspectorPreviewRootByWorkspace.removeValue(forKey: ws.id)
+            }
             if ws === model.selected {
-                previewCoordinator.load(url: file, workspaceID: ws.id)
+                previewCoordinator.load(url: file, workspaceID: ws.id, approvedRoot: approvedRoot)
                 model.inspectorTab = .preview
                 model.inspectorVisible = true
                 scheduleSave()

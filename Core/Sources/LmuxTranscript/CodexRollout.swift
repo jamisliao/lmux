@@ -311,18 +311,19 @@ public final class CodexRollout: @unchecked Sendable {
                 return
             }
             if p?["type"] as? String == "token_count", let info = p?["info"] as? [String: Any] {
-                if let limit = (info["model_context_window"] as? NSNumber)?.intValue, limit > 0 {
+                let limit = ModelPricing.clampedTokenCount(info["model_context_window"])
+                if limit > 0 {
                     telemetry.contextLimitTokens = limit
                     hasAuthoritativeContextWindow = true
                 }
                 if let usage = info["last_token_usage"] as? [String: Any] {
-                    let input = max(0, (usage["input_tokens"] as? NSNumber)?.intValue ?? 0)
-                    let cached = max(0, (usage["cached_input_tokens"] as? NSNumber)?.intValue ?? 0)
-                    let output = max(0, (usage["output_tokens"] as? NSNumber)?.intValue ?? 0)
+                    let input = ModelPricing.clampedTokenCount(usage["input_tokens"])
+                    let cached = ModelPricing.clampedTokenCount(usage["cached_input_tokens"])
+                    let output = ModelPricing.clampedTokenCount(usage["output_tokens"])
                     telemetry.contextUsedTokens = input
-                    telemetry.inputTokens = max(0, input - cached)
+                    telemetry.inputTokens = ModelPricing.clampedSub(input, cached)
                     telemetry.cacheReadTokens = cached
-                    telemetry.outputTokens += output
+                    telemetry.outputTokens = ModelPricing.saturatingAdd(telemetry.outputTokens, output)
                     if let stepCost = ModelPricing.estimateCostUSD(
                         model: telemetry.model,
                         input: telemetry.inputTokens,

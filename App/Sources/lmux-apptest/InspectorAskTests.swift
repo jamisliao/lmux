@@ -442,6 +442,111 @@ private func runAskRefLoaderTests(_ r: Report) async {
             && PreviewTarget.kind(URL(fileURLWithPath: "/tmp/notes.txt")) == .text
             && mkRef.errorMessage == nil
             && mkRef.lines == ["all:", "\techo ok"])
+
+    // 5. F2: Intermediate directory symlink swap is blocked by component traversal & approvedRoot preview loading
+    let swapDir = repoDir.appendingPathComponent("swapsub")
+    try? fm.createDirectory(at: swapDir, withIntermediateDirectories: true)
+    let swapFile = swapDir.appendingPathComponent("note.md")
+    try? "# Inside\nline2\n".write(to: swapFile, atomically: true, encoding: .utf8)
+    let loadedSwapRef = AskRefLoader.loadFileRef("swapsub/note.md", baseDir: repoDir.path, repoRoot: repoDir.path)
+    try? fm.removeItem(at: swapDir)
+    try? fm.createSymbolicLink(at: swapDir, withDestinationURL: outsideDir)
+    try? "# Outside Secret\n".write(to: outsideDir.appendingPathComponent("note.md"), atomically: true, encoding: .utf8)
+    let blockedAfterSwap = AskRefLoader.loadFileRef("swapsub/note.md", baseDir: repoDir.path, repoRoot: repoDir.path)
+    let previewRespAfterSwap = PreviewSchemeHandler.response(
+        for: loadedSwapRef.resolvedURL ?? swapFile,
+        mainDocument: true,
+        approvedRoot: loadedSwapRef.approvedRoot
+    )
+    r.check("AskRefLoader and PreviewSchemeHandler block intermediate directory symlink swap outside approvedRoot",
+            loadedSwapRef.errorMessage == nil
+            && loadedSwapRef.approvedRoot != nil
+            && blockedAfterSwap.errorMessage != nil
+            && previewRespAfterSwap == nil,
+            "loadedErr=\(String(describing: loadedSwapRef.errorMessage)) swapErr=\(String(describing: blockedAfterSwap.errorMessage)) resp=\(previewRespAfterSwap != nil)")
+
+    let approvedDir = root.appendingPathComponent("approved-preview")
+    let movedDir = root.appendingPathComponent("moved-preview")
+    try? fm.createDirectory(at: approvedDir, withIntermediateDirectories: true)
+    let approvedFile = approvedDir.appendingPathComponent("note.md")
+    try? "# Approved content".write(to: approvedFile, atomically: true, encoding: .utf8)
+    let approvedRef = AskRefLoader.loadFileRef("note.md", baseDir: approvedDir.path, repoRoot: nil)
+    try? fm.moveItem(at: approvedDir, to: movedDir)
+    try? fm.createSymbolicLink(at: approvedDir, withDestinationURL: outsideDir)
+    let reboundPreview = PreviewSchemeHandler.response(
+        for: approvedRef.resolvedURL ?? approvedFile, mainDocument: true, approvedRoot: approvedRef.approvedRoot
+    )
+    r.check("a saved preview approval cannot be rebound to a replacement root",
+            approvedRef.errorMessage == nil && approvedRef.approvedRoot != nil && reboundPreview == nil)
+
+    // 6. F6 & F12: Mode-only diff does not synthesize additions; bracketed tracked path uses literal pathspec
+    let modeBracketRepo = root.appendingPathComponent("mode-bracket")
+    try? fm.createDirectory(at: modeBracketRepo.appendingPathComponent("dir"), withIntermediateDirectories: true)
+    let scriptFile = modeBracketRepo.appendingPathComponent("script.sh")
+    let bracketFile = modeBracketRepo.appendingPathComponent("dir/[id].swift")
+    let neighborFile = modeBracketRepo.appendingPathComponent("dir/i.swift")
+    let quotedPaths = [#"dir/file" with space.txt"#, #"dir/file\with-backslash.txt"#]
+    for path in quotedPaths {
+        try? "original\n".write(to: modeBracketRepo.appendingPathComponent(path), atomically: true, encoding: .utf8)
+    }
+    try? "#!/bin/sh\necho line1\necho line2\n".write(to: scriptFile, atomically: true, encoding: .utf8)
+    try? "let bracket = 1\n".write(to: bracketFile, atomically: true, encoding: .utf8)
+    try? "let neighbor = 1\n".write(to: neighborFile, atomically: true, encoding: .utf8)
+    _ = await runProcess("/usr/bin/git", ["-C", modeBracketRepo.path, "init"])
+    _ = await runProcess("/usr/bin/git", ["-C", modeBracketRepo.path, "config", "user.name", "Test"])
+    _ = await runProcess("/usr/bin/git", ["-C", modeBracketRepo.path, "config", "user.email", "t@example.com"])
+    _ = await runProcess("/usr/bin/git", ["-C", modeBracketRepo.path, "add", "."])
+    _ = await runProcess("/usr/bin/git", ["-C", modeBracketRepo.path, "-c", "commit.gpgsign=false", "commit", "-m", "init"])
+    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptFile.path)
+    try? "let neighbor = 2\n".write(to: neighborFile, atomically: true, encoding: .utf8)
+
+    let modeOnlyRes = await AskRefLoader.loadGitDiff("script.sh", cwd: modeBracketRepo.path)
+    let cleanBracketRes = await AskRefLoader.loadGitDiff("dir/[id].swift", cwd: modeBracketRepo.path)
+    try? "let bracket = 2\n".write(to: bracketFile, atomically: true, encoding: .utf8)
+    let dirtyBracketRes = await AskRefLoader.loadGitDiff("dir/[id].swift", cwd: modeBracketRepo.path)
+    r.check("AskRefLoader handles mode-only diff without synthesizing additions and resolves literal bracketed pathspecs",
+            modeOnlyRes.errorMessage == nil
+            && !modeOnlyRes.lines.contains(where: { $0.kind == .added })
+            && modeOnlyRes.lines.contains(where: { $0.kind == .hunkHeader && $0.text.contains("mode change:") })
+            && cleanBracketRes.errorMessage != nil
+            && dirtyBracketRes.errorMessage == nil
+            && dirtyBracketRes.lines.contains(where: { $0.kind == .added && $0.text == "+let bracket = 2" })
+            && !dirtyBracketRes.lines.contains(where: { $0.text.contains("neighbor") }),
+            "modeLines=\(modeOnlyRes.lines.map(\.text)) cleanBracketErr=\(String(describing: cleanBracketRes.errorMessage)) dirtyBracket=\(dirtyBracketRes.lines.map(\.text))")
+
+    for path in quotedPaths {
+        try? "updated\n".write(to: modeBracketRepo.appendingPathComponent(path), atomically: true, encoding: .utf8)
+    }
+    let quotedDiffs = await AskRefLoader.loadGitDiffs(quotedPaths, cwd: modeBracketRepo.path)
+    r.check("AskRefLoader maps Git-quoted patch paths to the literal filenames",
+            quotedDiffs.map(\.relativePath) == quotedPaths
+            && quotedDiffs.allSatisfy {
+                $0.errorMessage == nil && $0.lines.contains { $0.kind == .added && $0.text == "+updated" }
+            })
+
+    // 7. F7: Batch loading 96 gitDiff paths succeeds cleanly without per-file metadata/diff fanout
+    let batchRepo = root.appendingPathComponent("batch-96")
+    try? fm.createDirectory(at: batchRepo, withIntermediateDirectories: true)
+    _ = await runProcess("/usr/bin/git", ["-C", batchRepo.path, "init"])
+    _ = await runProcess("/usr/bin/git", ["-C", batchRepo.path, "config", "user.name", "Test"])
+    _ = await runProcess("/usr/bin/git", ["-C", batchRepo.path, "config", "user.email", "t@example.com"])
+    var batchPaths: [String] = []
+    for idx in 0..<96 {
+        let name = String(format: "file_%03d.txt", idx)
+        batchPaths.append(name)
+        try? "v1-\(idx)\n".write(to: batchRepo.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+    _ = await runProcess("/usr/bin/git", ["-C", batchRepo.path, "add", "."])
+    _ = await runProcess("/usr/bin/git", ["-C", batchRepo.path, "-c", "commit.gpgsign=false", "commit", "-m", "init"])
+    for idx in 0..<96 {
+        let name = batchPaths[idx]
+        try? "v2-\(idx)\n".write(to: batchRepo.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+    let batchResults = await AskRefLoader.loadGitDiffs(batchPaths, cwd: batchRepo.path)
+    let allBatchOK = batchResults.count == 96 && batchResults.enumerated().allSatisfy { idx, item in
+        item.errorMessage == nil && item.lines.contains(where: { $0.kind == .added && $0.text == "+v2-\(idx)" })
+    }
+    r.check("AskRefLoader.loadGitDiffs batches 96 diff references accurately", allBatchOK, "count=\(batchResults.count)")
 }
 
 // @scenario: 從 Claude 與 Codex 對話紀錄本機抽取 Session 上下文補充
@@ -740,6 +845,72 @@ private func runAskControlTests(_ r: Report, ctrl: LmuxController) async {
     } else {
         r.check("ControlServer test socket connects", false)
         srv.stop()
+    }
+
+    // 5. F3: Outcome retained in bounded cache when requireAck=true until client acks (survives disconnect race)
+    let raceCreate = ctrl.handleControl(["cmd": "ask-create", "token": tokenA, "spec": validSpec])
+    let raceSid = raceCreate["sessionId"] as? String ?? ""
+    var raceFirstDelivered: [String: Any]?
+    let cancelRace = ctrl.startAskWait(["cmd": "ask-wait", "sessionId": raceSid, "token": tokenA, "ack": true]) {
+        raceFirstDelivered = $0
+    }
+    _ = cancelRace
+    ctrl.askStore.session(id: raceSid)?.draftSelected["q1"] = ["同意"]
+    _ = ctrl.askStore.submit(sessionID: raceSid)
+    var raceReclaimed: [String: Any]?
+    _ = ctrl.startAskWait(["cmd": "ask-wait", "sessionId": raceSid, "token": tokenA, "ack": true]) {
+        raceReclaimed = $0
+    }
+    let unauthAck = ctrl.handleAskAck(["cmd": "ask-ack", "sessionId": raceSid])
+    let authAck = ctrl.handleAskAck(["cmd": "ask-ack", "sessionId": raceSid, "token": tokenA])
+    var afterAckReply: [String: Any]?
+    _ = ctrl.startAskWait(["cmd": "ask-wait", "sessionId": raceSid, "token": tokenA, "ack": true]) {
+        afterAckReply = $0
+    }
+    r.check("ask-wait with ack=true retains outcome across unacknowledged disconnect and retires on authorized ask-ack",
+            (raceFirstDelivered?["status"] as? String) == "submitted"
+            && (raceReclaimed?["status"] as? String) == "submitted"
+            && (unauthAck["ok"] as? Bool) == false
+            && (authAck["ok"] as? Bool) == true
+            && (afterAckReply?["ok"] as? Bool) == false,
+            "reclaim=\(String(describing: raceReclaimed)) unauthAck=\(unauthAck) authAck=\(authAck) afterAck=\(String(describing: afterAckReply))")
+
+    // 6. F4: Synchronous shutdown drain delivers status:lost to ask-wait client before socket closes
+    let shutdownSock = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ask-shut-\(UUID().uuidString.prefix(8)).sock").path
+    defer { try? FileManager.default.removeItem(atPath: shutdownSock) }
+    var shutWaitRegistered = false
+    let shutSrv = ControlServer(path: shutdownSock) { ctrl.handleControl($0) }
+    shutSrv.handleAskWait = { req, reply in
+        shutWaitRegistered = true
+        return ctrl.startAskWait(req, reply: reply)
+    }
+    try? shutSrv.start()
+    let shutCreate = ctrl.handleControl(["cmd": "ask-create", "token": tokenA, "spec": validSpec])
+    let shutSid = shutCreate["sessionId"] as? String ?? ""
+    if let sfd = ControlServer.connect(shutdownSock) {
+        let msg = Array("{\"cmd\":\"ask-wait\",\"sessionId\":\"\(shutSid)\",\"token\":\"\(tokenA)\"}\n".utf8)
+        _ = msg.withUnsafeBytes { Darwin.write(sfd, $0.baseAddress, $0.count) }
+        for _ in 0..<50 where !shutWaitRegistered {
+            await sleepMs(10)
+        }
+        shutSrv.prepareForShutdown()
+        ctrl.askStore.markAllLost()
+        shutSrv.stop()
+        let shutLine: String = await Task.detached {
+            var tv = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(sfd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            var buf = [UInt8](repeating: 0, count: 512)
+            let n = Darwin.read(sfd, &buf, buf.count)
+            Darwin.close(sfd)
+            return n > 0 ? String(decoding: buf[0..<n], as: UTF8.self) : ""
+        }.value
+        r.check("synchronous shutdown drain delivers status:lost JSON to ask-wait client",
+                shutLine.contains("\"status\":\"lost\""),
+                "line=\(shutLine)")
+    } else {
+        r.check("shutdown drain test socket connects", false)
+        shutSrv.stop()
     }
 }
 
@@ -1457,11 +1628,14 @@ private func runFullInspectorAskE2ETests(_ r: Report, ctrl: LmuxController) asyn
 
     let appSwift = srcDir.appendingPathComponent("App.swift")
     try? "let version = 1\nlet feature = false\n".write(to: appSwift, atomically: true, encoding: .utf8)
-    _ = await runProcess("/usr/bin/git", ["-C", repo.path, "init"])
-    _ = await runProcess("/usr/bin/git", ["-C", repo.path, "config", "user.name", "E2E"])
-    _ = await runProcess("/usr/bin/git", ["-C", repo.path, "config", "user.email", "e2e@example.com"])
-    _ = await runProcess("/usr/bin/git", ["-C", repo.path, "add", "."])
-    _ = await runProcess("/usr/bin/git", ["-C", repo.path, "commit", "-m", "initial"])
+    let gInit = await runProcess("/usr/bin/git", ["-C", repo.path, "init"])
+    let gName = await runProcess("/usr/bin/git", ["-C", repo.path, "config", "user.name", "E2E"])
+    let gEmail = await runProcess("/usr/bin/git", ["-C", repo.path, "config", "user.email", "e2e@example.com"])
+    let gAdd = await runProcess("/usr/bin/git", ["-C", repo.path, "add", "."])
+    let gCommit = await runProcess("/usr/bin/git", ["-C", repo.path, "-c", "commit.gpgsign=false", "commit", "-m", "initial"])
+    r.check("E2E git fixture setup commits initial baseline cleanly",
+            gInit.status == 0 && gName.status == 0 && gEmail.status == 0 && gAdd.status == 0 && gCommit.status == 0,
+            "statuses=\([gInit.status, gName.status, gEmail.status, gAdd.status, gCommit.status]) err=\(gCommit.err)")
     try? "let version = 2\nlet feature = true\n".write(to: appSwift, atomically: true, encoding: .utf8)
 
     let transcriptURL = tmpRoot.appendingPathComponent("session-e2e.jsonl")
@@ -1563,17 +1737,27 @@ private func runFullInspectorAskE2ETests(_ r: Report, ctrl: LmuxController) asyn
     let pb = NSPasteboard(name: NSPasteboard.Name("dev.lmux.e2e.mermaid.\(UUID().uuidString)"))
     AskMermaidCardView.copyMermaid("flowchart LR\n  CLI-->Inspector", to: pb)
 
+    let diffRes = sess.loadedGitDiffs["q_strategy"]?.first
+    let diffLines = diffRes?.lines ?? []
+    let hasExactRemoved = diffLines.contains(where: { $0.kind == .removed && $0.text == "-let version = 1" })
+        && diffLines.contains(where: { $0.kind == .removed && $0.text == "-let feature = false" })
+    let hasExactAdded = diffLines.contains(where: { $0.kind == .added && $0.text == "+let version = 2" })
+        && diffLines.contains(where: { $0.kind == .added && $0.text == "+let feature = true" })
+        && !diffLines.contains(where: { $0.kind == .added && $0.text == "+let version = 1" })
     r.check("E2E lmux ask auto-opens native Ask panel with transcript context, refs, gitDiff, zero WKWebView, and preserves preview on Mermaid copy",
             ctrl.model.inspectorVisible == true
             && ctrl.model.inspectorTab == .ask
             && sess.context?.initialGoal == "重構 E2E Inspector 問答管線"
             && (sess.context?.gitChangedCount ?? 0) >= 1
             && (sess.loadedFileRefs["q_strategy"]?.first?.lines.count ?? 0) == 2
-            && (sess.loadedGitDiffs["q_strategy"]?.isEmpty == false)
+            && diffRes != nil
+            && diffRes?.errorMessage == nil
+            && hasExactRemoved
+            && hasExactAdded
             && !hasWKWebView(ctrl.root.rightInspectorHost)
             && pb.string(forType: .string) == "flowchart LR\n  CLI-->Inspector"
             && ctrl.previewCoordinator.currentURL == prevURL,
-            "visible=\(ctrl.model.inspectorVisible) tab=\(ctrl.model.inspectorTab) goal=\(String(describing: sess.context?.initialGoal))")
+            "visible=\(ctrl.model.inspectorVisible) tab=\(ctrl.model.inspectorTab) goal=\(String(describing: sess.context?.initialGoal)) diffErr=\(String(describing: diffRes?.errorMessage)) diffLines=\(diffLines.map(\.text))")
 
     // Select normalized shorthand "(Recommended)" option, verify unanswered Cmd+Return doesn't submit or leak, then answer freeText and submit via Cmd+Return
     let normalizedOpt = sess.spec.questions[0].options.first
@@ -1708,4 +1892,39 @@ private func runFullInspectorAskE2ETests(_ r: Report, ctrl: LmuxController) asyn
                 tabAOK && stayedOnDiff && tabBOK && tabCOK,
                 "tabAOK=\(tabAOK) stayedOnDiff=\(stayedOnDiff) tabBOK=\(tabBOK) tabCOK=\(tabCOK)")
     }
+
+    // F5: Opening .diff during a pending includeHunks=false refresh AND returning to .diff from Ask load tracked hunks
+    ctrl.askStore.markAllLost()
+    ctrl.select(wsE2E, focusing: paneE2E)
+    ctrl.model.inspectorVisible = false
+    ctrl.model.inspectorTab = .diff
+    ctrl.model.gitDiffService.refresh(cwd: repo.resolvingSymlinksInPath().path, immediate: false, debounceMs: 50, includeHunks: false)
+    ctrl.showInspectorTab(.diff)
+    let loadedDuringPending = await waitFor(5) {
+        !ctrl.model.gitDiffService.isLoading
+        && ctrl.model.gitDiffService.snapshotHasHunks
+        && !(ctrl.model.gitDiffService.snapshot.files.first(where: { $0.path == "src/App.swift" })?.lines.isEmpty ?? true)
+    }
+
+    let askReturnRes = ctrl.handleControl(["cmd": "ask-create", "token": tokE2E, "lenient": true, "spec": [
+        "title": "返回 Diff 檢查",
+        "intro": "確認關閉 Ask 回到 Diff 分頁會補齊 hunks",
+        "questions": [["id": "qr", "question": "確認？", "options": ["好"]]]
+    ]])
+    let askReturnSid = askReturnRes["sessionId"] as? String ?? ""
+    // Simulate a background refresh without hunks while .ask is visible
+    ctrl.model.gitDiffService.refresh(cwd: repo.resolvingSymlinksInPath().path, immediate: true, includeHunks: false)
+    _ = await waitFor(5) { !ctrl.model.gitDiffService.isLoading }
+    let droppedWhileAsk = !ctrl.model.gitDiffService.snapshotHasHunks
+    ctrl.askStore.cancel(sessionID: askReturnSid)
+    ctrl.syncAskStates()
+    let restoredDiffWithHunks = await waitFor(5) {
+        !ctrl.model.gitDiffService.isLoading
+        && ctrl.model.inspectorTab == .diff
+        && ctrl.model.gitDiffService.snapshotHasHunks
+        && !(ctrl.model.gitDiffService.snapshot.files.first(where: { $0.path == "src/App.swift" })?.lines.isEmpty ?? true)
+    }
+    r.check("F5: opening Diff during pending refresh and returning to Diff from Ask both load tracked hunks",
+            loadedDuringPending && droppedWhileAsk && restoredDiffWithHunks,
+            "duringPending=\(loadedDuringPending) droppedWhileAsk=\(droppedWhileAsk) restored=\(restoredDiffWithHunks)")
 }

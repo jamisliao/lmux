@@ -39,6 +39,15 @@ extension PreviewView {
             return
         }
         if url.isFileURL {
+            if approvedRoot != nil {
+                decisionHandler(.cancel, preferences)
+                if action.navigationType == .linkActivated,
+                   let directory = schemeHandler?.htmlDirectory(for: webView.url),
+                   PreviewRoot.relativePath(for: url, under: directory) != nil {
+                    show(url)
+                }
+                return
+            }
             handleFileMainFrameNavigation(
                 url,
                 isProgrammaticShow: isProgrammaticShow,
@@ -48,6 +57,37 @@ extension PreviewView {
                 preferences: preferences,
                 decisionHandler: decisionHandler
             )
+            return
+        }
+        if scheme == PreviewSchemeHandler.htmlScheme {
+            let directory = (isProgrammaticShow || action.navigationType == .backForward || action.navigationType == .reload)
+                ? schemeHandler?.htmlDirectory(for: url)
+                : schemeHandler?.htmlDirectory(for: webView.url)
+            guard let directory, let file = PreviewSchemeHandler.file(for: url),
+                  PreviewRoot.relativePath(for: file, under: directory) != nil,
+                  let approvedRoot,
+                  case .ok(let checked) = PreviewSchemeHandler.inspectRegularFile(file, approvedRoot: approvedRoot) else {
+                decisionHandler(.cancel, preferences)
+                return
+            }
+            if PreviewTarget.isMarkdown(checked) {
+                decisionHandler(.cancel, preferences)
+                show(checked)
+                return
+            }
+            guard PreviewTarget.isHTML(checked) else {
+                decisionHandler(.cancel, preferences)
+                return
+            }
+            schemeHandler?.registerHTML(file, directory: directory)
+            if action.targetFrame == nil {
+                decisionHandler(.cancel, preferences)
+                show(file, preserveRoot: true)
+                return
+            }
+            preferences.allowsContentJavaScript = true
+            activeNavigationURL = url
+            decisionHandler(.allow, preferences)
             return
         }
         if scheme == PreviewSchemeHandler.scheme {
@@ -61,7 +101,16 @@ extension PreviewView {
                 decisionHandler(.cancel, preferences)
                 return
             }
-            let real = PreviewTarget.resolvingPath(file)
+            let real: URL
+            if let approvedRoot {
+                guard let opened = PreviewTarget.openContainedFile(url: file, inRoot: approvedRoot) else {
+                    decisionHandler(.cancel, preferences)
+                    return
+                }
+                real = opened.resolvedURL
+            } else {
+                real = PreviewTarget.resolvingPath(file)
+            }
             guard !PreviewTarget.hasUnsafeScalar(file.path),
                   !PreviewTarget.hasUnsafeScalar(real.path) else {
                 decisionHandler(.cancel, preferences)
@@ -167,7 +216,7 @@ extension PreviewView {
               !PreviewTarget.hasUnsafeScalar(real.path),
               Self.isInsideDirectory(real, directory: root),
               PreviewTarget.isHTML(url), PreviewTarget.isHTML(real),
-              case .ok = PreviewSchemeHandler.inspectRegularFile(real) else {
+              case .ok = PreviewSchemeHandler.inspectRegularFile(url) else {
             return false
         }
         return true
@@ -188,6 +237,16 @@ extension PreviewView {
 
     func isAllowedSubframe(url: URL, scheme: String, action: WKNavigationAction) -> Bool {
         if ["about", "blob", "data"].contains(scheme) { return true }
+        if let approvedRoot {
+            guard scheme == PreviewSchemeHandler.htmlScheme,
+                  let directory = schemeHandler?.htmlDirectory(for: webView.url),
+                  let file = PreviewSchemeHandler.file(for: url),
+                  PreviewTarget.isHTML(file),
+                  PreviewRoot.relativePath(for: file, under: directory) != nil,
+                  case .ok = PreviewSchemeHandler.inspectRegularFile(file, approvedRoot: approvedRoot) else { return false }
+            schemeHandler?.registerHTML(file, directory: directory)
+            return true
+        }
         guard url.isFileURL else { return false }
         guard Self.sourceScheme(of: action) == "file", webView.url?.isFileURL == true else { return false }
         return isAllowedFileHTML(url)
@@ -253,7 +312,7 @@ extension PreviewView {
         }
         if isBackForward {
             guard PreviewTarget.isHTML(url), PreviewTarget.isHTML(real),
-                  case .ok(let checked) = PreviewSchemeHandler.inspectRegularFile(real) else {
+                  case .ok(let checked) = PreviewSchemeHandler.inspectRegularFile(url) else {
                 decisionHandler(.cancel, preferences)
                 if PreviewTarget.isHTML(url), PreviewTarget.isHTML(real) {
                     let allowedMissing = (fileAccessDirectory ?? pinnedHTMLRoot)

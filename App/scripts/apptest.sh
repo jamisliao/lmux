@@ -189,6 +189,8 @@ fi
 if [ "${1:-}" = "--liquid-glass-restore" ]; then
   mkdir -p "$T/liquid-glass-workbench"
   LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass-workbench 2>/dev/null | filter || phase_failed $?
+  LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
     "$BIN/lmux-apptest" --liquid-glass-restore 2>/dev/null | filter || phase_failed $?
   exit $status
 fi

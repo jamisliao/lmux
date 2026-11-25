@@ -309,6 +309,11 @@ public struct InspectorContainerView: View {
                         if let sel = controller?.model.selected {
                             controller?.openInInspectorPreview(url, workspace: sel)
                         }
+                    },
+                    onOpenPreviewWithRoot: { [weak controller] url, root in
+                        if let sel = controller?.model.selected {
+                            controller?.openInInspectorPreview(url, workspace: sel, approvedRoot: root)
+                        }
                     }
                 )
             },
@@ -326,6 +331,11 @@ public struct InspectorContainerView: View {
                         onOpenPreview: { [weak controller] url in
                             if let sel = controller?.model.selected {
                                 controller?.openInInspectorPreview(url, workspace: sel)
+                            }
+                        },
+                        onOpenPreviewWithRoot: { [weak controller] url, root in
+                            if let sel = controller?.model.selected {
+                                controller?.openInInspectorPreview(url, workspace: sel, approvedRoot: root)
                             }
                         },
                         onSubmit: { [weak controller] in

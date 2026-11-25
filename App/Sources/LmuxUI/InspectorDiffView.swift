@@ -12,10 +12,16 @@ public struct InspectorDiffView: View {
 
     public let snapshot: GitDiffSnapshot
     public var onOpenPreview: ((URL) -> Void)?
+    public var onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)?
 
-    public init(snapshot: GitDiffSnapshot, onOpenPreview: ((URL) -> Void)? = nil) {
+    public init(
+        snapshot: GitDiffSnapshot,
+        onOpenPreview: ((URL) -> Void)? = nil,
+        onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)? = nil
+    ) {
         self.snapshot = snapshot
         self.onOpenPreview = onOpenPreview
+        self.onOpenPreviewWithRoot = onOpenPreviewWithRoot
     }
 
     public static func displayState(for snapshot: GitDiffSnapshot) -> DisplayState {
@@ -144,6 +150,14 @@ public struct InspectorDiffView: View {
     }
 
     private func openPreview(for file: GitDiffFile) {
+        if let onOpenPreviewWithRoot {
+            guard let root = snapshot.previewRoot else { return }
+            let url = root.directory.appendingPathComponent(file.path)
+            guard PreviewTarget.kind(url) != nil,
+                  PreviewTarget.openContainedFile(url: url, inRoot: root) != nil else { return }
+            onOpenPreviewWithRoot(url, root)
+            return
+        }
         let baseDir = snapshot.repoRoot ?? snapshot.cwd
         if let liveURL = Self.resolvePreviewURL(file: file.path, cwd: baseDir) {
             onOpenPreview?(liveURL)

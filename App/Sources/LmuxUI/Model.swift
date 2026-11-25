@@ -811,6 +811,7 @@ public final class AppModel {
         return workspaces.filter { workspaceFilter.matches($0) }
     }
     public var inspectorPreviewURLByWorkspace: [String: URL] = [:]
+    public var inspectorPreviewRootByWorkspace: [String: PreviewRoot] = [:]
     public var reduceMotionOverride: Bool?
     @ObservationIgnored var telemetryStore: AgentTelemetryStore?
     @ObservationIgnored public let gitDiffService = GitDiffService()
