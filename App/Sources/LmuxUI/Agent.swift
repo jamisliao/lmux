@@ -114,8 +114,9 @@ extension LmuxController {
             if let tp = e.transcriptPath, !tp.isEmpty, tp != pane.transcriptPath { pane.transcriptPath = tp }
             if pane.claudePID == nil { pane.claudePID = e.claudePID }
         }
+        let isNewAgyTurn = e.kind == .preInvocation && (pane.agent.state == .idle || pane.agent.state == .done || e.invocationNum == 0)
         // A new prompt or session: a pending look for an Esc interrupt is about the old turn.
-        if [.userPromptSubmit, .sessionStart, .sessionEnd].contains(e.kind) { interruptChecks[pane.id] = nil }
+        if [.userPromptSubmit, .sessionStart, .sessionEnd].contains(e.kind) || isNewAgyTurn { interruptChecks[pane.id] = nil }
         if pane.claudeSessionID != before {
             if e.kind == .sessionStart || before == nil { captureResumeCommand(pane, e) }
             scheduleSave()
@@ -138,6 +139,11 @@ extension LmuxController {
             pane.promptAt = ProcessInfo.processInfo.systemUptime
             promptSubmitted(pane, prompt: e.prompt)
             attended(pane)
+        case .preInvocation:
+            if isNewAgyTurn {
+                pane.promptAt = ProcessInfo.processInfo.systemUptime
+                attended(pane)
+            }
         case .stop where !e.isSubagent:
             pane.lastReply = e.lastAssistantMessage
             pane.lastReplyAt = ProcessInfo.processInfo.systemUptime
@@ -163,7 +169,7 @@ extension LmuxController {
                 includeHunks: model.inspectorVisible && model.inspectorTab == .diff
             )
         }
-        if [.sessionStart, .userPromptSubmit, .postToolUse, .postToolUseFailure, .stop].contains(e.kind) {
+        if [.sessionStart, .userPromptSubmit, .preInvocation, .postToolUse, .postToolUseFailure, .stop].contains(e.kind) {
             scheduleTelemetryRefresh(pane, delay: e.kind == .stop ? 0.05 : 0.2)
         }
         if pane.workspace === model.selected { scheduleOverlayRefresh(pane, delay: 0.25) }
@@ -179,7 +185,7 @@ extension LmuxController {
         // 壓縮結束（SessionStart(compact) 或 PostCompact）：回合中的自動壓縮之後 Claude 可能還沒呼叫工具，別讓它一直顯示 Compacting。
         if e.kind == .postCompact || (e.kind == .sessionStart && e.source == "compact"), !e.isSubagent,
            pane.lastTool == "Compacting" { pane.lastTool = nil }
-        if e.kind == .userPromptSubmit {
+        if e.kind == .userPromptSubmit || isNewAgyTurn {
             if pane.failed { pane.failed = false }
             if pane.lastTool != nil { pane.lastTool = nil }
             if pane.alertDetail != nil { pane.alertDetail = nil }
@@ -202,7 +208,7 @@ extension LmuxController {
                 }
             case .permissionRequest:
                 pane.codexAsk = e.toolName.map { "Permission: \($0)" }
-                if pane.needsInput, pane.alertDetail == Self.describe(.permission) { pane.alertDetail = pane.codexAsk }
+                if pane.needsInput, pane.alertDetail == Self.describe(.permission, agent: pane.agentKind) { pane.alertDetail = pane.codexAsk }
             case .subagentStart, .subagentStop:
                 // The count only (subagent events never change the state).
                 var agent = pane.agent
@@ -234,6 +240,8 @@ extension LmuxController {
         "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch",
         "TodoRead", "TodoWrite", "TaskOutput", "TaskList", "TaskGet",
         "AskUserQuestion", "NotebookRead",
+        "read_file", "view_file", "list_dir", "find_by_name",
+        "grep_search", "search_web", "read_url_content", "list_permissions",
     ]
 
     static func shouldRefreshGitAfterTool(_ toolName: String?) -> Bool {
@@ -247,7 +255,7 @@ extension LmuxController {
             switch alert {
             case .needsInput(let reason, let message):
                 pane.failed = false
-                pane.alertDetail = message ?? Self.describe(reason)
+                pane.alertDetail = message ?? Self.describe(reason, agent: pane.agentKind)
             case .done(let last):
                 pane.failed = false
                 pane.alertDetail = last.flatMap(Self.firstLine)
@@ -269,7 +277,7 @@ extension LmuxController {
                 message: pane.alertDetail ?? pane.display.label, kind: kind, read: focused))
         }
         if let n = t?.notify {
-            notifier.post(title: pane.workspace?.title ?? "lmux", body: Self.body(n), paneID: pane.id,
+            notifier.post(title: pane.workspace?.title ?? "lmux", body: Self.body(n, agent: pane.agentKind), paneID: pane.id,
                           kind: Self.kind(n))
         }
         schedulePaneChrome(pane)
@@ -356,7 +364,7 @@ extension LmuxController {
     /// waits for a usage limit: Claude sits at its prompt then (`✳`), and the wait isn't stopped by a key.
     func interruptKeyPressed(_ pane: Pane, esc: Bool = true) {
         if esc { pane.lastEscKey = Date() }
-        guard pane.runsClaude, !pane.runsCodex, pane.agent.state == .running, pane.agent.usageLimitResets == nil,
+        guard pane.agentKind == .claude, pane.runsClaude, pane.agent.state == .running, pane.agent.usageLimitResets == nil,
               let path = pane.transcriptPath, TranscriptPath.isClaudeTranscript(path) else { return }
         let token = UUID()
         interruptChecks[pane.id] = token
@@ -438,7 +446,11 @@ extension LmuxController {
         // Allowlisted names only (lmux-hook filters too; never trust the wire for this).
         if e.claudePID != nil { pane.claudeEnvironment = e.claudeEnvironment.filter { HookClient.replayable($0.key) } }
         pane.resumeEnvironment = pane.claudeEnvironment
-        if pane.agentKind == .codex { return captureCodexResumeCommand(pane, e, sessionID: sid) }
+        switch pane.agentKind {
+        case .codex: return captureCodexResumeCommand(pane, e, sessionID: sid)
+        case .agy: return captureAgyResumeCommand(pane, e, sessionID: sid)
+        case .claude: break
+        }
         let p = e.claudePID ?? ClaudeProcess.representative(ofGroup: pane.foregroundPID)
         guard let cl = p.flatMap(ClaudeProcess.commandLine), cl.argv.contains(where: {
             ($0 as NSString).lastPathComponent == "claude" || $0.hasSuffix("/cli.js") || $0.hasSuffix("/cli.mjs")
@@ -883,11 +895,11 @@ extension LmuxController {
     /// `permission_mode` values (Claude Code 2.1; Codex sends default / bypassPermissions / dontAsk).
     static let permissionModes: Set<String> = ["default", "plan", "acceptEdits", "auto", "bypassPermissions", "dontAsk"]
 
-    static func describe(_ r: NeedsInputReason) -> String {
+    static func describe(_ r: NeedsInputReason, agent: AgentKind = .claude) -> String {
         switch r {
         case .permission: return "Permission"
         case .elicitation: return "Question from an MCP server"
-        case .question: return "Claude has a question"
+        case .question: return "\(agent.displayName) has a question"
         case .planApproval: return "Plan ready for review"
         }
     }
@@ -896,9 +908,9 @@ extension LmuxController {
         s.split(whereSeparator: \.isNewline).first.map { String($0.prefix(200)) }
     }
 
-    static func body(_ a: AgentAlert) -> String {
+    static func body(_ a: AgentAlert, agent: AgentKind = .claude) -> String {
         switch a {
-        case .needsInput(let r, let m): return "Needs input · " + (m ?? describe(r))
+        case .needsInput(let r, let m): return "Needs input · " + (m ?? describe(r, agent: agent))
         case .done(let last): return "Done" + (last.flatMap(firstLine).map { " · " + $0 } ?? "")
         case .failed(let type): return "Failed" + (type.map { " · " + $0 } ?? "")
         }

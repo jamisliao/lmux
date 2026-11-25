@@ -338,7 +338,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - `captureResumeCommand` `.agy` branch, Antigravity `readOnlyTools`, agent-aware `describe(_:agent:)` & `body(_:agent:)`, `.claude`-only `interruptKeyPressed`.
   - Strict nested-agent (`isNestedClaude`) & `LMUX_PANE_NONCE` isolation for `.agy` (do NOT blindly rewrite PGID for arbitrary child shells; only normalize if `agy` actually uses a verified runner process, keeping `exec` as the primary path).
 
-- [ ] **Step 1: Update `App/Sources/LmuxUI/Agent.swift`**
+- [x] **Step 1: Update `App/Sources/LmuxUI/Agent.swift`**
   - Handle `.preInvocation` in `handleHook`: only clear `lastTool`/`failed` and call `attended` on a new turn (never trigger Claude Undo Send toast).
   - Update `captureResumeCommand` to exhaustive `switch pane.agentKind`.
   - Add Antigravity read-only tools (`read_file`, `view_file`, `list_dir`, `find_by_name`, `grep_search`, `search_web`, `read_url_content`, `list_permissions`) to `readOnlyTools`.
@@ -346,17 +346,17 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Gate `interruptKeyPressed` to `pane.agentKind == .claude`.
   - Ensure `.agy` never enters Codex's `retiredPaneTokens` bypass path.
 
-- [ ] **Step 2: Add runtime & security assertions to `App/Sources/lmux-apptest/Agy.swift`**
+- [x] **Step 2: Add runtime & security assertions to `App/Sources/lmux-apptest/Agy.swift`**
   - Assert nested `agy` (child PGID with `fg` in `ancestorGroups`) is rejected by `acceptHook`.
   - Assert foreign PGID for a different session is rejected by `acceptHook`.
   - Assert `.agy` events with missing or mismatched `LMUX_PANE_NONCE` are dropped.
   - Assert mid-turn `PreInvocation(1)` preserves `pane.lastTool` and does not wipe state.
 
-- [ ] **Step 3: Build and run `--agy`**
+- [x] **Step 3: Build and run `--agy`**
   - Run: `swift build --package-path App --product lmux-apptest && LMUX_STATE_DIR=$(mktemp -d) App/.build/debug/lmux-apptest --agy`
   - Expected: PASS.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
   - `git add App/Sources/LmuxUI/Agent.swift App/Sources/lmux-apptest/Agy.swift && git commit -m "feat(agent): support Antigravity lifecycle, read-only tools, and security isolation in Agent.swift"`
 
 ---

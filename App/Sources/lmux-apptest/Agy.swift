@@ -130,9 +130,67 @@ func agySetupChecks(_ r: Report) {
 }
 
 @MainActor
+func agyRuntimeAndSecurityChecks(_ r: Report) async {
+    r.section = "agy runtime & security"
+    let c = makeController()
+    let ws = c.newWorkspace()
+    let pane = ws.focusedPane!
+    _ = await waitFor(5) { pane.surface != nil && pane.foregroundPID > 0 }
+    let fg = pane.foregroundPID
+
+    func makeAgyEvent(_ name: String, session: String = "01a19afa-3664-79f1-b4d9-2fd9b2ca2250",
+                      token: String? = nil, pgid: Int32? = nil, ancestors: [Int32] = [],
+                      extra: [String: Any] = [:]) -> HookEvent {
+        var payload: [String: Any] = ["hookEventName": name, "conversationId": session, "cwd": "/tmp"]
+        for (k, v) in extra { payload[k] = v }
+        var e = try! HookEvent(paneID: pane.id, payload: payload)
+        e.agent = .agy
+        e.paneToken = token
+        e.claudePGID = pgid
+        e.claudeAncestorGroups = ancestors
+        return e
+    }
+
+    // 1. Missing or mismatched LMUX_PANE_NONCE is dropped by handleSocketHook
+    c.handleSocketHook(makeAgyEvent("SessionStart", token: nil))
+    r.check("handleSocketHook drops .agy event with missing paneToken", pane.claudeSessionID == nil)
+
+    c.handleSocketHook(makeAgyEvent("SessionStart", token: "wrong-nonce"))
+    r.check("handleSocketHook drops .agy event with mismatched paneToken", pane.claudeSessionID == nil)
+
+    // 2. Valid handleHook binds session
+    c.handleHook(makeAgyEvent("SessionStart", pgid: fg))
+    r.check("handleHook binds .agy session",
+            pane.claudeSessionID == "01a19afa-3664-79f1-b4d9-2fd9b2ca2250" && pane.agentKind == .agy)
+
+    // 3. Nested agy (different PGID with fg in ancestorGroups) is rejected by acceptHook
+    let nested = makeAgyEvent("PreInvocation", session: "nested-session",
+                              pgid: fg + 100, ancestors: [fg], extra: ["invocationNum": 0])
+    r.check("acceptHook rejects nested agy process", !c.acceptHook(pane, nested))
+
+    // 4. Foreign PGID for a different session is rejected by acceptHook
+    let foreign = makeAgyEvent("PreInvocation", session: "foreign-session",
+                               pgid: fg + 200, ancestors: [fg + 199], extra: ["invocationNum": 0])
+    r.check("acceptHook rejects foreign PGID for a different session", !c.acceptHook(pane, foreign))
+
+    // 5. Mid-turn PreInvocation(1) preserves pane.lastTool and state
+    c.handleHook(makeAgyEvent("PreInvocation", pgid: fg, extra: ["invocationNum": 0]))
+    c.handleHook(makeAgyEvent("PreToolUse", pgid: fg,
+                              extra: ["toolCall": ["id": "t1", "name": "run_command", "args": ["CommandLine": "ls"]]]))
+    r.check("PreToolUse sets lastTool", pane.lastTool == "run_command · ls", pane.lastTool ?? "nil")
+    c.handleHook(makeAgyEvent("PostToolUse", pgid: fg,
+                              extra: ["toolCall": ["id": "t1", "name": "run_command"]]))
+    c.handleHook(makeAgyEvent("PreInvocation", pgid: fg, extra: ["invocationNum": 1]))
+    r.check("mid-turn PreInvocation(1) preserves lastTool and running state",
+            pane.agent.state == .running && pane.lastTool == "run_command · ls",
+            "\(pane.agent.state) / \(pane.lastTool ?? "nil")")
+}
+
+@MainActor
 func runAgy() async -> Int32 {
     let r = Report()
     agyCommandChecks(r)
     agySetupChecks(r)
+    await agyRuntimeAndSecurityChecks(r)
     return r.failed == 0 ? 0 : 1
 }
