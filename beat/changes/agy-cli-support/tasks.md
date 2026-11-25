@@ -430,7 +430,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Automated E2E test phases `--agy` and `--agy-restore` wired into `App/scripts/apptest.sh` (with `LMUX_AGY_HOOKS_PATH="$T/agy-hooks.json"` test isolation, executed by `--quick`).
   - Complete `# @covered-by:` scenario traceability in `agy-cli-support.feature`.
 
-- [ ] **Step 1: Add headless E2E & restore checks to `App/Sources/lmux-apptest/Agy.swift` and register `--agy-restore` in `main.swift`**
+- [x] **Step 1: Add headless E2E & restore checks to `App/Sources/lmux-apptest/Agy.swift` and register `--agy-restore` in `main.swift`**
   - Drive a headless `LmuxController` with real `lmux-hook agy <Event>` payloads and assert:
     1. Menu contains `Install Antigravity Hooks…` and `Uninstall Antigravity Hooks…`.
     2. `AgyHooksSetup.planInstall` diff only adds `"lmux"` to the isolated temp `hooks.json`.
@@ -438,17 +438,17 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
     4. Claude-only actions (Rewind / Undo Send / Claude `TranscriptIndex`) are disabled for `.agy`.
     5. `--agy-restore` verifies saved `.agy` session restores with `agy --resume <id>`.
 
-- [ ] **Step 2: Isolate `LMUX_AGY_HOOKS_PATH` and wire `--agy` / `--agy-restore` in `App/scripts/apptest.sh`**
+- [x] **Step 2: Isolate `LMUX_AGY_HOOKS_PATH` and wire `--agy` / `--agy-restore` in `App/scripts/apptest.sh`**
   - Export `LMUX_AGY_HOOKS_PATH="$T/agy-hooks.json"` in `App/scripts/apptest.sh` (preventing any access to real `~/.gemini/config/hooks.json`).
   - Add `--agy` and `--agy-restore` runs alongside `--codex` / `--codex-restore` (before the `--quick` exit).
 
-- [ ] **Step 3: Annotate all 8 scenarios in `beat/changes/agy-cli-support/features/agy-cli-support.feature` with `# @covered-by:`**
+- [x] **Step 3: Annotate all 8 scenarios in `beat/changes/agy-cli-support/features/agy-cli-support.feature` with `# @covered-by:`**
   - Map each `@behavior` and `@e2e` scenario to its concrete test file (`AgyInstallerTests.swift`, `AgyCliContractTests.swift`, `AgyPayloadTests.swift`, `AgyStateTests.swift`, `App/Sources/lmux-apptest/Agy.swift`).
 
-- [ ] **Step 4: Run full Core test suite and App integration suite**
+- [x] **Step 4: Run full Core test suite and App integration suite**
   - Run: `swift test --package-path Core`
   - Run: `swift build --package-path App && App/scripts/apptest.sh --quick`
   - Expected: All Core tests and App `--quick` phases (including `--agy`, `--agy-restore`, `--codex`, `--codex-restore`, `--security`) PASS with zero regressions.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   - `git add App/Sources/lmux-apptest/Agy.swift App/Sources/lmux-apptest/main.swift App/scripts/apptest.sh beat/changes/agy-cli-support/features/agy-cli-support.feature && git commit -m "test(agy): add automated E2E apptest phases, isolation, and feature coverage annotations"`

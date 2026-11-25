@@ -94,6 +94,7 @@ export LMUX_HEADLESS=1 LMUX_STATE_DIR="$T/state" LMUX_BIN_DIR="$T/bin" LMUX_SINK
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts" LMUX_SCRIPTS_DIR="$APP_DIR/scripts"
 export CLAUDE_CONFIG_DIR="$T/claude"   # never the real ~/.claude
 export CODEX_HOME="$T/codex" LMUX_CODEX_HOME="$T/codex"   # never the real ~/.codex
+export LMUX_AGY_HOOKS_PATH="$T/agy-hooks.json"        # never the real ~/.gemini/config/hooks.json
 export LMUX_CONFIG_FILE="$T/lmux-config"   # never the real ~/.config/lmux/config
 export LMUX_CMUX_HOME="$T/no-cmux"         # cmux import reads only fixtures, never the real cmux
 export LMUX_ALLOW_EXTERNAL_SEND=1          # the harness drives panes with `lmux send` from outside (security.swift turns it off)
@@ -347,6 +348,10 @@ LMUX_STATE_DIR="$T/agents" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --
 mkdir -p "$T/codex-state"
 LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex 2>/dev/null | filter || phase_failed $?
 LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex-restore 2>/dev/null | filter || phase_failed $?
+# Antigravity (agy CLI): safe resume, setup, runtime isolation, UI routing, and restore.
+mkdir -p "$T/agy-state"
+LMUX_STATE_DIR="$T/agy-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --agy 2>/dev/null | filter || phase_failed $?
+LMUX_STATE_DIR="$T/agy-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --agy-restore 2>/dev/null | filter || phase_failed $?
 # Security: pane tokens on both sockets, external send off by default, typed commands, transcript
 # paths, the state dir, link labels, socket read caps.
 mkdir -p "$T/security"

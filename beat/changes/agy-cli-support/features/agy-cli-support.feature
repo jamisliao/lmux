@@ -11,6 +11,7 @@
   以便 我能在同一個多工終端介面掌握所有 Agent 的進度與待確認提問
 
   @behavior @happy-path
+  # @covered-by: Core/Tests/LmuxHooksTests/AgyInstallerTests.swift
   場景: 在既有 hooks.json 安裝與移除 Antigravity Hook 時保留其他設定
     假設 使用者的 `~/.gemini/config/hooks.json` 已包含其他自訂 Hook 群組
     當 lmux 規劃並安裝 **Antigravity** Hooks
@@ -21,6 +22,7 @@
     那麼 設定檔逐字還原為安裝前的內容
 
   @behavior @edge-case
+  # @covered-by: Core/Tests/LmuxHooksTests/AgyCliContractTests.swift
   場景: 在非 lmux 環境執行 Antigravity Hook 時快速輸出合法 JSON 並退出
     假設 **Antigravity** 的 `"lmux"` Hook 已安裝於全域設定檔
     而且 目前執行環境不在 lmux 的 **終端機 tab** 內
@@ -30,6 +32,7 @@
     那麼 Hook 指令輸出空 JSON 物件並以成功碼結束
 
   @behavior @happy-path
+  # @covered-by: Core/Tests/LmuxHooksTests/AgyStateTests.swift
   場景: Antigravity 多輪工具迴圈執行與正常結束的狀態轉換
     假設 一個 **終端機 tab** 正在執行 **Antigravity** 且目前為閒置狀態
     當 **Antigravity** 送出首輪模型呼叫前事件
@@ -40,6 +43,7 @@
     那麼 這個 **tab** 轉為完成並發出一則完成通知
 
   @behavior @happy-path
+  # @covered-by: Core/Tests/LmuxHooksTests/AgyStateTests.swift
   場景: Antigravity 提出問題或權限請求時顯示待輸入，作答後恢復進行中
     假設 一個 **終端機 tab** 正在執行 **Antigravity** 且目前為進行中
     當 **Antigravity** 呼叫向使用者提問的工具
@@ -48,6 +52,7 @@
     那麼 這個 **tab** 恢復為進行中狀態
 
   @behavior @error-handling
+  # @covered-by: Core/Tests/LmuxHooksTests/AgyStateTests.swift
   場景: Antigravity 因錯誤結束時顯示失敗，使用者中斷時靜默回到閒置
     假設 一個 **終端機 tab** 正在執行 **Antigravity** 且目前為進行中
     當 **Antigravity** 送出結束事件且終止原因為錯誤
@@ -57,12 +62,14 @@
     那麼 這個 **tab** 靜默回到閒置狀態且不發出任何通知
 
   @behavior @happy-path
+  # @covered-by: Core/Tests/LmuxHooksTests/AgyPayloadTests.swift
   場景: Antigravity 工具執行失敗時在執行記錄正確標記為失敗
     假設 一個 **終端機 tab** 正在執行 **Antigravity** 並開始執行一個終端指令工具
     當 該工具結束事件攜帶非空錯誤訊息
     那麼 **Agent 遙測** 的工具呼叫串流將該筆紀錄標記為失敗而非成功
 
   @behavior @happy-path
+  # @covered-by: App/Sources/lmux-apptest/Agy.swift
   場景: 重啟 lmux 時以安全旗標自動恢復 Antigravity 對話
     假設 一個 **終端機 tab** 以模型與權限模式旗標啟動 **Antigravity** 並綁定對話識別碼
     而且 啟動參數中同時夾帶一次性列印或含密鑰設定旗標
@@ -71,6 +78,7 @@
     而且 一次性列印旗標與含密鑰的內聯設定不會出現在恢復指令中
 
   @e2e @happy-path
+  # @covered-by: App/Sources/lmux-apptest/Agy.swift
   場景: 在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態
     假設 系統已安裝 `agy` 且尚未安裝 lmux 的 **Antigravity** Hooks
     當 使用者開啟 lmux 或從選單與設定頁管理 **Antigravity** Hooks
