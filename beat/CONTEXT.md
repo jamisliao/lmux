@@ -1,6 +1,6 @@
 # lmux
 
-lmux 是一款面向 Claude Code 與 Codex CLI 工作流的原生 macOS 多工終端機應用程式（基於 Swift／AppKit／libghostty）。
+lmux 是一款面向 Claude Code、Codex CLI 與 **Antigravity** 工作流的原生 macOS 多工終端機應用程式（基於 Swift／AppKit／libghostty）。
 
 ## Language
 
@@ -65,8 +65,12 @@ _Avoid_: footer bar, status strip, telemetry bar
 _Avoid_: inline tab bar, pane header
 
 **Agent 遙測**:
-從 Claude Code / Codex 的 Hook 事件與對話紀錄檔即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊。
+從 Claude Code / Codex / **Antigravity** 的 Hook 事件與對話紀錄檔即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊。
 _Avoid_: agent stats, token metrics
+
+**Antigravity**:
+Google Antigravity CLI（`agy`）及其跨介面（CLI、IDE、Antigravity App）共用的全域生命週期 Hook 設定（`~/.gemini/config/hooks.json`）。
+_Avoid_: agy agent, gemini cli
 
 **拖曳降級**:
 在拖曳調整邊欄寬度、**通知 bar** 高度、窗格分割線或縮放視窗期間，暫時停用背景毛玻璃模糊混合以確保 60fps 流暢度的保護機制。
