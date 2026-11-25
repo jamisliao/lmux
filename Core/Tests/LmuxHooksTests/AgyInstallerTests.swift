@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import LmuxHooks
 
+// @feature: agy-cli-support.feature
 @Suite struct AgyInstallerTests {
     let agyEvents = ["SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"]
     let flatEvents = Set(["SessionStart", "PreInvocation", "PostInvocation", "Stop"])
@@ -12,6 +13,7 @@ import Testing
         HookInstaller.Target(events: agyEvents, argument: "agy", appends: false, rootKey: "lmux", style: .agyLifecycle)
     }
 
+    // @scenario: 在既有 hooks.json 安裝與移除 Antigravity Hook 時保留其他設定
     @Test func installIntoEmptyOrNilFile() throws {
         let installed = try HookInstaller.install(into: nil, hookPath: hookPath, target: target)
         let root = try JSONValue.parse(installed)
@@ -53,6 +55,7 @@ import Testing
         }
     }
 
+    // @scenario: 在既有 hooks.json 安裝與移除 Antigravity Hook 時保留其他設定
     @Test func installPreservesForeignGroupsAndIsIdempotent() throws {
         let foreign = """
         {
@@ -105,6 +108,7 @@ import Testing
         #expect(!plan2.changed)
     }
 
+    // @scenario: 在既有 hooks.json 安裝與移除 Antigravity Hook 時保留其他設定
     @Test func uninstallPristineAndEditedSinceInstall() throws {
         let foreign = """
         {
@@ -191,6 +195,7 @@ import Testing
         }
     }
 
+    // @scenario: 在非 lmux 環境執行 Antigravity Hook 時快速輸出合法 JSON 並退出
     @Test func commandShellSafetyAndFallbackExecution() throws {
         let trickyPath = "/Applications/My App's/lmux-hook"
         for event in agyEvents {
@@ -215,11 +220,11 @@ import Testing
             }
         }
 
-        // Verify exec runs the target executable when LMUX_PANE_ID is set
+        // Verify exec runs the target executable and replaces sh ($$ == proc.processIdentifier) when LMUX_PANE_ID is set
         let dir = TestTemp.dir("agy-exec")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let mockHook = dir.appendingPathComponent("mock's hook.sh")
-        try "#!/bin/sh\nprintf 'exec:%s\\n' \"$*\"\n".write(to: mockHook, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nprintf 'exec:%s:%s\\n' \"$$\" \"$*\"\n".write(to: mockHook, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mockHook.path)
 
         let cmd = HookInstaller.command(hookPath: mockHook.path, argument: "agy", event: "Stop", style: .agyLifecycle)
@@ -235,7 +240,7 @@ import Testing
         proc.waitUntilExit()
         #expect(proc.terminationStatus == 0)
         let stdout = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        #expect(stdout == "exec:agy Stop\n")
+        #expect(stdout == "exec:\(proc.processIdentifier):agy Stop\n")
     }
 
     @Test func agentKindAgyAndFacadePaths() throws {

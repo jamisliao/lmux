@@ -2,12 +2,14 @@ import Foundation
 import Testing
 @testable import LmuxHooks
 
+// @feature: agy-cli-support.feature
 @Suite struct AgyStateTests {
     private func agyEvent(_ json: String) throws -> HookEvent {
         let line = HookClient.envelope(pane: "p1", payload: Array(json.utf8), sentNanos: 1, agent: .agy)!
         return try HookEvent.parse(line: Data(line))
     }
 
+    // @scenario: Antigravity 多輪工具迴圈執行與正常結束的狀態轉換
     @Test func multiInvocationTurnPreservesTurnCountAndToolStream() throws {
         var agent = PaneAgent()
         #expect(agent.state == .idle)
@@ -34,8 +36,10 @@ import Testing
         let t = agent.handle(stop, focused: false)
         #expect(agent.state == .done)
         #expect(t.alert == .done(lastMessage: nil))
+        #expect(t.notify == .done(lastMessage: nil))
     }
 
+    // @scenario: Antigravity 提出問題或權限請求時顯示待輸入，作答後恢復進行中
     @Test func askQuestionAndAskPermissionTransitionNeedsInputAndResume() throws {
         var agent = PaneAgent()
         agent.handle(try agyEvent(#"{"hookEventName":"PreInvocation","conversationId":"c1","invocationNum":0}"#), focused: false)
@@ -60,6 +64,7 @@ import Testing
         #expect(agent.state == .running)
     }
 
+    // @scenario: Antigravity 因錯誤結束時顯示失敗，使用者中斷時靜默回到閒置
     @Test func errorAndUserCanceledStops() throws {
         var agent = PaneAgent()
         agent.handle(try agyEvent(#"{"hookEventName":"PreInvocation","conversationId":"c1","invocationNum":0}"#), focused: false)

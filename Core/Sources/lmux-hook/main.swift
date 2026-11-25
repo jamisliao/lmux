@@ -16,7 +16,16 @@ import LmuxHooks
 func emitAgyResponse(event: String?) {
     let json = event == "PreToolUse" ? "{\"decision\":\"allow\"}\n" : "{}\n"
     let bytes = Array(json.utf8)
-    _ = bytes.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, $0.count) }
+    bytes.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return }
+        var sent = 0
+        while sent < bytes.count {
+            let n = write(STDOUT_FILENO, base.advanced(by: sent), bytes.count - sent)
+            if n > 0 { sent += n; continue }
+            if n < 0, errno == EINTR { continue }
+            break
+        }
+    }
 }
 
 func runHookMode(agent: AgentKind? = nil, event: String? = nil) -> Never {

@@ -58,8 +58,8 @@ extension LmuxController {
     /// resumes it with the same safe flags via `agy … --resume <id>`.
     func captureAgyResumeCommand(_ pane: Pane, _ e: HookEvent, sessionID sid: String) {
         let p = e.claudePID ?? ClaudeProcess.representative(ofGroup: pane.foregroundPID)
-        let tail = " " + ClaudeCommand.shellQuote(sid)
-        guard let cl = p.flatMap(ClaudeProcess.commandLine), cl.argv.contains(where: Self.isAgyArgument) else {
+        let tail = " --resume " + ClaudeCommand.shellQuote(sid)
+        guard let cl = p.flatMap(ClaudeProcess.commandLine), let first = cl.argv.first, Self.isAgyArgument(first) else {
             if !(pane.resumeCommand?.hasSuffix(tail) ?? false) {
                 pane.resumeCommand = e.kind == .sessionStart ? AgyCommand.resume(argv: nil, sessionID: sid) : nil
             }

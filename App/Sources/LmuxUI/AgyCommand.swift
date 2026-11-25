@@ -31,20 +31,18 @@ enum AgyCommand {
     ]
 
     private static func isSafeSettingsPath(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        return !trimmed.hasPrefix("{") && !trimmed.hasPrefix("[")
+        ClaudeCommand.looksLikePath(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     static func resume(argv: [String]?, sessionID: String?, environment: [String: String] = [:],
                        inherited: [String: String] = ProcessInfo.processInfo.environment) -> String {
         var exe = "agy"
         var kept: [String] = []
-        if let argv, let i = argv.firstIndex(where: { ($0 as NSString).lastPathComponent == "agy" }) {
-            if argv[i].contains("/") {
-                exe = argv[i]
+        if let argv, let first = argv.first, (first as NSString).lastPathComponent == "agy" {
+            if first.contains("/") {
+                exe = first
             }
-            var j = i + 1
+            var j = 1
             while j < argv.count {
                 let a = argv[j]
                 j += 1
@@ -60,7 +58,7 @@ enum AgyCommand {
                     j += 1
                 }
                 if name == "--settings" {
-                    let val = inline ? String(a.split(separator: "=", maxSplits: 1).last ?? "") : (group.count > 1 ? group[1] : "")
+                    let val = inline ? String(a.split(separator: "=", maxSplits: 1).dropFirst().first ?? "") : (group.count > 1 ? group[1] : "")
                     if !isSafeSettingsPath(val) { continue }
                 }
                 if Self.kept[name] != nil { kept += group }

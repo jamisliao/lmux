@@ -201,6 +201,15 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   Claude transcripts (only read, never archived); Copy original uses Stop's `last_assistant_message` or the rollout.
   ×, ✎ and ⌘Z undo are refused for Codex panes. If `codex` starts and no hook arrives within 8 s, one note in that
   pane (trust the hooks, or check that hooks are on in Codex), once per launch.
+- **Antigravity (`agy` CLI)**: hooks only, never a wrapper. `lmux-hook agy <Event>` tags events with `agy` and
+  writes into the top-level `"lmux"` group of `~/.gemini/config/hooks.json` (overridable via `LMUX_AGY_HOOKS_PATH`),
+  leaving foreign groups untouched. Outside lmux, each hook uses a pure-shell JSON fallback (`PreToolUse` emits
+  `{"decision":"allow"}`, all other events emit `{}`) so Antigravity IDE / 2.0 / other terminals see zero delay.
+  Multi-invocation turns (`PreInvocation` / `PostInvocation`), `ask_question` / `ask_permission`, and `Stop`
+  (`terminationReason` -> done/failed/interrupt) drive `PaneAgent`. Restore types `agy <safe flags> --resume <id>`
+  via `AgyCommand` (stripping one-shot/secret flags). Claude-only features (Rewind, Undo Send, `TranscriptIndex`)
+  are guarded off for `.agy` panes; `AgyHooksSetup` and `SettingsModel` (`agyFound`, `agyHooksInstalled`) manage
+  menu/Settings UI and Claude -> Codex -> Antigravity onboarding.
 - **Hooks (R17)**: first launch (not headless) shows a sheet (three sample rows, one paragraph, the exact
   `settings.json` diff behind "Show the exact change"); the
   app menu has Install / Uninstall Claude Code Hooks. Install splices lmux's entries into the text (first in each
@@ -239,6 +248,7 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
 - `LMUX_ALLOW_EXTERNAL_SEND=1` (or `defaults write dev.lmux.app allowExternalSend -bool true`): lets `lmux send`
   and `new-workspace --cmd` work from outside lmux (no pane token); the harnesses and `scripts/bench.sh` set it.
 - `CODEX_HOME`: where Codex's `hooks.json`, `config.toml` and sessions are (default `~/.codex`).
+- `LMUX_AGY_HOOKS_PATH`: overrides Antigravity's global hooks path (default `~/.gemini/config/hooks.json`), used by tests for isolation.
 - `LMUX_CLAUDE_PROJECTS`: projects dir History reads (default `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`).
   Its index (`sessions.db`) and archive live in the state dir.
 - `LMUX_APPEARANCE=dark|light`, `LMUX_SNAPSHOT=out.png`: force appearance; render the window to a PNG and quit.

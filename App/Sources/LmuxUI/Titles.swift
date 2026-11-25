@@ -72,6 +72,7 @@ extension LmuxController {
 
     /// After a Stop (Claude writes its `ai-title` around then): read it, debounced.
     func scheduleTitleRefresh(_ pane: Pane, delay: TimeInterval = LmuxController.titleDebounce) {
+        guard pane.agentKind != .agy else { return }
         titleWork[pane.id]?.cancel()
         let work = DispatchWorkItem { [weak self, weak pane] in
             MainActor.assumeIsolated {
@@ -93,7 +94,7 @@ extension LmuxController {
 
     /// Debounced incremental telemetry refresh from the active transcript/rollout via `TranscriptCache`.
     func scheduleTelemetryRefresh(_ pane: Pane, delay: TimeInterval = 0.2) {
-        guard pane.transcriptPath != nil else { return }
+        guard pane.agentKind != .agy, pane.transcriptPath != nil else { return }
         telemetryWork[pane.id]?.cancel()
         let work = DispatchWorkItem { [weak self, weak pane] in
             MainActor.assumeIsolated {
