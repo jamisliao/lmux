@@ -640,6 +640,7 @@ struct GeneralTab: View {
                         HStack {
                             if model.agyHooksInstalled {
                                 Button("Uninstall") { model.controller?.presentHooksSheet(install: false, agent: .agy) }
+                                    .accessibilityLabel("Uninstall Antigravity hooks")
                             }
                             Button(model.agyHooksInstalled ? "Update" : "Install") {
                                 model.controller?.presentHooksSheet(install: true, agent: .agy)

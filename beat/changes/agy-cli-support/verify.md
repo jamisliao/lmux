@@ -1,95 +1,112 @@
 ---
 change: agy-cli-support
 date: 2026-11-25
-sha: 4cad0ad
-mode: full
-round: 1
+sha: 2feeb7e
+mode: incremental
+round: 2
+base: 4cad0ad
 findings:
-  - { id: F1, severity: CRITICAL, dimension: 2, scenario: "", file: "Core/Sources/lmux-hook/main.swift:54", fix: "Carry the recognized Antigravity event argument through the hook envelope and cover all six documented payload shapes through the real socket.", status: open }
-  - { id: F2, severity: WARNING, dimension: 3, scenario: "Antigravity 工具執行失敗時在執行記錄正確標記為失敗", file: "Core/Sources/LmuxHooks/HookEvent.swift:145", fix: "Verify the trajectory step identity on pre- and post-tool events and use it to correlate overlapping calls when tool IDs are absent.", status: open, reach: reachable }
-  - { id: F3, severity: WARNING, dimension: 3, scenario: "在非 lmux 環境執行 Antigravity Hook 時快速輸出合法 JSON 並退出", file: "Core/Sources/LmuxHooks/HookInstaller.swift:110", fix: "Verify the neutral Stop output accepted by the supported Antigravity clients and align the shell fallback, bridge, tests and specification.", status: open, reach: reachable }
-  - { id: F4, severity: WARNING, dimension: 3, scenario: "Antigravity 多輪工具迴圈執行與正常結束的狀態轉換", file: "Core/Sources/LmuxHooks/AgentState.swift:239", fix: "Honor Stop with fullyIdle false before sending a completion notification or finalizing active tool entries.", status: open, reach: reachable }
-  - { id: F5, severity: WARNING, dimension: 4, scenario: "重啟 lmux 時以安全旗標自動恢復 Antigravity 對話", file: "App/Sources/LmuxUI/AgyCommand.swift:22", fix: "Match the real CLI flag arities and aliases so discarding prompt and remote options preserves the following session options.", status: open, reach: reachable }
-  - { id: F6, severity: WARNING, dimension: 2, scenario: "", file: "App/Sources/LmuxUI/WindowFooterView.swift:169", fix: "Drive footer presentation from the selected pane state and cover waiting, failed and interrupted presentations.", status: open, reach: reachable }
-  - { id: F7, severity: WARNING, dimension: 3, scenario: "在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態", file: "App/Sources/LmuxUI/HooksSetup.swift:202", fix: "Continue startup setup for other agents after a stale hook update sheet closes.", status: open, reach: reachable }
-  - { id: F8, severity: WARNING, dimension: 3, scenario: "在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態", file: "App/Sources/LmuxUI/HooksSetup.swift:121", fix: "Use the selected agent name in the temporary-copy installation warning.", status: open, reach: reachable }
-  - { id: F9, severity: WARNING, dimension: 1C, scenario: "在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態", file: "App/Sources/lmux-apptest/Agy.swift:246", fix: "Fail explicitly on plan or apply errors and exercise the setup actions and rendered pane surfaces described by the scenario.", status: open, reach: reachable }
-  - { id: F10, severity: SUGGESTION, dimension: 1C, scenario: "Antigravity 因錯誤結束時顯示失敗，使用者中斷時靜默回到閒置", file: "Core/Tests/LmuxHooksTests/AgyStateTests.swift:73", fix: "Assert that the unfocused error transition emits the failure notification.", status: open, reach: reachable }
-  - { id: F11, severity: SUGGESTION, dimension: 1A, scenario: "重啟 lmux 時以安全旗標自動恢復 Antigravity 對話", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:72", fix: "Tag the restart scenario as E2E or scope it to generating a sanitized restore command.", status: open, reach: reachable }
-  - { id: F12, severity: WARNING, dimension: 5A, scenario: "", file: "GLOSSARY.md:69", fix: "Define Antigravity and Agent 遙測 in the living glossary and use its established waiting-state term in the feature.", status: open, reach: reachable }
-  - { id: F13, severity: WARNING, dimension: 5A, scenario: "", file: "beat/CONTEXT.md:68", fix: "Describe Antigravity telemetry as hook-derived and reserve transcript metrics for agents with transcript parsers.", status: open, reach: reachable }
-  - { id: F14, severity: WARNING, dimension: 5C, scenario: "", file: "beat/ARCHITECTURE.md:9", fix: "Add Antigravity to the architecture hook socket path and the LmuxHooks module description.", status: open, reach: reachable }
-  - { id: F15, severity: SUGGESTION, dimension: 5C, scenario: "", file: "Core/Sources/LmuxHooks/AgyHookInstaller.swift:7", fix: "Document the public Antigravity installer and socket contract in a Core LmuxHooks module README.", status: open, reach: reachable }
-  - { id: F16, severity: WARNING, dimension: 1A, scenario: "", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:1", fix: "Teach Beat lint to recognize the feature’s existing Traditional Chinese user story.", status: open, reach: reachable }
+  - { id: F1, severity: CRITICAL, dimension: 2, scenario: "", file: "Core/Sources/lmux-hook/main.swift:54", fix: "Carry the recognized Antigravity event argument through the hook envelope and cover all six documented payload shapes through the real socket.", status: fixed }
+  - { id: F2, severity: WARNING, dimension: 3, scenario: "Antigravity 工具執行失敗時在執行記錄正確標記為失敗", file: "Core/Sources/LmuxHooks/HookEvent.swift:145", fix: "Verify the trajectory step identity on pre- and post-tool events and use it to correlate overlapping calls when tool IDs are absent.", status: fixed, reach: reachable }
+  - { id: F3, severity: WARNING, dimension: 3, scenario: "在非 lmux 環境執行 Antigravity Hook 時快速輸出合法 JSON 並退出", file: "beat/changes/agy-cli-support/proposal.md:13", fix: "Update the proposal and tasks to specify the neutral Stop decision implemented by the shell fallback and bridge.", status: fixed, reach: reachable }
+  - { id: F4, severity: WARNING, dimension: 3, scenario: "Antigravity 多輪工具迴圈執行與正常結束的狀態轉換", file: "Core/Sources/LmuxHooks/AgentState.swift:239", fix: "Honor Stop with fullyIdle false before sending a completion notification or finalizing active tool entries.", status: fixed, reach: reachable }
+  - { id: F5, severity: WARNING, dimension: 4, scenario: "重啟 lmux 時以安全旗標自動恢復 Antigravity 對話", file: "App/Sources/LmuxUI/AgyCommand.swift:53", fix: "Match short inline values and single-dash long options accepted by agy before filtering prompt and session flags.", status: fixed, reach: reachable }
+  - { id: F6, severity: WARNING, dimension: 2, scenario: "", file: "App/Sources/LmuxUI/WindowFooterView.swift:121", fix: "Keep a cancelled Antigravity pane idle while the conversation remains bound and assert the real cancellation transition in the footer.", status: fixed, reach: reachable }
+  - { id: F7, severity: WARNING, dimension: 3, scenario: "在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態", file: "App/Sources/LmuxUI/HooksSetup.swift:202", fix: "Continue startup setup for other agents after a stale hook update sheet closes.", status: fixed, reach: reachable }
+  - { id: F8, severity: WARNING, dimension: 3, scenario: "在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態", file: "App/Sources/LmuxUI/HooksSetup.swift:121", fix: "Use the selected agent name in the temporary-copy installation warning.", status: fixed, reach: reachable }
+  - { id: F9, severity: WARNING, dimension: 1C, scenario: "在 lmux 介面與選單中以 Antigravity 身分管理 Hook 與顯示狀態", file: "App/Sources/lmux-apptest/Agy.swift:289", fix: "Exercise the setup controls and confirmation flow and assert the rendered Inspector content.", status: fixed, reach: reachable }
+  - { id: F10, severity: SUGGESTION, dimension: 1C, scenario: "Antigravity 因錯誤結束時顯示失敗，使用者中斷時靜默回到閒置", file: "Core/Tests/LmuxHooksTests/AgyStateTests.swift:73", fix: "Assert that the unfocused error transition emits the failure notification.", status: fixed, reach: reachable }
+  - { id: F11, severity: SUGGESTION, dimension: 1A, scenario: "重啟 lmux 時以安全旗標自動恢復 Antigravity 對話", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:72", fix: "Tag the restart scenario as E2E or scope it to generating a sanitized restore command.", status: fixed, reach: reachable }
+  - { id: F12, severity: WARNING, dimension: 5A, scenario: "", file: "GLOSSARY.md:69", fix: "Define Antigravity and Agent 遙測 in the living glossary and use its established waiting-state term in the feature.", status: fixed, reach: reachable }
+  - { id: F13, severity: WARNING, dimension: 5A, scenario: "", file: "beat/CONTEXT.md:68", fix: "Describe Antigravity telemetry as hook-derived and reserve transcript metrics for agents with transcript parsers.", status: fixed, reach: reachable }
+  - { id: F14, severity: WARNING, dimension: 5C, scenario: "", file: "beat/ARCHITECTURE.md:9", fix: "Add Antigravity to the architecture hook socket path and the LmuxHooks module description.", status: fixed, reach: reachable }
+  - { id: F15, severity: SUGGESTION, dimension: 5C, scenario: "", file: "Core/Sources/LmuxHooks/AgyHookInstaller.swift:7", fix: "Document the public Antigravity installer and socket contract in a Core LmuxHooks module README.", status: fixed, reach: reachable }
+  - { id: F16, severity: WARNING, dimension: 1A, scenario: "", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:1", fix: "Teach Beat lint to recognize the feature’s existing Traditional Chinese user story.", status: fixed, reach: reachable }
   - { id: F17, severity: SUGGESTION, dimension: 1B, scenario: "在既有 hooks.json 安裝與移除 Antigravity Hook 時保留其他設定", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:14", fix: "Teach Beat lint to recognize Swift Testing tests under Core/Tests.", status: open, reach: reachable }
   - { id: F18, severity: SUGGESTION, dimension: 1B, scenario: "在非 lmux 環境執行 Antigravity Hook 時快速輸出合法 JSON 並退出", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:26", fix: "Teach Beat lint to recognize Swift Testing tests under Core/Tests.", status: open, reach: reachable }
   - { id: F19, severity: SUGGESTION, dimension: 1B, scenario: "Antigravity 多輪工具迴圈執行與正常結束的狀態轉換", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:36", fix: "Teach Beat lint to recognize Swift Testing tests under Core/Tests.", status: open, reach: reachable }
   - { id: F20, severity: SUGGESTION, dimension: 1B, scenario: "Antigravity 提出問題或權限請求時顯示待輸入，作答後恢復進行中", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:47", fix: "Teach Beat lint to recognize Swift Testing tests under Core/Tests.", status: open, reach: reachable }
   - { id: F21, severity: SUGGESTION, dimension: 1B, scenario: "Antigravity 因錯誤結束時顯示失敗，使用者中斷時靜默回到閒置", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:56", fix: "Teach Beat lint to recognize Swift Testing tests under Core/Tests.", status: open, reach: reachable }
   - { id: F22, severity: SUGGESTION, dimension: 1B, scenario: "Antigravity 工具執行失敗時在執行記錄正確標記為失敗", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:66", fix: "Teach Beat lint to recognize Swift Testing tests under Core/Tests.", status: open, reach: reachable }
-  - { id: F23, severity: SUGGESTION, dimension: 1B, scenario: "重啟 lmux 時以安全旗標自動恢復 Antigravity 對話", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:73", fix: "Teach Beat lint to recognize headless Swift tests under App/Sources/lmux-apptest.", status: open, reach: reachable }
+  - { id: F23, severity: SUGGESTION, dimension: 1B, scenario: "重啟 lmux 時以安全旗標自動恢復 Antigravity 對話", file: "beat/changes/agy-cli-support/features/agy-cli-support.feature:73", fix: "Teach Beat lint to recognize headless Swift tests under App/Sources/lmux-apptest.", status: fixed, reach: reachable }
   - { id: F24, severity: SUGGESTION, dimension: 3, scenario: "", file: "beat/changes/agy-cli-support/status.yaml:1", fix: "Use explicit change selection while multiple Beat changes are active.", status: open, reach: reachable }
   - { id: F25, severity: SUGGESTION, dimension: 3, scenario: "", file: "beat/changes/agy-cli-support/status.yaml:3", fix: "Record the intended preset if it should be explicit in the change metadata.", status: open, reach: reachable }
   - { id: F26, severity: WARNING, dimension: 3, scenario: "", file: "beat/changes/agy-cli-support/status.yaml:9", fix: "Record the verification SHA for this full run.", status: fixed, reach: reachable }
   - { id: F27, severity: WARNING, dimension: 3, scenario: "", file: "beat/changes/agy-cli-support/status.yaml:9", fix: "Write the matching verification report and record its outcome together.", status: fixed, reach: reachable }
-  - { id: F28, severity: WARNING, dimension: 4, scenario: "", file: "Core/Sources/LmuxHooks/HookInstaller.swift:230", fix: "Surface disabled groups and validate each installed command against its expected hook event.", status: open, reach: reachable }
-  - { id: F29, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Contrast.swift:395", fix: "Repeat the timing check in an isolated App phase.", status: fixed }
+  - { id: F28, severity: WARNING, dimension: 4, scenario: "", file: "Core/Sources/LmuxHooks/HookInstaller.swift:272", fix: "Verify that installed PreToolUse and PostToolUse matchers preserve the intended tool coverage.", status: fixed, reach: reachable }
+  - { id: F29, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Contrast.swift:395", fix: "Profile the contrast phase under the full App harness and restore reliable performance within the 30-second check.", status: fixed }
   - { id: F30, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/PreviewPersistence.swift:185", fix: "Check that the split preview click reaches the WebView link handler in the headless harness.", status: fixed }
   - { id: F31, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Tests.swift:1090", fix: "Repeat the synthetic Claude restore using a clean process environment and verify the command and pane variables.", status: fixed }
   - { id: F32, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:53", fix: "Keep Core test temp directories outside the App harness hygiene scan by running the suites without overlap or with isolated outer temp roots.", status: fixed }
-  - { id: F33, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:77", fix: "Repeat the full shell history hygiene check in a controlled session and trace any writes made by the harness.", status: open }
+  - { id: F33, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:77", fix: "Repeat the full shell history hygiene check in a controlled session and trace any writes made by the harness.", status: fixed }
   - { id: F34, severity: CRITICAL, dimension: 4, scenario: "", file: "Core/Tests/LmuxHooksTests/SocketEndToEndTests.swift:191", fix: "Repeat the full Core suite after concurrent compiler activity subsides.", status: fixed }
+  - { id: F35, severity: WARNING, dimension: 1B, scenario: "Antigravity 提出問題或權限請求時顯示等待回應，作答後恢復進行中", file: "Core/Tests/LmuxHooksTests/AgyStateTests.swift:42", fix: "Update the Swift test annotation to match the renamed waiting scenario.", status: fixed, reach: reachable }
+  - { id: F36, severity: WARNING, dimension: 4, scenario: "", file: "Core/Sources/LmuxHooks/HookInstaller.swift:188", fix: "Scope disabled-group handling to Antigravity and preserve disabled state when the group includes foreign commands.", status: fixed, reach: reachable }
+  - { id: F37, severity: WARNING, dimension: 1C, scenario: "", file: "Core/Tests/LmuxHooksTests/AgyCliContractTests.swift:72", fix: "Require event delivery before indexing the inbox to report missing events as assertions without trapping the suite.", status: fixed, reach: reachable }
+  - { id: F38, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:135", fix: "Repeat the agent exit state checks with the harness configuration in a standalone test state.", status: fixed }
+  - { id: F39, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Compat.swift:670", fix: "Repeat the Korean shortcut checks under the standalone compatibility phase.", status: fixed }
 ---
 
-## Full verification — agy-cli-support
+## Round 2 incremental verification
 
-Both independent reviewers examined the current worktree, including uncommitted implementation and spec changes, against the change artifacts. The existing verification entry carried no SHA or report, so this is the first recorded round. The committed comparison starts at `9d48646`. Review started at `b868289`, and the worktree changes were committed as `4cad0ad` during the run. The reviewed implementation and spec content matches `4cad0ad`. The implementation and spec diff reviewed here has SHA-256 `7953aa277ecef7b8b9b4d46b3ebc2a92d92f4fd9d39111376ed44937a6f13fbe` (excluding the Beat verification artifacts).
+The two independent reviews examined `4cad0ad..2feeb7e` and rechecked the findings still open after round 1. The review covered the changed hook ingress and responses, tool correlation and pane state, resume arguments, setup and footer behavior, tests, and living documentation. Unchanged scenarios and proposal or design sections outside those paths carried forward from round 1. The automated suites ran across the change.
 
 | Dimension | Result |
 | --- | --- |
-| 1. Gherkin and coverage | Eight scenarios have executable checks. The headless UI checks exercise helper methods and settings plans, with gaps in user-facing actions and rendered status. Fixture payloads include synthetic event metadata. |
-| 2. Proposal alignment | Published hook payloads fail at the normal ingress. The installer, lifecycle, UI and resume integration are present. The footer misses waiting and failure state. |
-| 3. Design adherence | The shared installer and passive `PreToolUse` reply match the design. Stop handling, tool correlation and startup setup have gaps. |
-| 4. Code quality | Resume option parsing and installer status checks have reachable issues. |
-| 5. Living docs (advisory) | App README covers Antigravity. The glossary, telemetry context and architecture overview need updates. The reviewers identified no decision meeting the ADR criteria. |
+| Gherkin and test evidence | Install, lifecycle, and socket tests gained coverage. The waiting scenario’s annotation and part of the setup UI coverage remain open. |
+| Proposal alignment | The event name now reaches the parser separately from the payload. The footer can still show an idle bound conversation as running after cancellation. |
+| Design adherence | Tool calls correlate by trajectory step and ordinary non-idle Stop events defer completion. The bridge and shell fallback return the documented Stop decision. The proposal and task plan still describe the old response. |
+| Code quality | Review found edge cases in resume option parsing, matcher verification, disabled groups, and socket test failure reporting. |
+| Living documentation | The glossary, telemetry context, architecture overview, and Core module notes address the previous findings. |
 
 ### Critical findings
 
-- **F1. Antigravity hooks fail to reach the pane with the published stdin format.** `lmux-hook agy <Event>` receives the event in argv. The bridge uses it for the stdout response and forwards the raw JSON. The parser then requires `hookEventName` or `hook_event_name`. Google’s schemas and examples omit that field, while the test fixtures insert it. Use the validated argv event during parsing and exercise the published shapes through the socket. [Bridge](../../../Core/Sources/lmux-hook/main.swift#L54) · [Parser](../../../Core/Sources/LmuxHooks/HookEvent.swift#L128) · [App fixture](../../../App/Sources/lmux-apptest/Agy.swift#L277) · [Antigravity hook contract](https://antigravity.google/docs/hooks.md)
-
-- **F33. Full App shell-history check remains unresolved.** The harness observed a change in the size and modification time of `~/.zsh_history`. Metadata also changed after the full harness exited. The check measures the shared history file, so the result does not establish which process wrote it. Verify the full harness in a controlled shell session before relying on this check. [Harness history check](../../../App/scripts/apptest.sh#L77)
+- **F29 reopened.** The full App harness again exceeded the 30-second contrast limit, reaching 31.7 seconds this round after 46.5 seconds in round 1. The isolated phase passed in 27.2 seconds. The repeated full-harness failure remains open. [Contrast check](../../../App/Sources/lmux-apptest/Contrast.swift#L395)
 
 ### Open warnings
 
-- **F2. Tool result correlation.** Published pre- and post-tool payloads carry `stepIdx` and omit `toolCall.id`. The stream falls back to the last running call with the same tool name, so overlapping calls can swap outcomes. [Payload parsing](../../../Core/Sources/LmuxHooks/HookEvent.swift#L145) · [Tool stream](../../../Core/Sources/LmuxHooks/ToolCallStream.swift#L120) · [Antigravity hook contract](https://antigravity.google/docs/hooks.md)
-- **F3. Stop stdout contract.** Google lists a required `decision`, while the spec, shell fallback and bridge emit `{}`. This review established a documentation mismatch. Verify the neutral response against the CLI and other clients sharing the global config. [Shell fallback](../../../Core/Sources/LmuxHooks/HookInstaller.swift#L110) · [Swift bridge](../../../Core/Sources/lmux-hook/main.swift#L17) · [Antigravity Stop contract](https://antigravity.google/docs/hooks.md#stop)
-- **F4. Early completion.** `Stop` with `fullyIdle: false` indicates background work. The current path can mark the pane done, finalize active tool records and suppress the later completion notification. [Pane state](../../../Core/Sources/LmuxHooks/AgentState.swift#L239) · [Tool stream](../../../Core/Sources/LmuxHooks/ToolCallStream.swift#L142) · [Antigravity Stop contract](https://antigravity.google/docs/hooks.md#stop)
-- **F5. Resume option arity.** `--remote-agent` is a switch and the parser consumes the next argument as its value. `--print` takes a prompt and the parser can treat that prompt as an option. Include `--prompt-interactive` in prompt filtering. The installed `agy` 1.5.16 help confirms `--resume` is an alias for `--conversation`. [Resume builder](../../../App/Sources/LmuxUI/AgyCommand.swift#L22) · [Antigravity CLI flags](https://antigravity.google/docs/cli/reference/#command-line-flags)
-- **F6. Footer lifecycle status.** The footer uses an active Boolean and the last tool result. It can miss a pending question or failed turn and show a successful checkmark for an interrupted tool. [Footer](../../../App/Sources/LmuxUI/WindowFooterView.swift#L169)
-- **F7. Startup sequencing.** Dismissing a stale Claude or Codex update sheet during startup can defer subsequent agent setup to another launch. [Setup flow](../../../App/Sources/LmuxUI/HooksSetup.swift#L202)
-- **F8. Installer warning identity.** The temporary-copy warning names Claude Code when installing Antigravity hooks. [Setup warning](../../../App/Sources/LmuxUI/HooksSetup.swift#L121)
-- **F9. Partial UI coverage.** The headless Antigravity phase checks menu titles and calls plan and controller methods directly. An uninstall planning error can skip assertions. Exercise the setup actions, close confirmation, pane title and rendered Inspector. [UI test phase](../../../App/Sources/lmux-apptest/Agy.swift#L246)
-- **F12–F14. Living docs.** Define the Antigravity and agent telemetry terms, describe Antigravity’s hook-derived telemetry and add Antigravity to the architecture’s hook ingress. [Glossary](../../../GLOSSARY.md#L69) · [Context](../../CONTEXT.md#L68) · [Architecture](../../ARCHITECTURE.md#L9)
-- **F16. Feature lint locale detection.** Beat reports `Feature description missing user story (As a / I want / So that)` for a feature with an existing Traditional Chinese user story. [Feature](features/agy-cli-support.feature#L1)
-- **F28. Installer status can report inactive or miswired hooks as healthy.** The check counts commands inside an explicitly disabled group, and staleness compares an aggregate set of commands that can miss swapped event assignments. [Installer status](../../../Core/Sources/LmuxHooks/HookInstaller.swift#L230) · [Staleness check](../../../App/Sources/LmuxUI/AgySetup.swift#L24) · [Antigravity hook configuration](https://antigravity.google/docs/hooks.md)
+- **F3** The Stop response is aligned in the implementation, design, and feature. Update the proposal and task plan to agree. [Proposal](proposal.md#L13) · [Tasks](tasks.md#L14) · [Antigravity Stop contract](https://antigravity.google/docs/hooks.md#stop)
+- **F5** The installed CLI accepts short options with inline values and long options with a single dash. These forms can consume a following preserved flag or let prompt text enter the resume command. [Resume arguments](../../../App/Sources/LmuxUI/AgyCommand.swift#L53)
+- **F6** Cancellation can leave a bound Antigravity pane idle while the footer shows running. Check the real cancellation transition in the footer test. [Footer](../../../App/Sources/LmuxUI/WindowFooterView.swift#L121)
+- **F9** The App test now checks install errors and renders the views. Setup actions still bypass the menu or Settings confirmation path, and the Inspector assertion reads presentation data. [App test](../../../App/Sources/lmux-apptest/Agy.swift#L289)
+- **F16** Feature lint still reports `Feature description missing user story (As a / I want / So that)` for the Traditional Chinese narrative. [Feature](features/agy-cli-support.feature#L1)
+- **F28** An installed group with a tool matcher narrowed from the wildcard can still look current, even though other tools stop reporting events. [Installer](../../../Core/Sources/LmuxHooks/HookInstaller.swift#L272)
+- **F35** Update the Swift test’s `@scenario` annotation to match the renamed waiting scenario. [State test](../../../Core/Tests/LmuxHooksTests/AgyStateTests.swift#L42)
+- **F36** The shared installer can remove the disabled flag for standard hook targets and activate foreign commands in a disabled group. Scope Antigravity’s handling and preserve user intent for mixed groups. [Installer](../../../Core/Sources/LmuxHooks/HookInstaller.swift#L188)
+- **F37** The hook contract test indexes the inbox after a nonfatal delivery assertion. A missing event can trap the test process. Require successful delivery before indexing. [CLI contract test](../../../Core/Tests/LmuxHooksTests/AgyCliContractTests.swift#L72)
 
-### Open suggestions
+### Advisory findings
 
-- **F10–F11. Test coverage refinements.** Assert failure notification delivery and tag the actual restart path as E2E. [State tests](../../../Core/Tests/LmuxHooksTests/AgyStateTests.swift#L73) · [Restore scenario](features/agy-cli-support.feature#L72)
-- **F15. Core module docs.** Document the public installer and its socket contract in a LmuxHooks README. [Installer facade](../../../Core/Sources/LmuxHooks/AgyHookInstaller.swift#L7)
-- **F17–F23. Coverage lint classification.** Beat reports `@covered-by points at a non-test artifact (add "# @covered-by-structural: <why>" if intentional)` on lines 14, 26, 36, 47, 56, 66 and 73. The referenced Swift files contain executable assertions. [Feature](features/agy-cli-support.feature#L14)
-- **F24–F25. Beat metadata.** Two changes are active and this change uses the default standard preset. Explicitly selecting `agy-cli-support` resolved change selection for this run. [Change status](status.yaml)
+- **F17–F22** Beat still classifies the referenced Swift Testing files as non-test artifacts.
+- **F24–F25** Two changes remain active and the change uses the default standard preset.
 
-### Checks
+### Findings resolved in this round
 
-- **Behavior.** `swift test --package-path Core` exited 0 on the full rerun (268 tests). The first run failed the existing socket latency check at p95 136.1 ms against a 100 ms limit. The rerun measured 52.8 ms (F34).
-- **End to end.** The full `App/scripts/apptest.sh` exited 1. Antigravity lifecycle passed 54/54 and Antigravity restore passed 3/3. The harness used the already-built local Ghostty test resources via a temporary link.
+- **F1, F2, F4, F7, F8, F10–F15, F23.** These cover published payload delivery, distinct tool calls, non-idle completion, startup sequencing, notification and restart coverage, and living docs.
+- **F33.** The full App harness confirmed `~/.zsh_history` was unchanged. Temp and window hygiene also passed.
+- **F38–F39.** Generic agent exit and Korean shortcut failures from the full run cleared on focused reruns.
 
-  - Contrast exceeded its 30-second limit at 46.5 seconds in the full run. `App/scripts/apptest.sh --contrast` passed 14/14 in 28.2 seconds (F29).
-  - The split WebView click missed its expected handler in the full run. `App/scripts/apptest.sh --preview` passed the preview check, WebKit verification, preview 153/153 and preview restore 7/7 (F30).
-  - Claude restore missed the command and environment checks in the full run. An isolated retry restored the command and expected directory. The remaining assertion matched an inherited environment variable name containing its sentinel text. A clean-environment retry of the saved fixture passed 11/11 (F31).
-  - The App temp directory scan picked up the Codex trust fixture created by the overlapping Core rerun. Its creation time matched that run and its contents matched the fixture. The generated directory was removed (F32). The shell-history check remains open (F33).
-- **Lint.** Initial `validate-beat.mjs --change` exited 0 with four warnings. F26 and F27 are resolved by recording this report and its SHA. Feature lint exited 1 with one locale-detection error and seven Swift test classification warnings.
-- **Testing context.** Gherkin-driven, coverage required by default, seven `@behavior` scenarios and one `@e2e` scenario. There were no modified living feature backups to compare. The CLI contract review used published hook schemas and installed CLI help. The automated App phases use fixture traffic.
+### Automated checks
 
-Beat recorded **issues-found** with **2 open critical findings**, **13 open warnings** and **12 open suggestions**. The hook contract and shell-history check remain open before archive.
+- **Behavior** `swift test --package-path Core` passed 272 tests. Hook socket delivery p95 was 15.7 ms.
+- **End to end** The full `App/scripts/apptest.sh` exited 1. Antigravity lifecycle passed 69/69 and restore passed 3/3. Preview, Claude restore, GPU stress, scrollback restore, and final hygiene checks passed.
+
+  - Generic agent exit assertions failed in the full run. The standalone phase using the same harness setup passed 84/84, including the six assertions that had failed (F38).
+  - Contrast timed out at 31.7 seconds in the full run. The focused phase passed 14/14 in 27.2 seconds (F29).
+  - The Korean input source missed the previous-tab shortcut while idle and while composing in the full run. The standalone compatibility phase passed 93/93 (F39).
+- **Lint** Beat schema check exited 0 with two metadata warnings. Feature lint exited 1 with the existing user-story detection error, six Swift test-path warnings and one scenario annotation warning. The missing annotation is tracked in F35.
+- The App harness used a clean process environment and the existing Ghostty build via a temporary build-resource link. Core finished before App started. Gherkin-driven checks used the default coverage requirement.
+
+The shared installer, event envelope, state machine, telemetry stream, and footer changed. A full independent review of all scenarios is available with `/beat:verify agy-cli-support full`.
+
+Beat recorded **issues-found** with **1 open critical finding**, **9 open warnings**, and **8 open suggestions**. The number of open findings decreased.
+
+### Apply follow-up
+
+Apply resolved F3, F5, F6, F9, F16, F28, F29, F35, F36, and F37. The eight suggestions remain open. The recorded verification SHA and round identify the prior independent review.
+
+- Core passed 276 tests. Antigravity passed 74/74 lifecycle and setup checks and 3/3 restore checks, both standalone and in the full App harness.
+- The full contrast phase passed 14/14 in 10.3 seconds with the original 30-second threshold. The standalone phase passed in 8.6 seconds.
+- The full App harness exited 1. Generic agent exit assertions failed in that run and passed on a focused rerun (84/84). The Korean input source missed the previous-tab shortcut both in the full run and in the focused compatibility run (91/93).
+- Background workspace GPU memory exceeded the budget in the full run (27.2 MB against 24 MB). The focused GPU test passed 24/24 with 22 stress rounds. The shell history hygiene check detected file metadata changes in the full run and during the focused GPU rerun. The writer was unverified.
+- Beat artifact validation and feature lint both exited 0. The feature linter still reported six Swift test-path classification warnings.

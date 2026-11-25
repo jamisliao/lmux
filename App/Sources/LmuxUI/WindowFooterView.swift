@@ -118,7 +118,7 @@ public struct WindowFooterView: View {
         let model = telemetry?.model ?? "—"
         let rawState = telemetry?.agentDisplay ?? .idle
         let agentState: AgentDisplay
-        if case .idle = rawState, telemetry?.isActiveAgent == true {
+        if case .idle = rawState, telemetry?.isActiveAgent == true, telemetry?.agentKind != .agy {
             agentState = .running(nil)
         } else {
             agentState = rawState

@@ -208,10 +208,11 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   pane (trust the hooks, or check that hooks are on in Codex), once per launch.
 - **Antigravity (`agy` CLI)**: hooks only, never a wrapper. `lmux-hook agy <Event>` tags events with `agy` and
   writes into the top-level `"lmux"` group of `~/.gemini/config/hooks.json` (overridable via `LMUX_AGY_HOOKS_PATH`),
-  leaving foreign groups untouched. Outside lmux, each hook uses a pure-shell JSON fallback (`PreToolUse` emits
-  `{"decision":"allow"}`, all other events emit `{}`) so Antigravity IDE / 2.0 / other terminals see zero delay.
+  leaving foreign groups untouched. Outside lmux, the shell fallback emits `{"decision":"allow"}` for
+  `PreToolUse` and `Stop`, and `{}` for the other events.
   Multi-invocation turns (`PreInvocation` / `PostInvocation`), `ask_question` / `ask_permission`, and `Stop`
-  (`terminationReason` -> done/failed/interrupt) drive `PaneAgent`. Restore types `agy <safe flags> --resume <id>`
+  (`terminationReason` -> done/failed/interrupt) drive `PaneAgent`. Cancellation leaves the session bound for
+  resuming and returns the footer to idle. Restore types `agy <safe flags> --resume <id>`
   via `AgyCommand` (stripping one-shot/secret flags). Claude-only features (Rewind, Undo Send, `TranscriptIndex`)
   are guarded off for `.agy` panes; `AgyHooksSetup` and `SettingsModel` (`agyFound`, `agyHooksInstalled`) manage
   menu/Settings UI and Claude -> Codex -> Antigravity onboarding.

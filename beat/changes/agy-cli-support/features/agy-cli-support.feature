@@ -6,9 +6,9 @@
   即時呈現執行中、待輸入、完成、失敗與中斷狀態，並在重啟時自動恢復對話，
   同時確保在非 lmux 環境（IDE、桌面版或其他終端機）下完全零干擾。
 
-  身為 同時使用多個 AI CLI 的 lmux 使用者
+  作為 同時使用多個 AI CLI 的 lmux 使用者
   我想要 Antigravity (`agy`) 享有與 Claude Code、Codex 一致的 Hook 安裝、狀態追蹤、通知與重啟恢復
-  以便 我能在同一個多工終端介面掌握所有 Agent 的進度與待確認提問
+  這樣 我就能在同一個多工終端介面掌握所有 Agent 的進度與待確認提問
 
   @behavior @happy-path
   # @covered-by: Core/Tests/LmuxHooksTests/AgyInstallerTests.swift

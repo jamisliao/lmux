@@ -39,7 +39,7 @@ import Testing
         #expect(t.notify == .done(lastMessage: nil))
     }
 
-    // @scenario: Antigravity 提出問題或權限請求時顯示待輸入，作答後恢復進行中
+    // @scenario: Antigravity 提出問題或權限請求時顯示等待回應，作答後恢復進行中
     @Test func askQuestionAndAskPermissionTransitionNeedsInputAndResume() throws {
         var agent = PaneAgent()
         agent.handle(try agyEvent(#"{"hookEventName":"PreInvocation","conversationId":"c1","invocationNum":0}"#), focused: false)
