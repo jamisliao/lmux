@@ -53,6 +53,7 @@ public enum HookInstaller {
     public enum InstallError: Error, Equatable, CustomStringConvertible {
         case notAnObject(String)
         case duplicateKey(String)
+        case disabledGroupContainsForeignHooks(String)
         /// The file is no longer what the change was planned from (edited since): plan again.
         case changedSincePlanned(String)
         public var description: String {
@@ -62,6 +63,8 @@ public enum HookInstaller {
             case .duplicateKey(let k):
                 return "\"\(k)\" appears more than once in the hooks file (JSON parsers only read the last one); "
                     + "merge them first, lmux won't guess which one to edit"
+            case .disabledGroupContainsForeignHooks(let k):
+                return "The disabled \"\(k)\" hook group contains other hooks. Move those hooks to a separate group before installing lmux hooks."
             }
         }
     }
@@ -185,8 +188,17 @@ public enum HookInstaller {
         for m in doc.span([.key(rootKey)])?.members.reversed() ?? [] where !events.contains(m.key) {
             try removeLmux(&doc, event: m.key, target: target)
         }
-        if let enabledSpan = doc.span([.key(rootKey), .key("enabled")]),
-           case .bool(false)? = try? doc.value(enabledSpan) {
+        if target.style == .agyLifecycle, let group = doc.span([.key(rootKey)]),
+           case .object(let members) = try doc.value(group),
+           members.contains(where: { $0.key == "enabled" && $0.value == .bool(false) }) {
+            guard !members.contains(where: { member in
+                guard case .array(let entries) = member.value else { return false }
+                if isFlatEvent(member.key, target: target) { return !entries.allSatisfy(isLmuxHandler) }
+                return entries.contains { entry in
+                    guard case .array(let handlers)? = entry["hooks"] else { return true }
+                    return !handlers.allSatisfy(isLmuxHandler)
+                }
+            }) else { throw InstallError.disabledGroupContainsForeignHooks(rootKey) }
             try doc.removeMember([.key(rootKey)], "enabled")
         }
         return doc.text
@@ -248,19 +260,19 @@ public enum HookInstaller {
                 hooks.append(mem)
             }
         }
-        if case .bool(false)? = hooks.last(where: { $0.key == "enabled" })?.value {
+        if target.style == .agyLifecycle, case .bool(false)? = hooks.last(where: { $0.key == "enabled" })?.value {
             return Status(installedEvents: [], missingEvents: events, commands: [], isDisabled: true, commandsByEvent: [:])
         }
         var installed: [String] = []
         var commands: [String] = []
         var commandsByEvent: [String: [String]] = [:]
-        func record(_ h: JSONValue, for event: String) {
+        func record(_ h: JSONValue, for event: String, matchesAllTools: Bool = true) {
             guard isLmuxHandler(h), case .string(let c)? = h["command"] else { return }
             if !commands.contains(c) { commands.append(c) }
             if !(commandsByEvent[event]?.contains(c) ?? false) {
                 commandsByEvent[event, default: []].append(c)
             }
-            if matchesTargetEvent(c, event: event, target: target), !installed.contains(event) {
+            if matchesAllTools, matchesTargetEvent(c, event: event, target: target), !installed.contains(event) {
                 installed.append(event)
             }
         }
@@ -271,7 +283,9 @@ public enum HookInstaller {
             } else {
                 for g in groups {
                     guard case .array(let hs)? = g["hooks"] else { continue }
-                    for h in hs { record(h, for: m.key) }
+                    let matchesAllTools = target.style != .agyLifecycle || g["matcher"] == nil
+                        || g["matcher"] == .string("*") || g["matcher"] == .string("")
+                    for h in hs { record(h, for: m.key, matchesAllTools: matchesAllTools) }
                 }
             }
         }

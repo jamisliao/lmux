@@ -135,8 +135,11 @@ extension LmuxController {
     /// `settingsPath`: another Claude config dir's settings.json (the hooks hint's Install There… / Choose Folder…).
     func presentHooksSheet(install: Bool, firstRun: Bool = false, update: Bool = false, agent: AgentKind = .claude,
                            settingsPath: String? = nil) {
-        guard !headless else { return }
-        if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) { presentMoveToApplications(agent: agent); return }
+        guard !headless || headlessHooksSheetPresenter != nil else { return }
+        if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) {
+            if !headless { presentMoveToApplications(agent: agent) }
+            return
+        }
         let settings: String
         let name: String
         switch agent {
@@ -167,6 +170,7 @@ extension LmuxController {
                 }
             }
         } catch {
+            guard !headless else { return }
             let a = NSAlert()
             a.messageText = "Can’t edit \(settings)"
             a.informativeText = "\(error) Check that it’s valid JSON, then choose lmux → "
@@ -175,17 +179,13 @@ extension LmuxController {
             return
         }
         if !ch.changed {
+            guard !headless else { return }
             let alert = NSAlert()
             alert.messageText = install ? "\(name) hooks are already installed" : "No lmux hooks to uninstall"
             alert.beginSheetModal(for: window)
             return
         }
-        let sheet = HooksSheet.window(install: install, update: update, diff: HooksSetup.diff(ch), settingsPath: settings,
-                                      cancelTitle: firstRun || install ? "Not Now" : "Cancel", agent: agent) { [weak self] confirmed in
-            guard let self, let s = self.window.attachedSheet else { return }
-            self.window.endSheet(s, returnCode: confirmed ? .OK : .cancel)
-        }
-        window.beginSheet(sheet) { [weak self] resp in
+        let complete: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
             if firstRun {
                 let doneKey: String
                 switch agent {
@@ -196,7 +196,7 @@ extension LmuxController {
                 UserDefaults.standard.set(true, forKey: doneKey)
             }
             guard let self else { return }
-            if resp == .OK, let error = self.applyHooksChange(ch, install: install, agent: agent) {
+            if resp == .OK, let error = self.applyHooksChange(ch, install: install, agent: agent), !self.headless {
                 let a = NSAlert()
                 a.messageText = install ? "Couldn’t install the \(name) hooks" : "Couldn’t uninstall the \(name) hooks"
                 a.informativeText = "\(error) Check that \(settings) is valid JSON, then try "
@@ -215,6 +215,23 @@ extension LmuxController {
                 case .agy: break
                 }
             }
+        }
+        let content = HooksSheetView(install: install, update: update, diff: HooksSetup.diff(ch),
+                                     settingsPath: settings, cancelTitle: firstRun || install ? "Not Now" : "Cancel",
+                                     agent: agent) { [weak self] confirmed in
+            guard let self else { return }
+            let response: NSApplication.ModalResponse = confirmed ? .OK : .cancel
+            if self.headless {
+                self.headlessHooksSheetPresenter?(nil)
+                complete(response)
+            } else if let sheet = self.window.attachedSheet {
+                self.window.endSheet(sheet, returnCode: response)
+            }
+        }
+        if headless {
+            headlessHooksSheetPresenter?(content)
+        } else {
+            window.beginSheet(HooksSheet.window(content: content), completionHandler: complete)
         }
     }
 
@@ -264,8 +281,12 @@ extension LmuxController {
 enum HooksSheet {
     @MainActor static func window(install: Bool, update: Bool = false, diff: String, settingsPath: String, cancelTitle: String,
                                   agent: AgentKind = .claude, done: @escaping (Bool) -> Void) -> NSWindow {
-        let vc = NSHostingController(rootView: HooksSheetView(install: install, update: update, diff: diff, settingsPath: settingsPath,
-                                                              cancelTitle: cancelTitle, agent: agent, done: done))
+        window(content: HooksSheetView(install: install, update: update, diff: diff, settingsPath: settingsPath,
+                                      cancelTitle: cancelTitle, agent: agent, done: done))
+    }
+
+    @MainActor static func window(content: HooksSheetView) -> NSWindow {
+        let vc = NSHostingController(rootView: content)
         vc.sizingOptions = .preferredContentSize
         let w = NSWindow(contentViewController: vc)
         w.styleMask = [.titled, .fullSizeContentView]
@@ -273,12 +294,12 @@ enum HooksSheet {
         w.titleVisibility = .hidden
         w.backgroundColor = T.Colors.elevatedBackground.nsColor
         let name: String
-        switch agent {
+        switch content.agent {
         case .claude: name = "Claude Code"
         case .codex: name = "Codex"
         case .agy: name = "Antigravity"
         }
-        w.setAccessibilityLabel(install ? "Install \(name) hooks" : "Uninstall \(name) hooks")
+        w.setAccessibilityLabel(content.install ? "Install \(name) hooks" : "Uninstall \(name) hooks")
         return w
     }
 }

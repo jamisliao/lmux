@@ -69,7 +69,7 @@ import Testing
             let (status, out, _) = try runHook(bin, ["agy", item.event], stdin: item.payload, env: env)
             #expect(status == 0)
             #expect(out == item.stdout)
-            #expect(inbox.wait(count: idx + 1))
+            try #require(inbox.wait(count: idx + 1), "Missing Antigravity event: \(item.event)")
             let received = inbox.received[idx].0
             #expect(received.agent == .agy)
             #expect(received.paneID == "pane-agy")

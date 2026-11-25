@@ -10,7 +10,7 @@
 1. **擴充統一 Hook 注入引擎（`Core/LmuxHooks`）**
    - 擴充 `HookInstaller.Target` 支援自訂頂層鍵（`rootKey`）與事件群組結構（`.standard` vs `.agyLifecycle`），並補齊 `HookInstaller` 內部對扁平與群組事件的安裝、移除、狀態檢查、diff 與 Pristine 逐字還原。
    - 新增 `AgyHookInstaller` 管理 `~/.gemini/config/hooks.json` 內的 `"lmux"` 群組，保留同檔案內既有自訂 Hooks（例如 `secret-and-env-guard`、`orca-status`）。
-   - 為每個事件產生帶純 Shell JSON Fallback 的 Hook 指令，確保在 Antigravity IDE、Antigravity 2.0 或其他終端機執行時不啟動 Swift binary 也能秒退並輸出合法 JSON（`PreToolUse` 為 `{"decision":"allow"}`，其餘為 `{}`）。
+   - 為每個事件產生帶純 Shell JSON Fallback 的 Hook 指令，確保在 Antigravity IDE、Antigravity 2.0 或其他終端機執行時不啟動 Swift binary 也能秒退並輸出合法 JSON（`PreToolUse` 與 `Stop` 為 `{"decision":"allow"}`，其餘為 `{}`）。
 
 2. **擴充 `lmux-hook` CLI 與事件正規化（`Core/lmux-hook`、`Core/LmuxHooks`）**
    - `lmux-hook` 支援 `lmux-hook agy <Event>`（所有結束路徑保證輸出合法 JSON）及 `--agy` 管理子命令（`install` / `uninstall` / `status`）。

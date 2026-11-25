@@ -50,17 +50,20 @@ enum AgyCommand {
                 j += 1
                 if a == "--" { break }
                 guard a.hasPrefix("-"), a.count > 1 else { continue }
-                let name = a.split(separator: "=", maxSplits: 1).first.map(String.init) ?? a
-                let inline = a.contains("=") && a.hasPrefix("--")
+                let parts = a.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                // agy accepts a single dash for long option names and "=" for short options.
+                let spelling = String(parts[0])
+                let name = spelling.count > 2 && !spelling.hasPrefix("--") ? "-" + spelling : spelling
+                let inline = parts.count == 2
                 let takesValue = Self.kept[name] ?? Self.dropped[name] ?? false
-                var group = [a]
+                var group = [inline ? "\(name)=\(parts[1])" : name]
                 if takesValue, !inline {
                     guard j < argv.count else { continue }
                     group.append(argv[j])
                     j += 1
                 }
                 if name == "--settings" {
-                    let val = inline ? String(a.split(separator: "=", maxSplits: 1).dropFirst().first ?? "") : (group.count > 1 ? group[1] : "")
+                    let val = inline ? String(parts[1]) : group[1]
                     if !isSafeSettingsPath(val) { continue }
                 }
                 if Self.kept[name] != nil { kept += group }

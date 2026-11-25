@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Global Antigravity config path is `~/.gemini/config/hooks.json` (overridable via `LMUX_AGY_HOOKS_PATH` for test isolation; shared across `agy` CLI, Antigravity IDE, and Antigravity 2.0 desktop app); foreign hook groups (e.g., `secret-and-env-guard`, `orca-status`) MUST remain byte-for-byte untouched.
-- `PreToolUse` MUST output `{"decision":"allow"}\n` (Antigravity's neutral pass-through to the next hook/default policy) and NEVER `"auto_approve"`; all other events (`SessionStart`, `PreInvocation`, `PostInvocation`, `PostToolUse`, `Stop`) MUST output `{}\n`.
+- `PreToolUse` MUST output `{"decision":"allow"}\n` (Antigravity's neutral pass-through to the next hook/default policy) and NEVER `"auto_approve"`. `Stop` MUST also output `{"decision":"allow"}\n` to allow normal termination. The remaining events (`SessionStart`, `PreInvocation`, `PostInvocation`, `PostToolUse`) MUST output `{}\n`.
 - Outside lmux (`LMUX_PANE_ID` unset or binary missing), hooks MUST emit valid JSON via pure-shell fallback without spawning `lmux-hook`. Inside lmux, hooks MUST use `exec` so `getppid()` resolves directly to `agy`.
 - UI display name is `"Antigravity"` (Menu: `Install Antigravity Hooks…` / `Uninstall Antigravity Hooks…`).
 - Non-goals: No Antigravity `transcript.jsonl` parsing (`AgyTranscript`), no History indexing, no Copy Original Reply, no Rewind/Undo Send, no Fork Session.
@@ -47,7 +47,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Test `planUninstall`: pristine restore is byte-for-byte identical; edited-since-install uninstall removes only lmux handlers while preserving foreign hooks AND mixed non-lmux handlers inside `"lmux"` (both flat and grouped events).
   - Test duplicate `"lmux"` root keys, non-object `"lmux"`, and non-array event entries throw `InstallError.duplicateKey` / `InstallError.notAnObject`.
   - Test `HookInstaller.command(...)` with `hookPath` containing spaces and single quotes (e.g., `/Applications/My App's/lmux-hook`), and **execute the generated shell command via `/bin/sh -c`**:
-    1. With `LMUX_PANE_ID` unset AND with non-existent `hookPath`: exits `0`, prints exact `{"decision":"allow"}\n` for `PreToolUse` (NEVER `"auto_approve"`) and `{}\n` for all other 5 events.
+    1. With `LMUX_PANE_ID` unset AND with non-existent `hookPath`: exits `0`, prints exact `{"decision":"allow"}\n` for `PreToolUse` and `Stop` (NEVER `"auto_approve"`) and `{}\n` for the other four events.
     2. With `LMUX_PANE_ID` set pointing to a mock executable: confirms `exec` replaces `sh`.
 
 - [x] **Step 2: Run test to verify it fails**
@@ -113,12 +113,12 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 **Interfaces:**
 - Consumes: `AgyHookInstaller.target`, `AgyHookInstaller.defaultHooksPath()`, `AgentKind.agy` (from Task 2).
 - Produces:
-  - `lmux-hook agy <Event>` hook mode (outputs `{"decision":"allow"}\n` ONLY for exact `"PreToolUse"` and `{}\n` for all other events/missing/unknown event, exit 0 on every path).
+  - `lmux-hook agy <Event>` hook mode (outputs `{"decision":"allow"}\n` for exact `"PreToolUse"` and `"Stop"` and `{}\n` for all other events/missing/unknown event, exit 0 on every path).
   - `lmux-hook install|uninstall|status --agy [--settings <path>] [--hook-path <path>] [--dry-run]`.
 
 - [x] **Step 1: Write failing CLI contract tests in `Core/Tests/LmuxHooksTests/AgyCliContractTests.swift`**
   - Spawn the built `lmux-hook` binary and verify:
-    1. Across all 6 event names (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus missing/unknown event name (`lmux-hook agy`, `lmux-hook agy Unknown`) with `LMUX_PANE_ID` unset: exit 0, exact `{"decision":"allow"}\n` only for `PreToolUse`, `{}\n` for all others, NEVER `"auto_approve"`.
+    1. Across all 6 event names (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus missing/unknown event name (`lmux-hook agy`, `lmux-hook agy Unknown`) with `LMUX_PANE_ID` unset: exit 0, exact `{"decision":"allow"}\n` for `PreToolUse` and `Stop`, `{}\n` for all others, NEVER `"auto_approve"`.
     2. With `LMUX_PANE_ID` + `LMUX_PANE_NONCE` + live `HookSocket`: transmits envelope with `agent == .agy` and `paneToken == <nonce>` AND emits exact JSON stdout.
     3. Early-exit / error paths with `LMUX_PANE_ID` set: empty stdin, malformed/non-JSON stdin, and unreachable `LMUX_SOCKET` all exit 0 and emit valid JSON stdout.
     4. `lmux-hook install --agy --settings <tmp>` / `status --agy` / `uninstall --agy` round-trips cleanly.
@@ -129,7 +129,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Expected: FAIL (`lmux-hook agy` doesn't emit JSON stdout / `--agy` not recognized).
 
 - [x] **Step 3: Implement `agy` mode and 3-way target parsing in `Core/Sources/lmux-hook/main.swift`**
-  - Add `emitAgyResponse(event: String?)` writing `{"decision":"allow"}\n` for `"PreToolUse"` else `{}\n` to `STDOUT_FILENO`.
+  - Add `emitAgyResponse(event: String?)` writing `{"decision":"allow"}\n` for `"PreToolUse"` and `"Stop"`, else `{}\n` to `STDOUT_FILENO`.
   - Update `runHookMode(agent: AgentKind? = nil, event: String? = nil)` to call `emitAgyResponse` on every exit path when `agent == .agy`.
   - Handle `sub == AgentKind.agy.rawValue` (`runHookMode(agent: .agy, event: args.dropFirst().first)`).
   - Replace `let codex = args.contains("--codex")` with a 3-way selector (`claude` / `codex` / `agy`), rejecting `--codex` + `--agy` together.

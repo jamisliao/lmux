@@ -179,6 +179,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         set { model.reduceMotionOverride = newValue }
     }
     var settingsModel: SettingsModel?
+    /// Hosts the hooks confirmation offscreen in App tests.
+    var headlessHooksSheetPresenter: ((HooksSheetView?) -> Void)?
     /// The cmux import sheet's model (headless: built, never shown) and the window frame it applied.
     var cmuxImportModel: CmuxImportModel?
     public internal(set) var importedWindowFrame: NSRect?

@@ -9,7 +9,7 @@
 - `AgyHookInstaller`: Manages `$LMUX_AGY_HOOKS_PATH` (default `~/.gemini/config/hooks.json`) under the top-level `"lmux"` group:
   - Events: `SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`.
   - Tool events (`PreToolUse`, `PostToolUse`) wrap entries in `{"matcher":"*","hooks":[...]}`; lifecycle events use flat command handler arrays.
-  - `HookInstaller.status(of:target:)` marks groups with `"enabled": false` as disabled (`isDisabled == true`, `isComplete == false`) and verifies `.agyLifecycle` commands against each event key.
+  - `HookInstaller.status(of:target:)` reports disabled Antigravity groups and verifies each event's command and tool coverage. Tool events require a managed handler that covers all tools. Installation can re-enable a disabled group when it contains only lmux hooks, and reports an error when it also contains other handlers.
   - Foreign groups remain byte-for-byte untouched; uninstall of an unmodified install restores the original file bytes via `Pristine`.
 
 ## Socket Wire Contract (`HookSocket` / `HookClient` / `lmux-hook`)

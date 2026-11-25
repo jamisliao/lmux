@@ -319,6 +319,55 @@ import Testing
         #expect(swappedStatus.commandsByEvent["PreToolUse"] == [stopCmd])
         #expect(swappedStatus.commandsByEvent["Stop"] == [preCmd])
     }
+
+    @Test func narrowedToolMatchersAreReportedIncompleteAndRepaired() throws {
+        let dir = TestTemp.dir("agy-matcher")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("hooks.json").path
+        let installed = try HookInstaller.install(into: nil, hookPath: hookPath, target: target)
+        let narrowed = installed.replacingOccurrences(of: "\"matcher\": \"*\"", with: "\"matcher\": \"run_command\"")
+        try narrowed.write(toFile: path, atomically: true, encoding: .utf8)
+
+        #expect(!AgyHookInstaller.isComplete(hooksPath: path))
+        #expect(try AgyHookInstaller.status(hooksPath: path).missingEvents == ["PreToolUse", "PostToolUse"])
+        let repair = try AgyHookInstaller.planInstall(hooksPath: path, hookPath: hookPath)
+        #expect(repair.after == installed)
+
+        let unrestricted = installed.replacingOccurrences(of: "\"matcher\": \"*\"", with: "\"matcher\": \"\"")
+        #expect(try HookInstaller.status(of: unrestricted, target: target).isComplete)
+    }
+
+    @Test func installRefusesToEnableForeignHandlersInDisabledGroup() throws {
+        let disabled = """
+        {
+          "lmux": {
+            "enabled": false,
+            "Stop": [{"type":"command","command":"/custom/stop.sh"}],
+            "PreToolUse": [{"matcher":"*","hooks":[{"type":"command","command":"/custom/pre.sh"}]}]
+          }
+        }
+        """
+        #expect(throws: HookInstaller.InstallError.disabledGroupContainsForeignHooks("lmux")) {
+            try HookInstaller.install(into: disabled, hookPath: hookPath, target: target)
+        }
+    }
+
+    @Test func installCanEnableDisabledGroupContainingOnlyManagedHooks() throws {
+        let installed = try HookInstaller.install(into: nil, hookPath: hookPath, target: target)
+        let disabled = installed.replacingOccurrences(of: "\"lmux\": {", with: "\"lmux\": {\n    \"enabled\": false,")
+        let enabled = try HookInstaller.install(into: disabled, hookPath: hookPath, target: target)
+        #expect(enabled == installed)
+        #expect(try HookInstaller.status(of: enabled, target: target).isComplete)
+    }
+
+    @Test(arguments: [HookInstaller.Target.claude, CodexHookInstaller.target])
+    func standardTargetsPreserveEnabledMetadata(standard: HookInstaller.Target) throws {
+        let installed = try HookInstaller.install(into: "{\"hooks\":{\"enabled\":false}}", hookPath: hookPath, target: standard)
+        #expect(try JSONValue.parse(installed)["hooks"]?["enabled"] == .bool(false))
+        let status = try HookInstaller.status(of: installed, target: standard)
+        #expect(!status.isDisabled)
+        #expect(status.isComplete)
+    }
 }
 
 private extension JSONValue {

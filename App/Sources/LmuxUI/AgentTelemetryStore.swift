@@ -15,6 +15,7 @@ public struct PaneTelemetryDisplay: Equatable {
     public var toolCalls: [ToolCallEntry]
     public var isActiveAgent: Bool
     public var agentDisplay: AgentDisplay
+    public var agentKind: AgentKind?
 
     public init(model: String? = nil,
                 turnCount: Int = 0,
@@ -27,7 +28,8 @@ public struct PaneTelemetryDisplay: Equatable {
                 contextPercent: Double = 0,
                 toolCalls: [ToolCallEntry] = [],
                 isActiveAgent: Bool = false,
-                agentDisplay: AgentDisplay = .idle) {
+                agentDisplay: AgentDisplay = .idle,
+                agentKind: AgentKind? = nil) {
         self.model = model
         self.turnCount = turnCount
         self.contextUsedTokens = contextUsedTokens
@@ -40,6 +42,7 @@ public struct PaneTelemetryDisplay: Equatable {
         self.toolCalls = toolCalls
         self.isActiveAgent = isActiveAgent
         self.agentDisplay = agentDisplay
+        self.agentKind = agentKind
     }
 }
 
@@ -77,7 +80,8 @@ public final class AgentTelemetryStore {
             contextPercent: snap.contextPercent,
             toolCalls: toolStream.entries,
             isActiveAgent: isActive,
-            agentDisplay: pane.display
+            agentDisplay: pane.display,
+            agentKind: pane.agentKind
         )
     }
 
