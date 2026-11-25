@@ -402,16 +402,16 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - `.agy` guard in `Titles.swift` (`refreshTitleFromClaude` / `scheduleTelemetryRefresh`) + agent-aware `promptRenamePane`.
   - `"antigravity"` agent label in `AgentTelemetryStore.swift`.
 
-- [ ] **Step 1: Update `Model.swift`, `Titles.swift`, and `AgentTelemetryStore.swift`**
+- [x] **Step 1: Update `Model.swift`, `Titles.swift`, and `AgentTelemetryStore.swift`**
   - Add `"agy"` and `"antigravity"` to generic terminal title filter in `Model.swift`.
   - Guard `Titles.swift` so `.agy` panes never invoke Claude's `TranscriptIndex`, and use `pane.agentKind.displayName` in `promptRenamePane`.
   - Update `AgentTelemetryStore.swift` to emit `"antigravity"` for `.agy` instead of falling back to `"claude"`.
 
-- [ ] **Step 2: Build `App` and audit remaining binary `.codex` checks**
+- [x] **Step 2: Build `App` and audit remaining binary `.codex` checks**
   - Run: `swift build --package-path App`
   - Run: `grep -rn "agentKind == \.codex\|runsCodex" App/Sources/LmuxUI/` and verify no unintended `.agy` fallthroughs remain.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
   - `git add App/Sources/LmuxUI/Model.swift App/Sources/LmuxUI/Titles.swift App/Sources/LmuxUI/AgentTelemetryStore.swift && git commit -m "feat(ui): support Antigravity titles, transcript guard, and Inspector telemetry"`
 
 ---

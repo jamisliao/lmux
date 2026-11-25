@@ -51,7 +51,13 @@ public final class AgentTelemetryStore {
         let snap = snapshotsByPane[pane.id] ?? AgentTelemetrySnapshot()
         let toolStream = pane.agent.toolStream
         let hasLiveAgent = pane.agent.state != .idle || pane.runsClaude || pane.codexReport != nil
-        let model = snap.model ?? pane.hookModel ?? (hasLiveAgent ? (pane.agentKind == .codex ? "codex" : "claude") : nil)
+        let fallbackLabel: String
+        switch pane.agentKind {
+        case .claude: fallbackLabel = "claude"
+        case .codex: fallbackLabel = "codex"
+        case .agy: fallbackLabel = "antigravity"
+        }
+        let model = snap.model ?? pane.hookModel ?? (hasLiveAgent ? fallbackLabel : nil)
         let contextLimit = snap.model != nil ? snap.contextLimitTokens : ModelPricing.contextLimit(for: model)
         let turns = max(snap.turnCount, toolStream.turnCount)
         let isActive = hasLiveAgent
