@@ -278,22 +278,22 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - `@objc func installAgyHooksMenu(_:)`, `@objc func uninstallAgyHooksMenu(_:)` (in `HooksSetup.swift`, matching Codex)
   - Exhaustive `switch agent` across all 8 sites in `HooksSetup.swift` and full Claude → Codex → Antigravity onboarding chain across `HooksSetup.swift` and `CodexSetup.swift`.
 
-- [ ] **Step 1: Create `App/Sources/LmuxUI/AgySetup.swift`**
+- [x] **Step 1: Create `App/Sources/LmuxUI/AgySetup.swift`**
   - Mirror `CodexSetup.swift` with per-event `installedHookIsStale(hooksPath:hookBinary:)` (checking every event in `AgyHookInstaller.events`), `offerAgyHooksIfNeeded()`, and `captureAgyResumeCommand`.
 
-- [ ] **Step 2: Refactor `HooksSetup.swift` and chain from `CodexSetup.swift`**
+- [x] **Step 2: Refactor `HooksSetup.swift` and chain from `CodexSetup.swift`**
   - Replace all 8 `agent == .codex ? ... : ...` sites in `HooksSetup.swift` with exhaustive `switch agent` covering `.claude`, `.codex`, `.agy`.
   - Add `@objc func installAgyHooksMenu(_:)` and `@objc func uninstallAgyHooksMenu(_:)` in `HooksSetup.swift`.
   - Chain `offerAgyHooksIfNeeded()` from `CodexSetup.swift:offerCodexHooksIfNeeded()` on its non-presenting early-return paths (lines 55, 58) AND on Codex first-run sheet dismissal in `HooksSetup.swift:177`.
 
-- [ ] **Step 3: Add `AgyHooksSetup` stale-check and planInstall/uninstall assertions to `App/Sources/lmux-apptest/Agy.swift`**
+- [x] **Step 3: Add `AgyHooksSetup` stale-check and planInstall/uninstall assertions to `App/Sources/lmux-apptest/Agy.swift`**
   - Verify `installedHookIsStale` detects when 1 of 6 events points to an old `lmux-hook` path.
 
-- [ ] **Step 4: Build and run `--agy`**
+- [x] **Step 4: Build and run `--agy`**
   - Run: `swift build --package-path App --product lmux-apptest && LMUX_STATE_DIR=$(mktemp -d) App/.build/debug/lmux-apptest --agy`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   - `git add App/Sources/LmuxUI/AgySetup.swift App/Sources/LmuxUI/HooksSetup.swift App/Sources/LmuxUI/CodexSetup.swift App/Sources/lmux-apptest/Agy.swift && git commit -m "feat(ui): add AgySetup and exhaustive AgentKind routing in HooksSetup and CodexSetup"`
 
 ---

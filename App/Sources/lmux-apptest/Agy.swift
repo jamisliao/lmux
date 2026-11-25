@@ -94,8 +94,45 @@ func agyCommandChecks(_ r: Report) {
 }
 
 @MainActor
+func agySetupChecks(_ r: Report) {
+    r.section = "agy setup"
+    let tmp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        .appendingPathComponent("lmux-agy-setup-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    let hooksPath = tmp.appendingPathComponent("hooks.json").path
+    let bin1 = "/Applications/lmux.app/Contents/MacOS/lmux-hook"
+    let bin2 = "/Applications/lmux-beta.app/Contents/MacOS/lmux-hook"
+
+    do {
+        let planIn = try AgyHooksSetup.planInstall(hooksPath: hooksPath, hookBinary: bin1)
+        r.check("AgyHooksSetup.planInstall reports changed", planIn.changed)
+        try HookInstaller.apply(planIn, pristineDirectory: tmp.appendingPathComponent("pristine"))
+        r.check("AgyHooksSetup.isInstalled is true after install", AgyHooksSetup.isInstalled(hooksPath: hooksPath))
+        r.check("installedHookIsStale is false for matching binary",
+                !AgyHooksSetup.installedHookIsStale(hooksPath: hooksPath, hookBinary: bin1))
+        r.check("installedHookIsStale is true when binary path differs",
+                AgyHooksSetup.installedHookIsStale(hooksPath: hooksPath, hookBinary: bin2))
+
+        // Corrupt 1 of 6 events to an old path and verify installedHookIsStale detects it
+        let text = try String(contentsOfFile: hooksPath, encoding: .utf8)
+        let mutated = text.replacingOccurrences(of: bin1 + "' agy Stop", with: bin2 + "' agy Stop")
+        try mutated.write(toFile: hooksPath, atomically: true, encoding: .utf8)
+        r.check("installedHookIsStale detects when 1 of 6 events is stale",
+                AgyHooksSetup.installedHookIsStale(hooksPath: hooksPath, hookBinary: bin1))
+
+        let planOut = try AgyHooksSetup.planUninstall(hooksPath: hooksPath)
+        r.check("AgyHooksSetup.planUninstall plans removal", planOut.changed)
+    } catch {
+        r.check("AgyHooksSetup unexpected error: \(error)", false)
+    }
+}
+
+@MainActor
 func runAgy() async -> Int32 {
     let r = Report()
     agyCommandChecks(r)
+    agySetupChecks(r)
     return r.failed == 0 ? 0 : 1
 }

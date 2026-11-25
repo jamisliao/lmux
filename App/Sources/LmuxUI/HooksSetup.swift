@@ -128,17 +128,34 @@ extension LmuxController {
                            settingsPath: String? = nil) {
         guard !headless else { return }
         if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) { presentMoveToApplications(); return }
-        let codex = agent == .codex
-        let settings = settingsPath ?? (codex ? CodexHooksSetup.hooksPath() : HooksSetup.settingsPath())
-        let name = codex ? "Codex" : "Claude Code"
+        let settings: String
+        let name: String
+        switch agent {
+        case .claude:
+            settings = settingsPath ?? HooksSetup.settingsPath()
+            name = "Claude Code"
+        case .codex:
+            settings = settingsPath ?? CodexHooksSetup.hooksPath()
+            name = "Codex"
+        case .agy:
+            settings = settingsPath ?? AgyHooksSetup.hooksPath()
+            name = "Antigravity"
+        }
         let ch: HookInstaller.Change
         do {
             if install {
                 guard let hook = paths.hookBinary else { return }
-                ch = codex ? try CodexHooksSetup.planInstall(hooksPath: settings, hookBinary: hook)
-                           : try HooksSetup.planInstall(settingsPath: settings, hookBinary: hook)
+                switch agent {
+                case .claude: ch = try HooksSetup.planInstall(settingsPath: settings, hookBinary: hook)
+                case .codex: ch = try CodexHooksSetup.planInstall(hooksPath: settings, hookBinary: hook)
+                case .agy: ch = try AgyHooksSetup.planInstall(hooksPath: settings, hookBinary: hook)
+                }
             } else {
-                ch = codex ? try CodexHooksSetup.planUninstall(hooksPath: settings) : try HooksSetup.planUninstall(settingsPath: settings)
+                switch agent {
+                case .claude: ch = try HooksSetup.planUninstall(settingsPath: settings)
+                case .codex: ch = try CodexHooksSetup.planUninstall(hooksPath: settings)
+                case .agy: ch = try AgyHooksSetup.planUninstall(hooksPath: settings)
+                }
             }
         } catch {
             let a = NSAlert()
@@ -160,7 +177,15 @@ extension LmuxController {
             self.window.endSheet(s, returnCode: confirmed ? .OK : .cancel)
         }
         window.beginSheet(sheet) { [weak self] resp in
-            if firstRun { UserDefaults.standard.set(true, forKey: codex ? CodexHooksSetup.onboardingDoneKey : HooksSetup.onboardingDoneKey) }
+            if firstRun {
+                let doneKey: String
+                switch agent {
+                case .claude: doneKey = HooksSetup.onboardingDoneKey
+                case .codex: doneKey = CodexHooksSetup.onboardingDoneKey
+                case .agy: doneKey = AgyHooksSetup.onboardingDoneKey
+                }
+                UserDefaults.standard.set(true, forKey: doneKey)
+            }
             guard let self else { return }
             if resp == .OK, let error = self.applyHooksChange(ch, install: install, agent: agent) {
                 let a = NSAlert()
@@ -173,8 +198,14 @@ extension LmuxController {
             }
             self.settingsModel?.refreshHooks()
             self.focusCurrent()
-            // First run: Codex is offered right after Claude Code (one sheet at a time).
-            if firstRun, !codex { DispatchQueue.main.async { self.offerCodexHooksIfNeeded() } }
+            // First run: Codex is offered after Claude Code, Antigravity after Codex (one sheet at a time).
+            if firstRun {
+                switch agent {
+                case .claude: DispatchQueue.main.async { self.offerCodexHooksIfNeeded() }
+                case .codex: DispatchQueue.main.async { self.offerAgyHooksIfNeeded() }
+                case .agy: break
+                }
+            }
         }
     }
 
@@ -188,12 +219,16 @@ extension LmuxController {
             } catch HookInstaller.InstallError.changedSincePlanned {
                 guard let hook = paths.hookBinary else { throw HookInstaller.InstallError.changedSincePlanned(ch.path) }
                 let again: HookInstaller.Change
-                if agent == .codex {
-                    again = install ? try CodexHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
-                                    : try CodexHooksSetup.planUninstall(hooksPath: ch.path)
-                } else {
+                switch agent {
+                case .claude:
                     again = install ? try HooksSetup.planInstall(settingsPath: ch.path, hookBinary: hook)
                                     : try HooksSetup.planUninstall(settingsPath: ch.path)
+                case .codex:
+                    again = install ? try CodexHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
+                                    : try CodexHooksSetup.planUninstall(hooksPath: ch.path)
+                case .agy:
+                    again = install ? try AgyHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
+                                    : try AgyHooksSetup.planUninstall(hooksPath: ch.path)
                 }
                 log("hooks: \(ch.path) changed since shown, planned again")
                 try HooksSetup.apply(again)
@@ -209,6 +244,8 @@ extension LmuxController {
     @objc func uninstallHooksMenu(_ sender: Any?) { presentHooksSheet(install: false) }
     @objc func installCodexHooksMenu(_ sender: Any?) { presentHooksSheet(install: true, agent: .codex) }
     @objc func uninstallCodexHooksMenu(_ sender: Any?) { presentHooksSheet(install: false, agent: .codex) }
+    @objc func installAgyHooksMenu(_ sender: Any?) { presentHooksSheet(install: true, agent: .agy) }
+    @objc func uninstallAgyHooksMenu(_ sender: Any?) { presentHooksSheet(install: false, agent: .agy) }
 }
 
 // MARK: - Sheet (POLISH.md 12)
@@ -226,7 +263,12 @@ enum HooksSheet {
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.backgroundColor = T.Colors.elevatedBackground.nsColor
-        let name = agent == .codex ? "Codex" : "Claude Code"
+        let name: String
+        switch agent {
+        case .claude: name = "Claude Code"
+        case .codex: name = "Codex"
+        case .agy: name = "Antigravity"
+        }
         w.setAccessibilityLabel(install ? "Install \(name) hooks" : "Uninstall \(name) hooks")
         return w
     }
@@ -257,7 +299,13 @@ struct HooksSheetView: View {
     }
 
     private var shownPath: String { abbreviateHome(settingsPath) }
-    private var agentName: String { agent == .codex ? "Codex" : "Claude Code" }
+    private var agentName: String {
+        switch agent {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .agy: return "Antigravity"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -333,16 +381,24 @@ struct HooksSheetView: View {
             return Text("This is the exact change to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
                 + Text(". Everything else in the file stays byte for byte the same.")
         }
-        if agent == .codex {
+        switch agent {
+        case .codex:
             return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
                 + Text(" so the sidebar can show when Codex is running, done, or waiting on you. Codex asks once to trust "
                        + "new hooks: choose “Trust all and continue” the next time it starts. "
                        + "Uninstalling the hooks restores the file byte for byte.")
+        case .agy:
+            return Text("lmux adds an ") + Text("\"lmux\"").font(.system(size: 11.5, design: .monospaced))
+                + Text(" hook group to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
+                + Text(" so the sidebar can show when Antigravity is running, done, or waiting on you. "
+                       + "Outside lmux, hooks pass through immediately with zero interference. "
+                       + "Uninstalling the hooks restores the file byte for byte.")
+        case .claude:
+            return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
+                + Text(" so the sidebar can show when Claude is running, done, or waiting on you. Claude runs exactly as before. "
+                       + "The first time an agent in another pane needs you, lmux sends a macOS notification, and macOS will ask you to allow it. "
+                       + "Uninstalling the hooks restores the file byte for byte.")
         }
-        return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
-            + Text(" so the sidebar can show when Claude is running, done, or waiting on you. Claude runs exactly as before. "
-                   + "The first time an agent in another pane needs you, lmux sends a macOS notification, and macOS will ask you to allow it. "
-                   + "Uninstalling the hooks restores the file byte for byte.")
     }
 
     private func tint(_ line: Substring) -> Color {
