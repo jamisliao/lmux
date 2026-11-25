@@ -81,6 +81,10 @@ public struct ToolCallStream: Sendable, Equatable {
         }
     }
 
+    public mutating func recordTurn() {
+        turnCount += 1
+    }
+
     public mutating func record(_ event: HookEvent) {
         let kind = event.kind
         if kind == .userPromptSubmit {
