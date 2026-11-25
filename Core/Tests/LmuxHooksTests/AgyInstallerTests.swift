@@ -237,6 +237,60 @@ import Testing
         let stdout = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         #expect(stdout == "exec:agy Stop\n")
     }
+
+    @Test func agentKindAgyAndFacadePaths() throws {
+        #expect(AgentKind.agy.rawValue == "agy")
+        #expect(AgentKind.agy.displayName == "Antigravity")
+        #expect(AgentKind(rawValue: "agy") == .agy)
+
+        let stdPath = AgyHookInstaller.defaultHooksPath(environment: ["HOME": "/Users/tester"])
+        #expect(stdPath == "/Users/tester/.gemini/config/hooks.json")
+
+        let emptyHomePath = AgyHookInstaller.defaultHooksPath(environment: ["HOME": ""])
+        #expect(emptyHomePath == NSHomeDirectory() + "/.gemini/config/hooks.json")
+
+        let overridePath = AgyHookInstaller.defaultHooksPath(environment: [
+            "HOME": "/Users/tester",
+            "LMUX_AGY_HOOKS_PATH": "/tmp/custom-agy-hooks.json",
+        ])
+        #expect(overridePath == "/tmp/custom-agy-hooks.json")
+    }
+
+    @Test func agyHookInstallerDetectsInstallationAndRoundTrips() throws {
+        let dir = TestTemp.dir("agy-facade")
+        let home = dir.appendingPathComponent("home")
+        let bin = dir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+
+        // Neither ~/.gemini/config, ~/.gemini/antigravity-cli, nor agy on PATH
+        #expect(!AgyHookInstaller.isInstalled(environment: ["HOME": home.path, "PATH": bin.path]))
+
+        // Executable agy on PATH
+        let agyBin = bin.appendingPathComponent("agy")
+        try "#!/bin/sh\n".write(to: agyBin, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: agyBin.path)
+        #expect(AgyHookInstaller.isInstalled(environment: ["HOME": home.path, "PATH": bin.path]))
+
+        // Directory detection (~/.gemini/config)
+        let cfgDir = home.appendingPathComponent(".gemini/config")
+        try FileManager.default.createDirectory(at: cfgDir, withIntermediateDirectories: true)
+        #expect(AgyHookInstaller.isInstalled(environment: ["HOME": home.path, "PATH": "/nonexistent"]))
+
+        // planInstall / isComplete / status / planUninstall round-trip
+        let hooksFile = cfgDir.appendingPathComponent("hooks.json").path
+        let pristine = dir.appendingPathComponent("pristine")
+        let planIn = try AgyHookInstaller.planInstall(hooksPath: hooksFile, hookPath: hookPath)
+        #expect(planIn.changed)
+        try HookInstaller.apply(planIn, pristineDirectory: pristine)
+        #expect(AgyHookInstaller.isComplete(hooksPath: hooksFile))
+        #expect(try AgyHookInstaller.status(hooksPath: hooksFile).isComplete)
+
+        let planOut = try AgyHookInstaller.planUninstall(hooksPath: hooksFile, pristineDirectory: pristine)
+        #expect(planOut.removesFile)
+        try HookInstaller.apply(planOut, pristineDirectory: pristine)
+        #expect(!FileManager.default.fileExists(atPath: hooksFile))
+        #expect(!AgyHookInstaller.isComplete(hooksPath: hooksFile))
+    }
 }
 
 private extension JSONValue {

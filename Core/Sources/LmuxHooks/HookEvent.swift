@@ -6,9 +6,16 @@ import Foundation
 public enum AgentKind: String, Sendable, Equatable, Codable, CaseIterable {
     case claude
     case codex
+    case agy
 
     /// The agent's name as the UI says it.
-    public var displayName: String { self == .codex ? "Codex" : "Claude" }
+    public var displayName: String {
+        switch self {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .agy: return "Antigravity"
+        }
+    }
 }
 
 /// One Claude Code (or Codex CLI) hook invocation, as delivered over the lmux socket.

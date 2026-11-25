@@ -81,25 +81,25 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - `AgentKind.agy` (`rawValue == "agy"`, `displayName == "Antigravity"`)
   - `AgyHookInstaller.events`, `AgyHookInstaller.target`, `AgyHookInstaller.defaultHooksPath(environment:)` (supports `LMUX_AGY_HOOKS_PATH` override for test isolation and empty `HOME` fallback), `AgyHookInstaller.isInstalled(environment:)`, `AgyHookInstaller.planInstall`, `AgyHookInstaller.planUninstall`, `AgyHookInstaller.status`, `AgyHookInstaller.isComplete`.
 
-- [ ] **Step 1: Add failing tests for `AgyHookInstaller` and `AgentKind.agy` in `AgyInstallerTests.swift`**
+- [x] **Step 1: Add failing tests for `AgyHookInstaller` and `AgentKind.agy` in `AgyInstallerTests.swift`**
   - Test `AgentKind.agy.displayName == "Antigravity"` and `AgentKind(rawValue: "agy") == .agy`.
   - Test `AgyHookInstaller.defaultHooksPath`: standard `HOME`, empty `HOME == ""` fallback to `NSHomeDirectory()`, and `LMUX_AGY_HOOKS_PATH` override.
   - Test `AgyHookInstaller.isInstalled(environment:)` detects `~/.gemini/config`, `~/.gemini/antigravity-cli`, or executable `agy` on `PATH`.
   - Test `AgyHookInstaller.planInstall` / `planUninstall` / `isComplete` round-trip in a temp directory.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `swift test --package-path Core --filter AgyInstallerTests`
   - Expected: FAIL (`AgyHookInstaller` and `AgentKind.agy` not defined).
 
-- [ ] **Step 3: Add `AgentKind.agy` and create `Core/Sources/LmuxHooks/AgyHookInstaller.swift`**
+- [x] **Step 3: Add `AgentKind.agy` and create `Core/Sources/LmuxHooks/AgyHookInstaller.swift`**
   - Update `AgentKind` in `HookEvent.swift` with `case agy` and exhaustive `switch self` in `displayName`.
   - Create `AgyHookInstaller.swift` mirroring `CodexHookInstaller.swift` with `LMUX_AGY_HOOKS_PATH` override and empty-`HOME` guard.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   - Run: `swift test --package-path Core --filter AgyInstallerTests`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   - `git add Core/Sources/LmuxHooks/AgyHookInstaller.swift Core/Sources/LmuxHooks/HookEvent.swift Core/Tests/LmuxHooksTests/AgyInstallerTests.swift && git commit -m "feat(hooks): add AgyHookInstaller facade and AgentKind.agy"`
 
 ---
