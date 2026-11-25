@@ -116,7 +116,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - `lmux-hook agy <Event>` hook mode (outputs `{"decision":"allow"}\n` ONLY for exact `"PreToolUse"` and `{}\n` for all other events/missing/unknown event, exit 0 on every path).
   - `lmux-hook install|uninstall|status --agy [--settings <path>] [--hook-path <path>] [--dry-run]`.
 
-- [ ] **Step 1: Write failing CLI contract tests in `Core/Tests/LmuxHooksTests/AgyCliContractTests.swift`**
+- [x] **Step 1: Write failing CLI contract tests in `Core/Tests/LmuxHooksTests/AgyCliContractTests.swift`**
   - Spawn the built `lmux-hook` binary and verify:
     1. Across all 6 event names (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus missing/unknown event name (`lmux-hook agy`, `lmux-hook agy Unknown`) with `LMUX_PANE_ID` unset: exit 0, exact `{"decision":"allow"}\n` only for `PreToolUse`, `{}\n` for all others, NEVER `"auto_approve"`.
     2. With `LMUX_PANE_ID` + `LMUX_PANE_NONCE` + live `HookSocket`: transmits envelope with `agent == .agy` and `paneToken == <nonce>` AND emits exact JSON stdout.
@@ -124,21 +124,21 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
     4. `lmux-hook install --agy --settings <tmp>` / `status --agy` / `uninstall --agy` round-trips cleanly.
     5. `lmux-hook status --codex --agy` exits non-zero (mutually exclusive flags rejected).
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `swift build --package-path Core --product lmux-hook && swift test --package-path Core --filter AgyCliContractTests`
   - Expected: FAIL (`lmux-hook agy` doesn't emit JSON stdout / `--agy` not recognized).
 
-- [ ] **Step 3: Implement `agy` mode and 3-way target parsing in `Core/Sources/lmux-hook/main.swift`**
+- [x] **Step 3: Implement `agy` mode and 3-way target parsing in `Core/Sources/lmux-hook/main.swift`**
   - Add `emitAgyResponse(event: String?)` writing `{"decision":"allow"}\n` for `"PreToolUse"` else `{}\n` to `STDOUT_FILENO`.
   - Update `runHookMode(agent: AgentKind? = nil, event: String? = nil)` to call `emitAgyResponse` on every exit path when `agent == .agy`.
   - Handle `sub == AgentKind.agy.rawValue` (`runHookMode(agent: .agy, event: args.dropFirst().first)`).
   - Replace `let codex = args.contains("--codex")` with a 3-way selector (`claude` / `codex` / `agy`), rejecting `--codex` + `--agy` together.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   - Run: `swift build --package-path Core --product lmux-hook && swift test --package-path Core --filter AgyCliContractTests`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   - `git add Core/Sources/lmux-hook/main.swift Core/Tests/LmuxHooksTests/AgyCliContractTests.swift && git commit -m "feat(lmux-hook): add agy stdout contract and --agy management flags"`
 
 ---
