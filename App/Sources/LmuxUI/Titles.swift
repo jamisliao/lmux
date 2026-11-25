@@ -108,7 +108,7 @@ extension LmuxController {
 
     /// Adopt Claude's `custom-title` / `ai-title` from the transcript (appended bytes only).
     func refreshTitleFromClaude(_ pane: Pane) {
-        guard let path = pane.transcriptPath else { return }
+        guard pane.agentKind != .agy, let path = pane.transcriptPath else { return }
         let sid = pane.titleSession
         let state = pane.titleState
         let codex = pane.runsCodex
@@ -164,9 +164,15 @@ extension LmuxController {
         guard !headless else { return }
         let alert = NSAlert()
         alert.messageText = "Rename Tab"
+        let agentTitleName: String
+        switch pane.agentKind {
+        case .claude: agentTitleName = "Claude Code"
+        case .codex: agentTitleName = "Codex"
+        case .agy: agentTitleName = "Antigravity"
+        }
         alert.informativeText = pane.preview != nil
             ? "Leave empty to use the file name."
-            : "Leave empty to use \(pane.runsCodex ? "Codex" : "Claude Code")’s own title for the session."
+            : "Leave empty to use \(agentTitleName)’s own title for the session."
         let field = NSTextField(string: pane.titleState.isManual ? (pane.titleState.title ?? "") : "")
         field.placeholderString = pane.headerTitle
         field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)

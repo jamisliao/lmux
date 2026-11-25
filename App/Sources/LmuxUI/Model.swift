@@ -350,7 +350,7 @@ public final class Pane: Identifiable {
     var terminalTitle: String? {
         let t = Pane.displayTitle(title)
         if t.isEmpty || Pane.isPathTitle(t) { return nil }
-        if ["claude code", "claude", "codex"].contains(t.lowercased()) { return nil }
+        if ["claude code", "claude", "codex", "agy", "antigravity"].contains(t.lowercased()) { return nil }
         return t
     }
 
