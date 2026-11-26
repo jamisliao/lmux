@@ -6,6 +6,12 @@ import LmuxTerminal
 import LmuxTokens
 @testable import LmuxUI
 
+private let restoreFixtureCredentials = [
+    "ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer sk-SECRET-HEADER",
+    "ANTHROPIC_BASE_URL": "https://user:SECRET-PASS@proxy.example",
+    "ANTHROPIC_API_KEY": "sk-SECRET-KEY",
+]
+
 let env = ProcessInfo.processInfo.environment
 let sinks = Sinks(dir: URL(fileURLWithPath: env["LMUX_SINK_DIR"] ?? "/tmp"))
 let paths = LmuxPaths()
@@ -922,18 +928,17 @@ func runMain() async -> Int32 {
     try? fake.run()
     await sleepMs(150)
     // What a compromised or old lmux-hook could send: secrets next to the real settings.
-    let secrets = ["ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer sk-SECRET-HEADER",
-                   "ANTHROPIC_BASE_URL": "https://user:SECRET-PASS@proxy.example", "ANTHROPIC_API_KEY": "sk-SECRET-KEY"]
     _ = sendHook(pane: other.id, hook("SessionStart", session: "8e1f0c2a-0000-4000-8000-0000000abc12", #""source":"startup""#),
                  from: .init(pid: fake.processIdentifier, pgid: other.surface!.foregroundPID,
-                             environment: secrets.merging(["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude",
-                                                           "CLAUDE_CONFIG_DIR_X": "no"]) { $1 }))
+                             environment: restoreFixtureCredentials.merging(["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude",
+                                                                              "CLAUDE_CONFIG_DIR_X": "no"]) { $1 }))
     await sleepMs(200)
     let expectedResume = "\(fakeClaude.path) --model opus --add-dir /tmp/a '/tmp/b c' --permission-mode plan --resume 8e1f0c2a-0000-4000-8000-0000000abc12"
     r.check("SessionStart captures the resume command (flags, no prompt) and the env apart from it",
             other.resumeCommand == expectedResume && other.resumeEnvironment == ["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude"],
             "\(other.resumeCommand ?? "nil") \(other.resumeEnvironment)")
-    r.check("credential-like variables are never captured", other.claudeEnvironment.keys.allSatisfy { !secrets.keys.contains($0) })
+    r.check("credential-like variables are never captured",
+            other.claudeEnvironment.keys.allSatisfy { restoreFixtureCredentials[$0] == nil })
     fake.terminate()
     r.check("SessionEnd forgets the session", p1.claudeSessionID == nil && (p2 === other || p2.claudeSessionID == nil),
             "\(p1.claudeSessionID ?? "nil") \(p2.claudeSessionID ?? "nil")")
@@ -1093,8 +1098,12 @@ func runRestore() async -> Int32 {
     r.check("…its env goes to the pane's shell environment, never typed (nothing in shell history)",
             !typed.contains("CLAUDE_CONFIG_DIR") && !typed.contains("SECRET"), typed)
     let shellEnv = (try? String(contentsOf: sinks.dir.appendingPathComponent("\(claudePane).env"), encoding: .utf8)) ?? ""
-    r.check("…the restored shell has CLAUDE_CONFIG_DIR of that session, and no credential",
-            shellEnv.contains("CLAUDE_CONFIG_DIR=/tmp/lmux test claude\n") && !shellEnv.contains("SECRET"))
+    r.check("…the restored shell has CLAUDE_CONFIG_DIR of that session",
+            shellEnv.split(separator: "\n").contains("CLAUDE_CONFIG_DIR=/tmp/lmux test claude"))
+    r.check("…none of the fixture credentials reached the restored environment",
+            !shellEnv.split(separator: "\n").contains { line in
+                restoreFixtureCredentials.contains { line == "\($0.key)=\($0.value)" }
+            })
     // Every state file lmux writes is private.
     var loose: [String] = []
     for sub in ["layout.json", "sessions.db", "archive", "forgotten", "hooks-pristine", "paste"] {

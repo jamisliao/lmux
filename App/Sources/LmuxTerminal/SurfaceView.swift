@@ -182,8 +182,16 @@ open class SurfaceView: NSView, NSTextInputClient {
         }
         self.surface = surface
         // The renderer sets the layer's contents (on the main queue) once per frame it draws.
-        frameObservation = layer?.observe(\.contents) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.onFrame?() }
+        frameObservation = layer?.observe(\.contents) { [weak self] layer, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.occlusionVisible {
+                    self.onFrame?()
+                } else if layer.contents != nil {
+                    // A draw queued before occlusion can finish after the layer was cleared.
+                    layer.contents = nil
+                }
+            }
         }
         terminalBackground = GhosttyRuntime.from(app)?.background
         updateTrackingAreas()
@@ -331,13 +339,8 @@ open class SurfaceView: NSView, NSTextInputClient {
         guard let surface else { return }
         occlusionVisible = visible
         ghostty_surface_set_occlusion(surface, visible)
-        // lmux: hidden, libghostty frees its swap chain but the layer keeps showing (and holding)
-        // the last frame's IOSurface. Let go of it; becoming visible draws a new frame right away.
-        // Again on the next turn: a frame that was already in flight lands on the main queue.
-        if !visible {
-            layer?.contents = nil
-            DispatchQueue.main.async { [weak self] in if self?.occlusionVisible == false { self?.layer?.contents = nil } }
-        }
+        // Release the last frame; the layer observer also discards any frames still in flight.
+        if !visible { layer?.contents = nil }
     }
 
     /// lmux: the cursor's bottom edge in view points from the top (one read under the terminal lock).

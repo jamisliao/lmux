@@ -87,6 +87,19 @@ private func bands(_ p: Pane, perBand: Int) -> Double {
 
 private func mb(_ b: UInt64) -> Double { Double(b) / 1_048_576 }
 
+/// Graphics memory charged to this process, including compressed graphics pages.
+private func graphicsFootprint() -> Int64? {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    guard result == KERN_SUCCESS else { return nil }
+    return info.ledger_tag_graphics_footprint + info.ledger_tag_graphics_footprint_compressed
+}
+
 private func cpuSeconds() -> Double {
     var u = rusage(); getrusage(RUSAGE_SELF, &u)
     return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
@@ -252,23 +265,25 @@ func runGpuIdle() async -> Int32 {
     // ------------------------------------------------------------ never-shown workspaces (a restore at launch)
     r.section = "gpu idle: hidden"
     if env["LMUX_GPU_IDLE_SKIP_HIDDEN"] == nil {
-    await sleepMs(idleRelease)
-    let before = mb(footprint())
-    var hidden: [Workspace] = []
-    for _ in 0..<8 { hidden.append(c.newWorkspace(select: false, program: prog)) }
-    for w in hidden { _ = await sinks.waitReady(w.panes[0].id); band(w.panes[0]) }
-    await sleepMs(idleRelease)
-    let framed = hidden.filter { frame($0.panes[0]) != nil }.count
-    let held = mb(footprint())
-    for w in hidden { w.panes[0].surface!.layer?.contents = nil }
-    await sleepMs(500)
-    // A pane created hidden can keep the blank first frame that landed after it was hidden (the
-    // default 800x600 pt size, never written): it costs nothing resident.
-    r.check("8 workspaces opened in the background, never shown, released: under 3MB each",
-            (held - before) / 8 < 3 && mb(footprint()) > held - 4,
-            String(format: "%+.1fMB for 8 (%d hold a blank frame; %.1fMB without them)", held - before, framed, mb(footprint())))
-    for w in hidden { c.closeWorkspace(w) }
-    c.select(wsA); unfocusAll()
+        await sleepMs(idleRelease)
+        let before = graphicsFootprint()
+        let hidden = (0..<8).map { _ in c.newWorkspace(select: false, program: prog) }
+        for w in hidden { _ = await sinks.waitReady(w.panes[0].id); band(w.panes[0]) }
+        await sleepMs(idleRelease)
+        let framed = hidden.filter { frame($0.panes[0]) != nil }.count
+        r.check("never-shown workspaces discard queued initial frames", framed == 0,
+                "\(framed) of \(hidden.count) retained an IOSurface")
+        // The full-process budget for never-shown workspaces is measured by perf_budget.py.
+        if let before, let held = graphicsFootprint() {
+            let added = Double(held - before) / 1_048_576
+            r.check("never-shown workspaces retain under 3 MiB of graphics memory each",
+                    added / Double(hidden.count) < 3, String(format: "%+.1f MiB for %d", added, hidden.count))
+        } else {
+            r.check("never-shown workspaces retain under 3 MiB of graphics memory each", false,
+                    "could not read the task's graphics memory ledger")
+        }
+        for w in hidden { c.closeWorkspace(w) }
+        c.select(wsA); unfocusAll()
     }
 
     // ------------------------------------------------------------ open / close: no leak
