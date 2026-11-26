@@ -182,8 +182,16 @@ open class SurfaceView: NSView, NSTextInputClient {
         }
         self.surface = surface
         // The renderer sets the layer's contents (on the main queue) once per frame it draws.
-        frameObservation = layer?.observe(\.contents) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.onFrame?() }
+        frameObservation = layer?.observe(\.contents) { [weak self] layer, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.occlusionVisible {
+                    self.onFrame?()
+                } else if layer.contents != nil {
+                    // A draw queued before occlusion can finish after the layer was cleared.
+                    layer.contents = nil
+                }
+            }
         }
         terminalBackground = GhosttyRuntime.from(app)?.background
         updateTrackingAreas()
