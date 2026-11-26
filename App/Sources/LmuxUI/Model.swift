@@ -94,9 +94,25 @@ public final class Pane: Identifiable {
     public var cwd: String?
     public var branch: String?
 
-    // Agent awareness
+    // Sidebar rows read the presentation separately from the trace's live tool history.
+    private struct AgentPresentation: Equatable {
+        let state: AgentState
+        let usageLimitResets: String?
+        let subagentCount: Int
+
+        init(_ agent: PaneAgent) {
+            state = agent.state
+            usageLimitResets = agent.usageLimitResets
+            subagentCount = state == .running ? agent.activeSubagents.count : 0
+        }
+    }
+
+    private var agentPresentation = AgentPresentation(PaneAgent())
+
     public var agent = PaneAgent() {
         didSet {
+            let presentation = AgentPresentation(agent)
+            if presentation != agentPresentation { agentPresentation = presentation }
             if agent.state != oldValue.state { agentStateChanged() }
         }
     }
@@ -264,7 +280,7 @@ public final class Pane: Identifiable {
         if hasPendingAsk {
             return .needsInput(pendingAskTitle ?? "待確認")
         }
-        switch agent.state {
+        switch agentPresentation.state {
         case .idle: return .idle
         case .running: return .running(runningDetail)
         case .needsInput: return .needsInput(alertDetail)
@@ -274,13 +290,15 @@ public final class Pane: Identifiable {
 
     /// Line 2 while running: waiting for a usage limit, else the quiet hint, else the last tool.
     var runningDetail: String? {
-        if let r = agent.usageLimitResets { return "waiting for usage limit · resets \(r)" }
+        if let r = agentPresentation.usageLimitResets { return "waiting for usage limit · resets \(r)" }
         if let m = quietMinutes { return "no output for \(m)m" }
         return lastTool
     }
 
     /// Subagents of the running turn (0 otherwise).
-    public var subagentCount: Int { agent.state == .running ? agent.activeSubagents.count : 0 }
+    public var subagentCount: Int { agentPresentation.subagentCount }
+
+    var waitsForUsageLimit: Bool { agentPresentation.usageLimitResets != nil }
 
     /// The header's badge for a mode in which the agent acts without asking: nil otherwise.
     public var modeBadge: String? {
@@ -306,7 +324,7 @@ public final class Pane: Identifiable {
 
     public var needsInput: Bool {
         if hasPendingAsk { return true }
-        if case .needsInput = agent.state { return true }
+        if case .needsInput = agentPresentation.state { return true }
         return false
     }
 
@@ -704,7 +722,7 @@ public final class Workspace: Identifiable {
     /// The row's agent is running but waiting for a usage limit: a still clock, not the spinner.
     public var waitsForUsageLimit: Bool {
         guard case .running = rowState else { return false }
-        return statePane?.agent.usageLimitResets != nil
+        return statePane?.waitsForUsageLimit == true
     }
 
     public var unread: Int { panes.reduce(0) { $0 + $1.unread } }
