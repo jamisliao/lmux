@@ -143,7 +143,7 @@ extension LmuxController {
             if ws.zoomedPane === tab { ws.zoomedPane = next }
         }
         // Down to one tab with the strip off for one: no strip (it may still sit in the closed tab's view).
-        if !leaf.hasStrip { leaf.strip.removeFromSuperview() }
+        if !leaf.hasStrip { leaf.existingStrip?.removeFromSuperview() }
         discard(tab)
         ws.structureChanged()
         if ws === model.selected {
@@ -165,7 +165,7 @@ extension LmuxController {
         tabs.insert(tab, at: to)
         leaf.tabs = tabs
         ws.structureChanged()
-        leaf.strip.update()
+        leaf.existingStrip?.update()
         scheduleSave()
     }
 
@@ -385,7 +385,7 @@ extension LmuxController {
             switch n.content {
             case .pane:
                 guard n.hasStrip else { return }
-                let s = n.strip
+                guard let s = ws === model.selected ? n.strip : n.existingStrip else { return }
                 if s.controller == nil { s.controller = self }
                 s.update()
             case .split(_, let a, let b): walk(a); walk(b)

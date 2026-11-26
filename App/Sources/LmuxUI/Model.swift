@@ -493,7 +493,13 @@ public final class SplitNode {
     }
 
     /// The leaf's tab strip (made the first time it shows).
-    private(set) lazy var strip = TabStripView(node: self)
+    private(set) var existingStrip: TabStripView?
+    var strip: TabStripView {
+        if let existingStrip { return existingStrip }
+        let strip = TabStripView(node: self)
+        existingStrip = strip
+        return strip
+    }
     /// More than one tab (saved as tabs, ⌘W closes a tab).
     var hasTabs: Bool { tabs.count > 1 }
     /// The strip shows on every leaf (cmux's default), or only on one with tabs (the setting off).

@@ -636,7 +636,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         surface.onBackgroundChange = { [weak self, weak pane] _ in
             self?.root.updateHeader()
             // The tab strip is drawn on the terminal's background (a theme or light / dark switch).
-            if let pane, let leaf = pane.workspace?.root.find(pane), leaf.hasStrip, leaf.shownTab === pane { leaf.strip.update() }
+            if let pane, let leaf = pane.workspace?.root.find(pane), leaf.shownTab === pane {
+                leaf.existingStrip?.update()
+            }
             if let self, let pane, pane.runsClaude { self.scheduleOverlayRefresh(pane) }
         }
         pane.view.header.onDoubleClick = { [weak self, weak pane] in
