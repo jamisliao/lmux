@@ -1671,7 +1671,8 @@ public final class LmuxWindow: NSWindow {
         if let menu = NSApp.mainMenu, menu.performKeyEquivalent(with: event) { return true }
         // A non-Latin input source (Korean 2-Set: ⌃⌘S is "ㄴ" ignoring modifiers): menus match ⌃/⌥ shortcuts
         // on that character and miss. Try the same key as the ASCII-capable layout types it.
-        if let latin = Self.asciiEquivalent(event), let menu = NSApp.mainMenu {
+        let latin = Self.asciiEquivalent(event)
+        if let latin, let menu = NSApp.mainMenu {
             if menu.performKeyEquivalent(with: latin) { return true }
         }
         // Shifted non-letter shortcuts (e.g. ⇧⌘[ arrives as "{", while the menu binds "[" + Shift).
@@ -1679,7 +1680,7 @@ public final class LmuxWindow: NSWindow {
         if let menu = NSApp.mainMenu, Self.performUnshiftedMenuKeyEquivalent(with: event, in: menu) { return true }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
-        let asciiChars = Self.asciiEquivalent(event)?.charactersIgnoringModifiers?.lowercased() ?? chars
+        let asciiChars = latin?.charactersIgnoringModifiers?.lowercased() ?? chars
         if flags == .command && (chars == "b" || asciiChars == "b"),
            controller?.settings.shortcuts["toggleSidebar"] == nil {
             if !(firstResponder is NSText) {
@@ -1739,12 +1740,11 @@ public final class LmuxWindow: NSWindow {
         menu.update()
         let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
         for item in menu.items {
+            guard !item.isHidden, item.isEnabled else { continue }
             if let sub = item.submenu, dispatchMenuItem(matching: key, modifiers: modifiers, in: sub) {
                 return true
             }
-            guard !item.isHidden,
-                  item.isEnabled,
-                  item.keyEquivalent == key,
+            guard item.keyEquivalent == key,
                   item.keyEquivalentModifierMask.intersection(relevant) == modifiers,
                   let action = item.action else { continue }
             if NSApp.sendAction(action, to: item.target, from: item) { return true }

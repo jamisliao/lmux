@@ -98,7 +98,8 @@ extension LmuxController {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.codexHintWork = nil
-                guard let pane, !self.codexHintShown, self.codexHookEvents == 0, !pane.runsClaude || pane.runsCodex else { return }
+                guard let pane, self.pane(id: pane.id) === pane,
+                      !self.codexHintShown, self.codexHookEvents == 0, !pane.runsClaude || pane.runsCodex else { return }
                 guard self.runningProcess(pane) != nil else {
                     // A restored shell may still be booting before typing `codex resume`: wait while relaunching.
                     if launchRetries > 0, pane.relaunchingSessionID != nil {

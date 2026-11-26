@@ -273,6 +273,7 @@ extension LmuxController {
         "AskUserQuestion", "NotebookRead",
         "read_file", "view_file", "list_dir", "find_by_name",
         "grep_search", "search_web", "read_url_content", "list_permissions",
+        "ask_question", "ask_permission",
     ]
 
     static func shouldRefreshGitAfterTool(_ toolName: String?) -> Bool {
@@ -719,9 +720,9 @@ extension LmuxController {
             }
         }
         argvLookups += 1
-        guard let pid = ClaudeProcess.representative(ofGroup: fg),
-              let argv = ClaudeProcess.commandLine(pid)?.argv else { return nil }
+        guard let pid = ClaudeProcess.representative(ofGroup: fg) else { return nil }
         invalidateProgramArgv(pane)
+        // Register exec/exit watchers before reading argv so an execve cannot slip between read and watch.
         let probe = ProcExecProbe(pid: pid)
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: [.exec, .exit], queue: .main)
         src.setEventHandler { [weak self, weak pane, weak src] in
@@ -731,6 +732,10 @@ extension LmuxController {
         src.resume()
         pane.programArgvWatch = src
         pane.programArgvExec = probe
+        guard let argv = ClaudeProcess.commandLine(pid)?.argv else {
+            invalidateProgramArgv(pane)
+            return nil
+        }
         pane.programArgv = (fg, argv)
         if !ClaudeProcess.alive(pid) { invalidateProgramArgv(pane) }  // (gone already: no event comes)
         return argv
@@ -747,8 +752,9 @@ extension LmuxController {
             src.cancel()
             DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane] in
                 MainActor.assumeIsolated {
-                    guard let self, let pane, self.pane(id: pane.id) === pane else { return }  // (closed meanwhile)
-                    self.reporterExited(pane)
+                    guard let self, let pane, self.pane(id: pane.id) === pane,
+                          pane.programGroup == pgid else { return }  // (closed or rebound meanwhile)
+                    self.reporterExited(pane, pgid: pgid, exitedPID: pid, retriesLeft: 3)
                 }
             }
         }
@@ -760,23 +766,25 @@ extension LmuxController {
 
     /// The reporter exited (a moment ago): gone as below, but its last words still count once
     /// until the next title change (a big burst of output can still be in the pty).
-    func reporterExited(_ pane: Pane) {
-        guard let app = pane.programApp, pane.programGroup > 0 else { return }
-        if ClaudeProcess.groupAlive(pane.programGroup) {
-            // Leader exited while a child in the group survives (or is reaping): keep watching instead of stalling.
-            if let next = ClaudeProcess.representative(ofGroup: pane.programGroup), ClaudeProcess.alive(next) {
-                watchReporterExit(pane, pane.programGroup)
-            } else {
+    func reporterExited(_ pane: Pane, pgid: pid_t? = nil, exitedPID: pid_t? = nil, retriesLeft: Int = 3) {
+        let group = pgid ?? pane.programGroup
+        guard let app = pane.programApp, group > 0, pane.programGroup == group else { return }
+        if ClaudeProcess.groupAlive(group) {
+            // Leader exited while a different member survives: watch that member.
+            if let next = ClaudeProcess.representative(ofGroup: group), next != exitedPID, ClaudeProcess.alive(next) {
+                watchReporterExit(pane, group)
+            } else if retriesLeft > 0 {
+                // Group member may still be reaping (zombie): bounded re-check without indefinite polling.
                 DispatchQueue.main.asyncAfter(deadline: .now() + reporterExitGrace) { [weak self, weak pane] in
                     MainActor.assumeIsolated {
-                        guard let self, let pane, self.pane(id: pane.id) === pane else { return }
-                        self.reporterExited(pane)
+                        guard let self, let pane, self.pane(id: pane.id) === pane,
+                              pane.programGroup == group else { return }
+                        self.reporterExited(pane, pgid: group, exitedPID: exitedPID, retriesLeft: retriesLeft - 1)
                     }
                 }
             }
             return
         }
-        let group = pane.programGroup
         programMayBeGone(pane)
         pane.lastWords = (app, group)
     }
