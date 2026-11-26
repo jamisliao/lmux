@@ -17,6 +17,10 @@ lmux_isolated_shell() {
   unset BASH_ENV ENV
   mkdir -p "$d/zdot"
   : > "$d/zsh_history"
+  cat > "$d/zdot/.zshenv" <<ENV
+export HISTFILE='$d/zsh_history'
+export SHELL_SESSIONS_DISABLE=1
+ENV
   cat > "$d/zdot/.zshrc" <<RC
 HISTFILE='$d/zsh_history'
 HISTSIZE=2000
