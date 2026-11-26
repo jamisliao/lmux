@@ -285,6 +285,7 @@ extension LmuxController {
         "AskUserQuestion", "NotebookRead",
         "read_file", "view_file", "list_dir", "find_by_name",
         "grep_search", "search_web", "read_url_content", "list_permissions",
+        "ask_question", "ask_permission",
     ]
 
     static func shouldRefreshGitAfterTool(_ toolName: String?) -> Bool {
@@ -740,9 +741,9 @@ extension LmuxController {
             }
         }
         argvLookups += 1
-        guard let pid = ClaudeProcess.representative(ofGroup: fg),
-              let argv = ClaudeProcess.commandLine(pid)?.argv else { return nil }
+        guard let pid = ClaudeProcess.representative(ofGroup: fg) else { return nil }
         invalidateProgramArgv(pane)
+        // Register exec/exit watchers before reading argv so an execve cannot slip between read and watch.
         let probe = ProcExecProbe(pid: pid)
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: [.exec, .exit], queue: .main)
         src.setEventHandler { [weak self, weak pane, weak src] in
@@ -752,6 +753,10 @@ extension LmuxController {
         src.resume()
         pane.programArgvWatch = src
         pane.programArgvExec = probe
+        guard let argv = ClaudeProcess.commandLine(pid)?.argv else {
+            invalidateProgramArgv(pane)
+            return nil
+        }
         pane.programArgv = (fg, argv)
         if !ClaudeProcess.alive(pid) { invalidateProgramArgv(pane) }  // (gone already: no event comes)
         return argv

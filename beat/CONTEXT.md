@@ -72,6 +72,10 @@ _Avoid_: agent stats, token metrics
 Google Antigravity CLI（`agy`）及其跨介面（CLI、IDE、Antigravity App）共用的全域生命週期 Hook 設定（`~/.gemini/config/hooks.json`）。
 _Avoid_: agy agent, gemini cli
 
+**等待回應**:
+Agent 需要使用者操作（權限確認或提問）而暫停執行的狀態，在 UI 呈現琥珀色指示並觸發等待回應提醒。
+_Avoid_: 待輸入, blocked, waiting input
+
 **拖曳降級**:
 在拖曳調整邊欄寬度、**通知 bar** 高度、窗格分割線或縮放視窗期間，暫時停用背景毛玻璃模糊混合以確保 60fps 流暢度的保護機制。
 _Avoid_: blur-off, opaque fallback mode
