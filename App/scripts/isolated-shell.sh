@@ -13,8 +13,13 @@ lmux_isolated_shell() {
   local d="$1"
   mkdir -p "$d/zdot"
   : > "$d/zsh_history"
+  cat > "$d/zdot/.zshenv" <<ENV
+export HISTFILE='$d/zsh_history'
+export SHELL_SESSIONS_DISABLE=1
+ENV
   cat > "$d/zdot/.zshrc" <<RC
 HISTFILE='$d/zsh_history'
+SAVEHIST=0
 PROMPT='%~ %# '
 if [ -n "\$GHOSTTY_RESOURCES_DIR" ] && [ -r "\$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration" ]; then
   source "\$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration"

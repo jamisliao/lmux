@@ -189,6 +189,8 @@ public final class Pane: Identifiable {
     /// Drops `programArgv` when that job's leader execs (kqueue): a shell that forked the next job
     /// becomes it in place, same group.
     @ObservationIgnored var programArgvWatch: DispatchSourceProcess?
+    /// Non-blocking kqueue probe for `exec` on the cached foreground pid before async dispatch runs.
+    @ObservationIgnored var programArgvExec: ProcExecProbe?
     @ObservationIgnored var programIgnoredLogged: pid_t = 0
     /// Title of the Claude session in this pane (R16: Claude's own, or a manual name), persisted.
     public var titleState = TitleState()

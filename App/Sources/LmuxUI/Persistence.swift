@@ -341,6 +341,15 @@ extension LmuxController {
         // only a hook (SessionStart) would bring back (none without hooks: an import, untrusted Codex).
         if let session { markRelaunching(restored, session) }
         restored.agentKind = agent
+        if agent == .codex, input != nil {
+            // Restored Codex runs silently when shells/hooks don't update the window title; still arm the trust hint once.
+            DispatchQueue.main.async { [weak self, weak restored] in
+                MainActor.assumeIsolated {
+                    guard let self, let restored, self.pane(id: restored.id) === restored else { return }
+                    self.noticeCodexStarting(restored, title: "codex", launchRetries: 4)
+                }
+            }
+        }
         restored.resumeCommand = session == nil ? nil : p.resumeCommand
         restored.resumeEnvironment = env
         restored.transcriptPath = session == nil ? nil : p.transcriptPath.flatMap { TranscriptPath.isValid($0) ? $0 : nil }

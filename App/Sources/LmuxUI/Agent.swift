@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import LmuxHooks
 import LmuxTerminal
 import LmuxTranscript
@@ -9,6 +10,35 @@ private let hookLog = Logger(subsystem: "dev.lmux.app", category: "hooks")
 
 // Agent awareness (R13-R15): hook events -> PaneAgent per pane -> sidebar,
 // ring, unread, and the single notification path.
+
+/// Non-blocking kqueue probe for `execve` on a pid so cached foreground argv cannot race async dispatch.
+final class ProcExecProbe {
+    private var fd: Int32
+
+    init?(pid: pid_t) {
+        let q = kqueue()
+        guard q >= 0 else { return nil }
+        var ch = kevent64_s(ident: UInt64(pid), filter: Int16(EVFILT_PROC),
+                            flags: UInt16(EV_ADD | EV_ONESHOT),
+                            fflags: UInt32(NOTE_EXEC), data: 0, udata: 0, ext: (0, 0))
+        guard kevent64(q, &ch, 1, nil, 0, 0, nil) == 0 else {
+            close(q)
+            return nil
+        }
+        self.fd = q
+    }
+
+    deinit {
+        if fd >= 0 { close(fd) }
+    }
+
+    func didExec() -> Bool {
+        guard fd >= 0 else { return false }
+        var ev = kevent64_s()
+        var ts = timespec(tv_sec: 0, tv_nsec: 0)
+        return kevent64(fd, nil, 0, &ev, 1, 0, &ts) > 0
+    }
+}
 
 extension LmuxController {
     func startHookServer() {
@@ -648,7 +678,9 @@ extension LmuxController {
         let fg = pane.foregroundPID
         let argv = foregroundArgv(pane, fg)
         if let argv, ProgramReporter.namesItself(app, argv: argv) {
-            if pane.programGroup != fg { watchReporterExit(pane, fg) }
+            if pane.programGroup != fg || pane.programExitWatch == nil || pane.programExitWatch?.isCancelled == true {
+                watchReporterExit(pane, fg)
+            }
             pane.programGroup = fg
             return true
         }
@@ -668,31 +700,47 @@ extension LmuxController {
         return false
     }
 
+    func invalidateProgramArgv(_ pane: Pane) {
+        pane.programArgvWatch?.cancel()
+        pane.programArgvWatch = nil
+        pane.programArgvExec = nil
+        pane.programArgv = nil
+    }
+
     /// The foreground job's argv, looked up once per job. Looked at again when its leader execs
     /// (kqueue, no polling: a shell in front may be one that just forked the next job and hasn't
     /// exec'd it yet, the group is the job's already) and at a title change.
     func foregroundArgv(_ pane: Pane, _ fg: pid_t) -> [String]? {
-        if let c = pane.programArgv, c.group == fg { return c.argv }
+        if let c = pane.programArgv, c.group == fg {
+            if pane.programArgvExec?.didExec() == true {
+                invalidateProgramArgv(pane)
+            } else {
+                return c.argv
+            }
+        }
         argvLookups += 1
         guard let pid = ClaudeProcess.representative(ofGroup: fg),
               let argv = ClaudeProcess.commandLine(pid)?.argv else { return nil }
-        pane.programArgvWatch?.cancel()
+        invalidateProgramArgv(pane)
+        let probe = ProcExecProbe(pid: pid)
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: [.exec, .exit], queue: .main)
-        src.setEventHandler { [weak pane, weak src] in
+        src.setEventHandler { [weak self, weak pane, weak src] in
             src?.cancel()
-            if let pane, pane.programArgv?.group == fg { pane.programArgv = nil }
+            if let pane, pane.programArgv?.group == fg { self?.invalidateProgramArgv(pane) }
         }
         src.resume()
         pane.programArgvWatch = src
+        pane.programArgvExec = probe
         pane.programArgv = (fg, argv)
-        if !ClaudeProcess.alive(pid) { src.cancel(); pane.programArgv = nil }  // (gone already: no event comes)
+        if !ClaudeProcess.alive(pid) { invalidateProgramArgv(pane) }  // (gone already: no event comes)
         return argv
     }
 
     /// The reporter's exit, from the kernel (no polling): its row doesn't stay running or waiting
     /// until the next title change. A moment later, so its last words (still in the pty) come first.
-    private func watchReporterExit(_ pane: Pane, _ pid: pid_t) {
+    private func watchReporterExit(_ pane: Pane, _ pgid: pid_t) {
         pane.programExitWatch?.cancel()
+        let pid = ClaudeProcess.representative(ofGroup: pgid) ?? pgid
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
         let exited: () -> Void = { [weak self, weak pane, weak src] in
             guard let src, !src.isCancelled else { return }  // (once: a dead pid can also get the event)
@@ -713,7 +761,21 @@ extension LmuxController {
     /// The reporter exited (a moment ago): gone as below, but its last words still count once
     /// until the next title change (a big burst of output can still be in the pty).
     func reporterExited(_ pane: Pane) {
-        guard let app = pane.programApp, pane.programGroup > 0, !ClaudeProcess.groupAlive(pane.programGroup) else { return }
+        guard let app = pane.programApp, pane.programGroup > 0 else { return }
+        if ClaudeProcess.groupAlive(pane.programGroup) {
+            // Leader exited while a child in the group survives (or is reaping): keep watching instead of stalling.
+            if let next = ClaudeProcess.representative(ofGroup: pane.programGroup), ClaudeProcess.alive(next) {
+                watchReporterExit(pane, pane.programGroup)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + reporterExitGrace) { [weak self, weak pane] in
+                    MainActor.assumeIsolated {
+                        guard let self, let pane, self.pane(id: pane.id) === pane else { return }
+                        self.reporterExited(pane)
+                    }
+                }
+            }
+            return
+        }
         let group = pane.programGroup
         programMayBeGone(pane)
         pane.lastWords = (app, group)
