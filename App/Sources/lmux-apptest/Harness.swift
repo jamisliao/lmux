@@ -133,10 +133,11 @@ func type(_ text: String, window: NSWindow) async {
 
 /// A shortcut such as ⌘D (`cmd("d")`) or ⇧⌘D (`cmd("d", shift: true)`).
 @MainActor
-func cmd(_ c: Character, shift: Bool = false, option: Bool = false, window: NSWindow) async {
+func cmd(_ c: Character, shift: Bool = false, option: Bool = false, control: Bool = false, window: NSWindow) async {
     var mods: NSEvent.ModifierFlags = [.command]
     if shift { mods.insert(.shift) }
     if option { mods.insert(.option) }
+    if control { mods.insert(.control) }
     let ts = ProcessInfo.processInfo.systemUptime
     let s = String(c)
     let chars = shift ? s.uppercased() : s
@@ -168,7 +169,8 @@ enum MouseQueue {
 
 /// Click at a point given in `view`'s coordinates.
 @MainActor
-func click(_ view: NSView, at p: NSPoint, dragTo: NSPoint? = nil, modifiers: NSEvent.ModifierFlags = []) async {
+func click(_ view: NSView, at p: NSPoint, dragTo: NSPoint? = nil, modifiers: NSEvent.ModifierFlags = [],
+           settleMs: Int = 150) async {
     guard let window = view.window else { return }
     // What's on screen first: a state change just made (a toggle, a new selection) re-renders
     // SwiftUI on a later runloop turn, and a press landing before that frame went to views being
@@ -196,9 +198,9 @@ func click(_ view: NSView, at p: NSPoint, dragTo: NSPoint? = nil, modifiers: NSE
             MouseQueue.misses += 1
             window.sendEvent(e)
         }
-        await sleepMs(30)
+        if type != .leftMouseUp { await sleepMs(30) }
     }
-    await sleepMs(120)
+    await sleepMs(settleMs)
 }
 
 /// Pane output sinks: every pane runs `sink.sh`, which writes what the pty

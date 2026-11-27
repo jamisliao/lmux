@@ -295,10 +295,14 @@ run_inspector_ask_suite() {
 }
 run_inspector_terminal_suite() {
   local case_name state
-  if [ "$#" -eq 0 ]; then set -- reflow ownership directory collapse preview; fi
+  if [ "$#" -eq 0 ]; then set -- reflow ownership directory launch workspace lifecycle collapse launch-focus preview; fi
   for case_name in "$@"; do
     state="$(mktemp -d "$T/inspector-terminal.XXXXXX")"
+    # Use a predictable shell for the actual Inspector Open button.
+    echo 'command = /bin/sh' > "$state/lmux-config"
     LMUX_STATE_DIR="$state" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+      LMUX_CONFIG_FILE="$state/lmux-config" LMUX_TEST_INTEGRATED_SHELL="$T/shell/pane-shell" \
+      GHOSTTY_RESOURCES_DIR="$APP_DIR/../vendor/ghostty/zig-out/share/ghostty" \
       "$BIN/lmux-apptest" --inspector-terminal "$case_name" 2>/dev/null | filter || phase_failed $?
   done
 }

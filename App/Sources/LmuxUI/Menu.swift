@@ -94,6 +94,8 @@ extension LmuxController {
         let view = NSMenu(title: "View")
         add(view, "Toggle Sidebar", #selector(menuToggleSidebar(_:)), fallback: ("s", [.command, .control]), id: "toggleSidebar")
         add(view, "Toggle Inspector", #selector(menuToggleInspector(_:)), fallback: ("b", [.command, .option]), id: "toggleInspector")
+        add(view, "Open Inspector Terminal", #selector(menuOpenInspectorTerminal(_:)),
+            fallback: ("t", [.command, .control]), id: "openInspectorTerminal")
         add(view, "Search History", #selector(menuSearchHistory(_:)), fallback: ("h", [.command, .shift]))
         view.addItem(.separator())
         splitZoomMenuItem = add(view, "Zoom Split", #selector(menuToggleSplitZoom(_:)), ghostty: "toggle_split_zoom",
@@ -266,6 +268,14 @@ extension LmuxController {
     @objc func menuRename(_ s: Any?) { if let w = model.selected { promptRename(w) } }
     @objc func menuToggleSidebar(_ s: Any?) { toggleSidebar() }
     @objc func menuToggleInspector(_ s: Any?) { toggleInspector() }
+    @objc func menuOpenInspectorTerminal(_ s: Any?) {
+        guard let workspace = model.selected else { return }
+        showInspectorTab(.terminal)
+        root.layoutSubtreeIfNeeded()
+        guard !root.rightInspectorHost.isHidden else { return }
+        openInspectorTerminal(in: workspace)
+        updateInspectorTerminalVisibility()
+    }
     @objc func menuToggleSplitZoom(_ s: Any?) { toggleSplitZoom() }
     @objc func menuSearchHistory(_ s: Any?) { searchHistory() }
 
