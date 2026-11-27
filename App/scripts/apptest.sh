@@ -591,7 +591,7 @@ rm -f "$T/sink/"*
 LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --restore 2>/dev/null | filter || phase_failed $?
 # A fresh process (no panes left over from the run above), so its memory is the app's.
 mkdir -p "$T/big"
-LMUX_STATE_DIR="$T/big" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --big 2>/dev/null | filter || phase_failed $?
+LMUX_STATE_DIR="$T/big" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --big 2>/dev/null | filter || phase_failed $?
 # Idle surfaces release their GPU memory and rebuild it on the next frame (scripts/ghostty.patch),
 # under output, resize, zoom, split / close, occlusion, an appearance change and 220 cycles.
 run_gpu_idle --gpu-idle

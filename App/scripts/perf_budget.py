@@ -146,6 +146,7 @@ class Lmux:
                          "LMUX_IGNORE_GHOSTTY_CONFIG": "1",
                          "SHELL_SESSIONS_DISABLE": "1", "HISTFILE": hist, "CLAUDE_CONFIG_DIR": cfg,
                          "LMUX_CLAUDE_PROJECTS": self.projects, "LMUX_CONFIG_FILE": os.path.join(self.dir, "config"),
+                         "LMUX_IGNORE_GHOSTTY_CONFIG": "1",
                          "LMUX_CMUX_HOME": os.path.join(self.dir, "no-cmux"), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
         self.env.update(env or {})
         self.ctl_sock = os.path.join(state, "control.sock"); self.hook_sock = os.path.join(state, "lmux.sock")
