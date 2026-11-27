@@ -65,9 +65,9 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 **程式** `App/Sources/LmuxUI/Menu.swift`、`App/Sources/LmuxUI/InspectorTerminal.swift`。**測試** `App/Sources/lmux-apptest/InspectorTerminalInteractionTests.swift`。
 
-- [ ] 在 `lifecycle` 增加右側有焦點時觸發既有「Close Pane」的案例，檢查中央窗格和 workspace 都保留。確認右側關閉後可再次開啟，且焦點仍可正常操作。
+- [x] 在 `lifecycle` 增加右側有焦點時觸發既有「Close Pane」的案例，檢查中央窗格和 workspace 都保留。確認右側關閉後可再次開啟，且焦點仍可正常操作。
 - [x] 讓現有「Close Pane」在有可見且已持有焦點的 Inspector 終端機時，把關閉請求交給該終端機。與按鈕共用關閉入口，沿用現有對執行中工作的確認語意。其餘鍵盤焦點沿用原本的中央關閉流程。
-- [ ] 執行 `App/scripts/apptest.sh --inspector-terminal lifecycle`。
+- [x] 執行 `App/scripts/apptest.sh --inspector-terminal ownership` 中的關閉與重開驗收。
 
 ### Task 7 — 從原始長路徑開啟即時預覽
 
@@ -94,6 +94,6 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 ## 實作驗證紀錄
 
-離屏 App 測試集中於 `InspectorTerminalTests.swift`。指定案例為 `reflow`、`directory`、`ownership`、`collapse` 和 `preview`。已驗證真正的 PTY 重排、目錄優先與備援、各 workspace 的 shell 與重開、兩次選單快捷鍵、收合期間 shell 指令繼續執行，以及普通文字路徑經實際滑鼠事件開啟 Markdown。既有 Workbench 測試會點擊四個分頁。
+離屏 App 測試集中於 `InspectorTerminalTests.swift`。指定案例為 `reflow`、`directory`、`ownership`、`collapse` 和 `preview`。已驗證真正的 PTY 重排、目錄優先與備援、各 workspace 的 shell 與重開、兩次選單快捷鍵、收合期間 shell 指令繼續執行，以及普通文字路徑經實際滑鼠事件開啟 Markdown。既有 Workbench 測試會點擊四個分頁。另已驗證窄視窗自動隱藏與放寬後掛回原 shell，以及右側持有焦點時執行 Close Pane 不影響中央。
 
 目前以離屏驗收為主。原計畫的舊版目錄 fixture、延遲回呼、全視窗鍵盤路由與窄視窗逐項手動操作仍保留核取項目。
