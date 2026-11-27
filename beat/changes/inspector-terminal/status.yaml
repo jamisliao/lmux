@@ -2,7 +2,7 @@ name: inspector-terminal
 created: 2026-11-27
 phase: verify
 preset: standard
-verification: { status: issues-found, critical: 0, warning: 0, date: 2026-11-27, sha: 240c5c4, mode: full, round: 1 }
+verification: { status: issues-found, critical: 2, warning: 3, date: 2026-11-28, sha: ba5b948, mode: incremental, round: 2 }
 pipeline:
   proposal: { status: done }
   gherkin: { status: done }
