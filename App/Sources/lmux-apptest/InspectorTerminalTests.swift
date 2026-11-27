@@ -81,7 +81,12 @@ func runInspectorTerminal(_ name: String?) async -> Int32 {
             controller.visibleInspectorTerminal != nil && controller.visibleInspectorTerminal === original
         }
         report.check("returning to the first workspace remounts its original shell", remounted)
-        if let original { controller.requestCloseInspectorTerminal(original) }
+        if let original {
+            controller.window.makeFirstResponder(original)
+            controller.menuClosePane(nil)
+        }
+        report.check("Close Pane leaves both central workspaces in place",
+                     controller.model.workspaces.contains { $0 === first } && first.panes.count == 1)
         report.check("explicit close frees the first surface", original?.surface == nil && first.inspectorTerminal == nil)
         report.check("closing one shell preserves the other", second.inspectorTerminal?.surface != nil)
         controller.openInspectorTerminal(in: first, command: "/bin/sh")
@@ -124,6 +129,20 @@ func runInspectorTerminal(_ name: String?) async -> Int32 {
             let restored = await inspectorTerminalWait { controller.visibleInspectorTerminal === right }
             report.check("reopening returns to the same Inspector shell",
                          restored && right.readText(viewportOnly: false).contains("before-collapse"))
+            let frame = controller.root.frame
+            controller.root.frame.size.width = 350
+            controller.root.layoutSubtreeIfNeeded()
+            let autoHidden = await inspectorTerminalWait {
+                controller.root.rightInspectorHost.isHidden && !right.occlusionVisible
+            }
+            report.check("a narrow window hides without closing the shell", autoHidden && right.surface != nil)
+            controller.root.frame = frame
+            controller.root.layoutSubtreeIfNeeded()
+            let widthRestored = await inspectorTerminalWait {
+                controller.visibleInspectorTerminal === right && right.occlusionVisible
+            }
+            report.check("widening remounts the original session",
+                         widthRestored && right.readText(viewportOnly: false).contains("while-hidden"))
             return finish(report, controller)
         }
     } else {
