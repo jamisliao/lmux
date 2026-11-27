@@ -33,7 +33,13 @@ func runInspectorTerminal(_ name: String?) async -> Int32 {
         defer { try? FileManager.default.removeItem(at: child) }
         let workspace = controller.newWorkspace(cwd: base.path)
         controller.showInspectorTab(.terminal)
-        for (reported, expected) in [(child.path as String?, child), (nil, base)] {
+        let missing = child.appendingPathComponent("deleted")
+        let cases: [(String?, URL, String)] = [
+            (child.path, child, "current central directory"),
+            (nil, base, "workspace directory"),
+            (missing.path, base, "workspace directory after the central directory disappears"),
+        ]
+        for (reported, expected, description) in cases {
             workspace.focusedPane?.cwd = reported
             controller.openInspectorTerminal(in: workspace, command: "/bin/sh")
             guard let right = workspace.inspectorTerminal else {
@@ -53,7 +59,7 @@ func runInspectorTerminal(_ name: String?) async -> Int32 {
                 let actual = URL(fileURLWithPath: result.trimmingCharacters(in: .newlines))
                 return actual.resolvingSymlinksInPath().path == expected.resolvingSymlinksInPath().path
             }
-            report.check("right-side shell launches from \(reported == nil ? "workspace directory" : "current central directory")", matches, (try? String(contentsOf: output, encoding: .utf8)) ?? "no pwd output")
+            report.check("right-side shell launches from \(description)", matches, (try? String(contentsOf: output, encoding: .utf8)) ?? "no pwd output")
             controller.closeInspectorTerminal(right)
         }
         return finish(report, controller)
@@ -91,6 +97,12 @@ func runInspectorTerminal(_ name: String?) async -> Int32 {
         report.check("closing one shell preserves the other", second.inspectorTerminal?.surface != nil)
         controller.openInspectorTerminal(in: first, command: "/bin/sh")
         report.check("reopening starts a fresh right-side shell", first.inspectorTerminal != nil && first.inspectorTerminal !== original)
+        let replacement = first.inspectorTerminal
+        if let original { controller.runtime.onCloseSurface?(original, false) }
+        report.check("a stale exit cannot close its replacement", replacement != nil && first.inspectorTerminal === replacement)
+        if let background = second.inspectorTerminal { controller.runtime.onCloseSurface?(background, false) }
+        report.check("an inactive shell exit only affects its workspace",
+                     second.inspectorTerminal == nil && first.inspectorTerminal === replacement)
         return finish(report, controller)
     }
     if name == "collapse" || name == "preview" {

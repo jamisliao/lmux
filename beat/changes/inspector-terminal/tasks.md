@@ -96,4 +96,4 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 離屏 App 測試集中於 `InspectorTerminalTests.swift`。指定案例為 `reflow`、`directory`、`ownership`、`collapse` 和 `preview`。已驗證真正的 PTY 重排、目錄優先與備援、各 workspace 的 shell 與重開、兩次選單快捷鍵、收合期間 shell 指令繼續執行，以及普通文字路徑經實際滑鼠事件開啟 Markdown。既有 Workbench 測試會點擊四個分頁。另已驗證窄視窗自動隱藏與放寬後掛回原 shell，以及右側持有焦點時執行 Close Pane 不影響中央。
 
-目前以離屏驗收為主。原計畫的舊版目錄 fixture、延遲回呼、全視窗鍵盤路由與窄視窗逐項手動操作仍保留核取項目。
+已另驗證失效目錄備援、過期的 shell 退出回呼，以及非作用中 workspace 的 shell 退出隔離。原計畫的舊版目錄 fixture、全視窗鍵盤路由與窄視窗逐項手動操作仍保留核取項目。
