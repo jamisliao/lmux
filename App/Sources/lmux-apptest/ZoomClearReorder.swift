@@ -20,15 +20,18 @@ func dragRow(_ host: NSView, from: NSPoint, to: NSPoint, modifiers: NSEvent.Modi
 @MainActor
 func dragBegin(_ view: NSView, from: NSPoint, to: NSPoint) async {
     guard let window = view.window else { return }
+    window.contentView?.superview?.layoutSubtreeIfNeeded()
+    CATransaction.flush()
+    await sleepMs(16)
     for (type, p) in [(NSEvent.EventType.leftMouseDown, from), (.leftMouseDragged, to)] {
         let loc = view.convert(p, to: nil)
         let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-        NSApp.postEvent(e, atStart: true)
-        if let ev = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
-                                    until: .distantPast, inMode: .default, dequeue: true), ev.type == type {
+        if let ev = SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
+                                              drop: MouseQueue.simulateDrop) {
             window.sendEvent(ev)
         } else {
+            MouseQueue.misses += 1
             window.sendEvent(e)
         }
         await sleepMs(30)
@@ -43,12 +46,13 @@ func mouseUp(_ view: NSView, at p: NSPoint, type: NSEvent.EventType = .leftMouse
     guard let window = view.window else { return }
     let loc = view.convert(p, to: nil)
     let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
-    NSApp.postEvent(e, atStart: true)
-    if let ev = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
-                                until: .distantPast, inMode: .default, dequeue: true), ev.type == type {
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                               pressure: type == .leftMouseUp ? 0 : 1)!
+    if let ev = SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
+                                          drop: MouseQueue.simulateDrop) {
         window.sendEvent(ev)
     } else {
+        MouseQueue.misses += 1
         window.sendEvent(e)
     }
     await sleepMs(120)

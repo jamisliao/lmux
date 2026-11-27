@@ -598,20 +598,23 @@ func runMain() async -> Int32 {
     // Bigger than any socket send buffer: writing this to a client that never reads would
     // block a synchronous `write()` for its full timeout (ControlServer.writeAll must not).
     stuckPane.cwd = "/" + String(repeating: "pad-dir-name/", count: 300_000)
-    if let stuckFD = ControlServer.connect(paths.controlSocket) {
+    let controlSocket = paths.controlSocket
+    let probe = await Task.detached { () -> (started: Bool, answered: Bool, elapsed: Double) in
+        guard let stuckFD = ControlServer.connect(controlSocket) else { return (false, false, 0) }
+        defer { Darwin.close(stuckFD) }
         let req = Array("{\"cmd\":\"list\"}\n".utf8)
-        _ = req.withUnsafeBufferPointer { Darwin.write(stuckFD, $0.baseAddress, $0.count) }
-        // Never read from stuckFD: the server must answer a concurrent client promptly anyway.
-        let start = Date()
-        let concurrent = await runProcess(cli, ["list"], env: cliEnv)
-        let elapsed = Date().timeIntervalSince(start)
-        r.check("a client that connects, sends a request and never reads doesn't block the main "
-                + "thread: a concurrent `lmux list` still completes promptly",
-                concurrent.status == 0 && elapsed < 0.3 * ciSlow, "elapsed=\(Int(elapsed * 1000))ms " + concurrent.err)
-        Darwin.close(stuckFD)
-    } else {
-        r.check("could open a raw client connection to the control socket", false)
-    }
+        guard Darwin.write(stuckFD, req, req.count) == req.count else { return (false, false, 0) }
+        // Wait until the large reply starts, then leave it unread. A small in-process request
+        // measures whether the server is responsive without launching a CLI or decoding another large reply.
+        var pending = pollfd(fd: stuckFD, events: Int16(POLLIN), revents: 0)
+        guard poll(&pending, 1, 2_000) == 1, pending.revents & Int16(POLLIN) != 0 else { return (false, false, 0) }
+        let start = ProcessInfo.processInfo.systemUptime
+        let answered = ControlServer.handOff(path: controlSocket)
+        return (true, answered, ProcessInfo.processInfo.systemUptime - start)
+    }.value
+    r.check("an unread large response doesn't block a concurrent control request",
+            probe.started && probe.answered && probe.elapsed < 0.3 * ciSlow,
+            "large reply started=\(probe.started), concurrent reply=\(probe.answered), elapsed=\(Int(probe.elapsed * 1000))ms")
     stuckPane.cwd = stuckCwd0
 
     // --------------------------------------------- notification click -> reopenWindow (R14)
