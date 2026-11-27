@@ -311,9 +311,12 @@ final class RootView: FlippedView {
         rightInspectorHost.isHidden = !canFitInspector
         rightInspectorHandle.isHidden = !canFitInspector
 
-        if !wasInspectorHidden && rightInspectorHost.isHidden {
+        if wasInspectorHidden != rightInspectorHost.isHidden {
             DispatchQueue.main.async { [weak controller] in
-                MainActor.assumeIsolated { controller?.ensureFocus() }
+                MainActor.assumeIsolated {
+                    controller?.updateInspectorTerminalVisibility()
+                    if controller?.root.rightInspectorHost.isHidden == true { controller?.ensureFocus() }
+                }
             }
         }
 

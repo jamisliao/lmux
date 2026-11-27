@@ -21,6 +21,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public let notifier: Notifier
     public let previewCoordinator = WorkspacePreviewCoordinator()
     var root: RootView!
+    weak var pendingInspectorTerminalFocus: SurfaceView?
 
     /// Tests: treat the app as active/key (headless never is).
     public var assumeAppActive = false
@@ -220,7 +221,12 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             self?.handleGhosttyAction(target: target, action: action, view: view)
         }
         runtime.onCloseSurface = { [weak self] view, processAlive in
-            guard let self, let pane = self.panesBySurface[ObjectIdentifier(view)] else { return }
+            guard let self else { return }
+            guard let pane = self.panesBySurface[ObjectIdentifier(view)] else {
+                if processAlive { self.requestCloseInspectorTerminal(view) }
+                else { self.closeInspectorTerminal(view) }
+                return
+            }
             if processAlive { self.requestClosePane(pane) } else { self.closePane(pane) }
         }
     }
@@ -293,6 +299,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         didShutdown = true
         saveScrollback()
         saveNow()
+        for workspace in model.workspaces {
+            if let terminal = workspace.inspectorTerminal { closeInspectorTerminal(terminal, restoringFocus: false) }
+        }
         controlServer?.prepareForShutdown()
         model.askStore.markAllLost()
         hookServer?.stop()
@@ -769,6 +778,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         pane.startedPlain = command == nil && program == nil
         if command != nil { pane.lastSentAt = Date() }
         let ws = Workspace(id: UUID().uuidString, accent: nextAccent(), root: SplitNode(pane: pane))
+        ws.startingDirectory = pane.cwd
         if let i = model.workspaces.firstIndex(where: { $0.id == model.selectedID }) {
             model.workspaces.insert(ws, at: i + 1)
         } else {
@@ -788,6 +798,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             }
         }
         if ws.id != model.selectedID {
+            pendingInspectorTerminalFocus = nil
             // Switching workspace any other way (⌘1, jump to unread, …) ends a multi-selection.
             model.selection = []
             model.selectionAnchorID = ws.id
@@ -826,6 +837,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public func closeWorkspace(_ ws: Workspace) {
         guard let i = model.workspaces.firstIndex(where: { $0 === ws }) else { return }
         let wasSelected = ws.id == model.selectedID
+        if let terminal = ws.inspectorTerminal { closeInspectorTerminal(terminal, restoringFocus: false) }
         for p in ws.panes { discard(p) }
         model.workspaces.remove(at: i)
         model.selection.remove(ws.id)
@@ -888,6 +900,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     public func toggleInspector() {
         model.inspectorVisible.toggle()
+        pendingInspectorTerminalFocus = nil
+        if !model.inspectorVisible { model.selected?.inspectorTerminal?.setOcclusion(visible: false) }
         model.inspectorAutoOpenedByAsk = false
         refreshDiffHunksIfVisible()
         root.needsLayout = true
@@ -896,6 +910,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     }
 
     public func showInspectorTab(_ tab: InspectorTab) {
+        pendingInspectorTerminalFocus = tab == .terminal ? model.selected?.inspectorTerminal : nil
         let wasPreview = model.inspectorTab == .preview
         let wasAsk = model.inspectorTab == .ask
         if tab != .ask {
@@ -909,6 +924,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         refreshDiffHunksIfVisible()
         root.needsLayout = true
         scheduleSave()
+        if tab != .terminal, let terminal = model.selected?.inspectorTerminal, window.firstResponder === terminal {
+            focusCurrent()
+        }
         if (wasPreview || wasAsk) && tab != .preview {
             clearInspectorTextFocusIfNeeded()
             focusCurrent()
@@ -1213,6 +1231,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                 return
             }
         }
+        if let terminal = visibleInspectorTerminal, fr === terminal { return }
         if let s = fr as? SurfaceView, ws.visiblePanes.contains(where: { $0.surface === s }) { return }
         if let v = fr as? NSView, ws.visiblePanes.contains(where: { $0.preview.map { v.isDescendant(of: $0) } == true }) { return }
         if let v = fr as? NSView,

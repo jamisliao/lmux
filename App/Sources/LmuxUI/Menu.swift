@@ -256,6 +256,10 @@ extension LmuxController {
     @objc func menuSplitDown(_ s: Any?) { if let p = focusedPane { split(p, .down) } }
     @objc func menuForkSession(_ s: Any?) { if let p = focusedPane { forkSession(p) } }
     @objc func menuClosePane(_ s: Any?) {
+        if let terminal = visibleInspectorTerminal, window.firstResponder === terminal {
+            requestCloseInspectorTerminal(terminal)
+            return
+        }
         if model.isMultiSelection { requestCloseWorkspaces(model.selectedWorkspaces) } else if let p = focusedPane { requestClosePane(p) }
     }
     @objc func menuCloseWorkspace(_ s: Any?) { requestCloseWorkspaces(model.selectedWorkspaces) }

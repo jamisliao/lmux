@@ -12,6 +12,7 @@
     假設 目前的 **workspace** 已在中央開啟一個 **終端機 tab**
 
   @e2e @happy-path
+  # @covered-by: App/Sources/lmux-apptest/InspectorTerminalTests.swift
   場景: 從目前中央終端機的工作目錄開啟右側 shell
     假設 中央的 **終端機 tab** 已切換到目前 **workspace** 下的另一個資料夾
     當 使用者在 **右側 Inspector** 的「終端機」分頁選擇「開啟終端機」
@@ -20,12 +21,14 @@
     而且 中央仍只顯示原本的終端機
 
   @e2e @edge-case
+  # @covered-by: App/Sources/lmux-apptest/InspectorTerminalTests.swift
   場景: 中央終端機未回報目錄時從 workspace 的工作目錄開始
     假設 中央的 **終端機 tab** 未提供目前的工作目錄
     當 使用者在 **右側 Inspector** 的「終端機」分頁選擇「開啟終端機」
     那麼 **Inspector 終端機** 的 shell 應從 **workspace** 的工作目錄開始
 
   @e2e @happy-path
+  # @covered-by: App/Sources/lmux-apptest/InspectorTerminalTests.swift
   場景: 由右側終端機收合後，鍵盤回到中央且右側指令繼續執行
     假設 **Inspector 終端機** 已輸出一段文字並正在執行會繼續輸出的指令
     當 使用者在右側持有鍵盤焦點時按下 ⌥⌘B
@@ -36,6 +39,7 @@
     而且 右側應顯示收起前的輸出以及收合期間產生的新輸出
 
   @e2e @happy-path
+  # @covered-by: App/Sources/lmux-apptest/InspectorTerminalTests.swift
   場景: 收合後可點擊中央已印出的折行路徑並在右側預覽
     假設 **Inspector 終端機** 已有一段可辨識的輸出
     而且 中央的 **終端機 tab** 已印出 **可預覽檔案** 的路徑
@@ -49,6 +53,7 @@
     那麼 應可接續原本的 shell 並查看原本的輸出
 
   @e2e @edge-case
+  # @covered-by: App/Sources/lmux-apptest/InspectorTerminalTests.swift
   場景: 切換 workspace 時各自保留右側 shell
     假設 **workspace** A 的 **Inspector 終端機** 已輸出可識別的文字
     當 使用者切到尚未開過右側終端機的 workspace B 並選擇「終端機」分頁
@@ -57,6 +62,7 @@
     那麼 A 應顯示原本的 shell 與輸出
 
   @e2e @happy-path
+  # @covered-by: App/Sources/lmux-apptest/InspectorTerminalTests.swift
   場景: 明確關閉右側終端機後可以開啟新的 shell
     假設 **Inspector 終端機** 已輸出可識別的文字
     當 使用者在 **右側 Inspector** 完成「關閉終端機」操作

@@ -530,6 +530,8 @@ public final class Workspace: Identifiable {
     /// Left unattended past the reminder delay (the row's glyph breathes): since when.
     public internal(set) var unattendedSince: Date?
     public var focusedPane: Pane?
+    var inspectorTerminal: SurfaceView?
+    var startingDirectory: String?
     /// sidebar 是否展開這個 workspace 的 Tab 子列（beat: sidebar-tab-tree.feature）。存進 layout.json。
     /// 只剩 1 個 tab 時不顯示 Tab 子列，但這個值不變，所以 tab 數回到 2 個以上會回到原本的狀態。
     public var tabsExpanded = false
@@ -794,6 +796,7 @@ public enum InspectorTab: String, Codable, CaseIterable {
     case preview
     case diff
     case trace
+    case terminal
 }
 
 public enum WorkspaceFilter: String, CaseIterable {

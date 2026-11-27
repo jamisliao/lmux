@@ -293,6 +293,19 @@ run_inspector_ask_suite() {
   LMUX_STATE_DIR="$T/inspector-ask" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
     "$BIN/lmux-apptest" --inspector-ask 2>/dev/null | filter || phase_failed $?
 }
+run_inspector_terminal_suite() {
+  local case_name state
+  if [ "$#" -eq 0 ]; then set -- reflow ownership directory collapse preview; fi
+  for case_name in "$@"; do
+    state="$(mktemp -d "$T/inspector-terminal.XXXXXX")"
+    LMUX_STATE_DIR="$state" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+      "$BIN/lmux-apptest" --inspector-terminal "$case_name" 2>/dev/null | filter || phase_failed $?
+  done
+}
+if [ "${1:-}" = "--inspector-terminal" ]; then
+  run_inspector_terminal_suite "${@:2}"
+  exit "$status"
+fi
 if [ "${1:-}" = "--inspector-ask" ]; then
   run_inspector_ask_suite
   exit $status
@@ -356,6 +369,7 @@ mkdir -p "$T/security"
 LMUX_STATE_DIR="$T/security" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --security 2>/dev/null | filter || phase_failed $?
 # Right Inspector native Ask panel, CLI/socket flow, context extraction, security refs, focus & shortcuts.
 run_inspector_ask_suite
+run_inspector_terminal_suite
 # Contrast: Claude Code's real output (its dark and light themes) and ls / git / ANSI samples stay
 # readable in every theme pair, measured from the renderer's pixels (fixtures: scripts/contrast).
 mkdir -p "$T/contrast"
