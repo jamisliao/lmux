@@ -656,15 +656,18 @@ func runLiquidGlassWorkbench() async -> Int32 {
     await Task.yield()
     let inspBounds = c.root.rightInspectorHost.bounds
     let headerClickY = c.root.rightInspectorHost.isFlipped ? 19 : (inspBounds.height - 19)
-    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 0.5, y: headerClickY))
+    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 3.0 / 8.0, y: headerClickY))
     let clickedDiff = c.model.inspectorTab == .diff
-    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 5.0 / 6.0, y: headerClickY))
+    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 5.0 / 8.0, y: headerClickY))
     let clickedTrace = c.model.inspectorTab == .trace
-    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width / 6.0, y: headerClickY))
+    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width / 8.0, y: headerClickY))
     let clickedPreview = c.model.inspectorTab == .preview
-    r.check("點擊掛載的 rightInspectorHost 頂部分頁列可切換 Diff / Trace / Preview",
-            clickedDiff && clickedTrace && clickedPreview,
-            "diff=\(clickedDiff) trace=\(clickedTrace) preview=\(clickedPreview)")
+    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 7.0 / 8.0, y: headerClickY))
+    let clickedTerminal = c.model.inspectorTab == .terminal
+    r.check("點擊掛載的 rightInspectorHost 頂部分頁列可切換 Diff / Trace / Preview / Terminal",
+            clickedDiff && clickedTrace && clickedPreview && clickedTerminal,
+            "diff=\(clickedDiff) trace=\(clickedTrace) preview=\(clickedPreview) terminal=\(clickedTerminal)")
+    c.showInspectorTab(.preview)
 
     c.root.rightClusterHost.displayIfNeeded()
     await Task.yield()

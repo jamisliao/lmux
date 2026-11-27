@@ -1200,8 +1200,8 @@ private func runInspectorTabAndSyncTests(_ r: Report, ctrl: LmuxController) asyn
 
     // 1. Dynamic tabs helper & compact label thresholds
     r.check("RightInspectorView hides .ask tab when focused pane has no ask and uses 3 tabs",
-            RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.visibleTabs(hasAsk: false) == [.preview, .diff, .trace]
-            && RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.visibleTabs(hasAsk: true) == [.ask, .preview, .diff, .trace])
+            RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.visibleTabs(hasAsk: false) == [.preview, .diff, .trace, .terminal]
+            && RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.visibleTabs(hasAsk: true) == [.ask, .preview, .diff, .trace, .terminal])
     r.check("RightInspectorView uses compact labels when 4 tabs or narrow width (<340pt)",
             RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.tabLabel(.preview, compact: true) == "預覽"
             && RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.tabLabel(.ask, compact: true) == "待確認")

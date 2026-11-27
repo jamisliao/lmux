@@ -139,6 +139,7 @@ extension LmuxController {
             }
             if model.inspectorTab != .ask {
                 let wasPreview = model.inspectorTab == .preview
+                pendingInspectorTerminalFocus = nil
                 model.inspectorTab = .ask
                 if wasPreview { focusCurrent() }
             }
