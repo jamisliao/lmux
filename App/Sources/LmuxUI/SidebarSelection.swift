@@ -112,7 +112,9 @@ extension LmuxController {
         let list = list.filter { w in model.workspaces.contains { $0 === w } }
         guard !list.isEmpty else { return }
         let busy = list.compactMap { w -> (Workspace, String)? in
-            w.panes.lazy.compactMap { self.runningProcess($0) }.first.map { (w, $0) }
+            let process = w.panes.lazy.compactMap { self.runningProcess($0) }.first
+                ?? w.inspectorTerminal.flatMap { inspectorTerminalRunningProcess($0) }
+            return process.map { (w, $0) }
         }
         guard !busy.isEmpty, let host = model.selected?.focusedPane ?? list[0].focusedPane else {
             closeWorkspaces(list)
@@ -130,8 +132,14 @@ extension LmuxController {
             message = m
         }
         let detail = busy.count == 1 ? "Closing terminates the process." : "Closing terminates the processes."
+        let focusedInspector = visibleInspectorTerminal.flatMap { window.firstResponder === $0 ? $0 : nil }
+        if focusedInspector != nil { focusCurrent() }
         showCard(host, message: message, detail: detail, confirmTitle: list.count == 1 ? "Close" : "Close \(list.count)",
-                 onConfirm: { [weak self] in self?.closeWorkspaces(list) })
+                 onConfirm: { [weak self] in self?.closeWorkspaces(list) },
+                 onCancel: { [weak self, weak focusedInspector] in
+                     guard let self, let focusedInspector, self.visibleInspectorTerminal === focusedInspector else { return }
+                     self.window.makeFirstResponder(focusedInspector)
+                 })
     }
 
     /// Close several workspaces at once. If the active one goes, the next row below that stays

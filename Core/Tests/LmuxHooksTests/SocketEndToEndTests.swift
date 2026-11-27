@@ -15,9 +15,11 @@ final class Inbox: @unchecked Sendable {
     }
     func addError(_ s: String) { lock.withLock { errors.append(s) }; sem.signal() }
     func wait(count: Int, timeout: TimeInterval = 5) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = DispatchTime.now() + timeout
         while lock.withLock({ events.count + errors.count }) < count {
-            if sem.wait(timeout: .now() + deadline.timeIntervalSinceNow) == .timedOut { return false }
+            if sem.wait(timeout: deadline) == .timedOut {
+                return lock.withLock { events.count + errors.count >= count }
+            }
         }
         return true
     }
@@ -163,16 +165,22 @@ func percentile(_ xs: [Double], _ p: Double) -> Double {
         try server.start()
         defer { server.stop() }
 
+        func waitForEvent(at index: Int) throws -> UInt64 {
+            let delivered = inbox.wait(count: index + 1)
+            let receivedAt = delivered ? inbox.received.dropFirst(index).first?.1 : nil
+            return try #require(receivedAt, "Timed out waiting for latency test event \(index + 1) (including warmup)")
+        }
+
         let env = ["LMUX_PANE_ID": "lat", "LMUX_SOCKET": path]
         try runHook(bin, stdin: Payloads.preBash, env: env)  // warm up
-        #expect(inbox.wait(count: 1))
+        _ = try waitForEvent(at: 0)
 
         let n = 50
         var e2e: [Double] = [], wall: [Double] = []
         for i in 0..<n {
             let (_, _, ms, t0) = try runHook(bin, stdin: Payloads.preBash, env: env)
-            #expect(inbox.wait(count: i + 2))
-            e2e.append(Double(inbox.received[i + 1].1 - t0) / 1e6)
+            let receivedAt = try waitForEvent(at: i + 1)
+            e2e.append(Double(receivedAt - t0) / 1e6)
             wall.append(ms)
         }
         var noSocket: [Double] = [], noPane: [Double] = []

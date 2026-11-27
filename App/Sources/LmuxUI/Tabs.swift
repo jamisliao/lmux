@@ -228,8 +228,8 @@ extension LmuxController {
 
     // MARK: Moving tabs between panes
 
-    /// Take `tab` out of its leaf without closing it (it moves): the leaf shows its next tab, or (its
-    /// last tab) goes like a closed pane, or (the workspace's last pane) the workspace goes.
+    /// Take `tab` out of its leaf without closing it (it moves). The leaf shows its next tab or
+    /// collapses. A workspace with a live Inspector shell gets a replacement central pane.
     func detach(_ tab: Pane) {
         guard let ws = tab.workspace, let leaf = ws.root.find(tab), let i = leaf.tabs.firstIndex(where: { $0 === tab }) else { return }
         // The zoom ends only if it was on this tab's pane (it goes, or shows another tab).
@@ -243,7 +243,7 @@ extension LmuxController {
             leaf.tabs.remove(at: i)
             if leaf.shownTab === tab { leaf.content = .pane(leaf.tabs[min(i, leaf.tabs.count - 1)]) }
             if ws.focusedPane === tab { ws.focusedPane = leaf.shownTab }
-        } else if !removeLeaf(leaf, in: ws, leaving: tab) {
+        } else if !removeLeaf(leaf, in: ws, leaving: tab), !replaceLastPaneForInspector(in: ws) {
             // The workspace's only pane: the workspace goes, the pane lives on where it went.
             leaf.tabs = []
             ws.structureChanged()

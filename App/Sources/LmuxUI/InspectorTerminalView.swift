@@ -32,7 +32,10 @@ private struct InspectorTerminalHost: NSViewRepresentable {
     func updateNSView(_ host: NSView, context: Context) {
         if terminal.superview !== host {
             for child in host.subviews {
-                (child as? SurfaceView)?.setOcclusion(visible: false)
+                if let old = child as? SurfaceView {
+                    old.focusDidChange(false)
+                    old.setOcclusion(visible: false)
+                }
                 child.removeFromSuperview()
             }
             terminal.removeFromSuperview()
@@ -48,7 +51,10 @@ private struct InspectorTerminalHost: NSViewRepresentable {
 
     static func dismantleNSView(_ host: NSView, coordinator: ()) {
         for view in host.subviews {
-            (view as? SurfaceView)?.setOcclusion(visible: false)
+            if let terminal = view as? SurfaceView {
+                terminal.focusDidChange(false)
+                terminal.setOcclusion(visible: false)
+            }
             view.removeFromSuperview()
         }
     }

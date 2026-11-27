@@ -13,13 +13,17 @@ extension LmuxController {
     func openInspectorTerminal(in workspace: Workspace, command: String? = nil) {
         guard model.workspaces.contains(where: { $0 === workspace }),
               workspace.inspectorTerminal == nil, let app = runtime.app else { return }
-        let cwd = [workspace.focusedPane?.cwd, workspace.startingDirectory, LmuxConfig.workingDirectory()]
-            .compactMap { $0 }.first { path in
+        let centralDirectory = workspace.focusedPane.flatMap { $0.surface == nil ? nil : $0.cwd }
+        let workspaceDirectories = workspace.startingDirectory.map { [$0] }
+            ?? workspace.panes.compactMap { $0.surface == nil ? nil : $0.cwd }
+        let cwd = ([centralDirectory].compactMap { $0 } + workspaceDirectories + [LmuxConfig.workingDirectory()])
+            .first { path in
                 var directory: ObjCBool = false
                 return FileManager.default.fileExists(atPath: path, isDirectory: &directory)
                     && directory.boolValue
             }
         let terminal = SurfaceView(app: app, options: SurfaceOptions(command: command, workingDirectory: cwd))
+        terminal.focusDidChange(false)
         terminal.setOcclusion(visible: false)
         workspace.inspectorTerminal = terminal
         if workspace === model.selected, model.inspectorTab == .terminal {
@@ -28,17 +32,30 @@ extension LmuxController {
     }
 
     func updateInspectorTerminalVisibility() {
-        let visible = visibleInspectorTerminal
-        for workspace in model.workspaces {
-            guard let terminal = workspace.inspectorTerminal else { continue }
-            let shown = terminal === visible
-            if terminal.occlusionVisible != shown { terminal.setOcclusion(visible: shown) }
-            if !shown, window.firstResponder === terminal { focusCurrent() }
-        }
+        let attached = visibleInspectorTerminal
+        let visible = windowShown ? attached : nil
         if let visible, pendingInspectorTerminalFocus === visible {
             pendingInspectorTerminalFocus = nil
             window.makeFirstResponder(visible)
         }
+        for workspace in model.workspaces {
+            guard let terminal = workspace.inspectorTerminal else { continue }
+            let shown = terminal === visible
+            if terminal.occlusionVisible != shown { terminal.setOcclusion(visible: shown) }
+            if terminal !== attached, window.firstResponder === terminal { focusCurrent() }
+            terminal.focusDidChange(shown && terminal.windowIsKey && window.firstResponder === terminal)
+        }
+    }
+
+    /// Shell names alone cannot distinguish an idle prompt from a shell running a foreground job.
+    func inspectorTerminalRunningProcess(_ terminal: SurfaceView) -> String? {
+        let foreground = terminal.foregroundPID
+        if foreground > 0, let pid = ClaudeProcess.representative(ofGroup: foreground) {
+            let name = ClaudeProcess.name(pid) ?? "a process"
+            let isSessionShell = ClaudeProcess.shells.contains(name) && foreground == getsid(pid)
+            return isSessionShell && !terminal.needsConfirmQuit ? nil : name
+        }
+        return terminal.needsConfirmQuit ? "a process" : nil
     }
 
     func requestCloseInspectorTerminal(_ terminal: SurfaceView) {
@@ -52,9 +69,15 @@ extension LmuxController {
         alert.informativeText = "關閉後會結束執行中的程序。"
         alert.addButton(withTitle: "關閉")
         alert.addButton(withTitle: "取消")
+        let restoreInspectorFocus = window.firstResponder === terminal
         alert.beginSheetModal(for: window) { [weak self, weak terminal] response in
-            guard response == .alertFirstButtonReturn, let terminal else { return }
-            self?.closeInspectorTerminal(terminal)
+            guard let self, let terminal else { return }
+            if response == .alertFirstButtonReturn {
+                self.closeInspectorTerminal(terminal)
+            } else if restoreInspectorFocus, self.visibleInspectorTerminal === terminal {
+                self.window.makeFirstResponder(terminal)
+                terminal.inputContext?.activate()
+            }
         }
     }
 
@@ -64,6 +87,7 @@ extension LmuxController {
         if restoringFocus, window?.firstResponder === terminal { focusCurrent() }
         let foreground = terminal.foregroundPID
         if foreground > 0 { killpg(foreground, SIGHUP) }
+        terminal.focusDidChange(false)
         terminal.removeFromSuperview()
         terminal.close()
     }

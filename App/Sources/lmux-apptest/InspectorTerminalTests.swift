@@ -3,7 +3,8 @@ import AppKit
 
 @MainActor
 func runInspectorTerminal(_ name: String?) async -> Int32 {
-    let cases = ["reflow", "ownership", "directory", "launch", "workspace", "lifecycle", "collapse", "launch-focus", "preview"]
+    let cases = ["reflow", "ownership", "directory", "launch", "workspace", "lifecycle", "collapse", "launch-focus", "preview",
+                 "last-tab", "window", "close-confirmation", "cmux"]
     if let name, !cases.contains(name) {
         print("FAIL [inspector-terminal] unknown case; expected \(cases.joined(separator: ", "))")
         return 2
@@ -14,10 +15,18 @@ func runInspectorTerminal(_ name: String?) async -> Int32 {
     case "directory": return await runInspectorTerminalDirectory(report)
     case "collapse": return await runInspectorTerminalCollapse()
     case "launch-focus": return await runInspectorTerminalLaunchFocus()
+    case "last-tab": return await runInspectorTerminalLastTab()
+    case "window": return await runInspectorTerminalWindow()
+    case "close-confirmation": return await runInspectorTerminalCloseConfirmation()
     default: break
     }
     let controller = makeController()
     switch name {
+    case "cmux":
+        let home = paths.stateDir.appendingPathComponent("cmux-home", isDirectory: true)
+        _ = writeCmuxFixture(home)
+        checkCmuxInspectorTerminals(report, controller, CmuxImport.plan(CmuxSources(home: home)))
+        return finish(report, controller)
     case "launch":
         await runInspectorTerminalLaunch(controller, report)
         return finish(report, controller)
