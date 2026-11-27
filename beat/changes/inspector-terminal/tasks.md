@@ -31,13 +31,13 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 - [ ] 登記 `directory`。用兩個暫存資料夾測試有效的中央終端機目錄優先、中央無有效目錄時改用 workspace 起始目錄，以及讀取舊版 layout 時的備援。已刪除目錄走相同備援。
 - [x] 讓 workspace 保留新建時解析出的起始路徑。於 `LayoutFile.WorkspaceState` 以可選欄位儲存，舊檔可用還原後第一個有效的終端機目錄，接著沿用既有 Ghostty 設定或 shell 預設目錄。解析確認路徑為有效目錄後才提供給 `SurfaceOptions.workingDirectory`。這個欄位只保存路徑。
-- [ ] 執行 `App/scripts/apptest.sh --inspector-terminal directory`。後續的 `launch` 再以真實 `pwd` 驗收開啟流程。
+- [x] 執行 `App/scripts/apptest.sh --inspector-terminal directory`。後續的 `launch` 再以真實 `pwd` 驗收開啟流程。
 
 ### Task 3 — workspace 持有右側 shell
 
 **程式** `App/Sources/LmuxUI/InspectorTerminal.swift`（新增）、`App/Sources/LmuxUI/Model.swift`、`App/Sources/LmuxUI/Controller.swift`。**測試** `App/Sources/lmux-apptest/InspectorTerminalTests.swift`。
 
-- [ ] 登記 `ownership`。用兩個 workspace 測試重複開啟只沿用一個 shell、不同 workspace 的輸出彼此獨立、關閉或退出會釋放原 surface。模擬已替換 shell 的舊 close callback 與非作用中 workspace 的 close callback，以 surface 身分檢查只處理擁有它的工作階段。
+- [x] 登記 `ownership`。用兩個 workspace 測試重複開啟只沿用一個 shell、不同 workspace 的輸出彼此獨立、關閉或退出會釋放原 surface。模擬已替換 shell 的舊 close callback 與非作用中 workspace 的 close callback，以 surface 身分檢查只處理擁有它的工作階段。
 - [x] 讓 `Workspace` 持有可觀察的可選 `SurfaceView`。由 `InspectorTerminal.swift` 使用既有 `GhosttyRuntime`、`SurfaceOptions` 建立 shell，並在真正結束時透過 `SurfaceView.close()` 釋放。右側 surface 留在中央分割樹、tab 清單、CLI 與 shell 還原索引之外。
 - [x] 讓 runtime close callback 與明確關閉共用以 surface 身分定位的關閉入口。將 `closeWorkspace` 和 `shutdown` 接到右側 shell 的清理。用原 surface 身分核對所有延遲事件，沿用現有前景程序終止行為，避免 workspace 或 App 結束後殘留程序。
 - [x] 執行 `App/scripts/apptest.sh --inspector-terminal ownership`。檢查實際 shell 輸出、surface 釋放，以及中央分割樹的內容。
@@ -97,3 +97,5 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 離屏 App 測試集中於 `InspectorTerminalTests.swift`。指定案例為 `reflow`、`directory`、`ownership`、`collapse` 和 `preview`。已驗證真正的 PTY 重排、目錄優先與備援、各 workspace 的 shell 與重開、兩次選單快捷鍵、收合期間 shell 指令繼續執行，以及普通文字路徑經實際滑鼠事件開啟 Markdown。既有 Workbench 測試會點擊四個分頁。另已驗證窄視窗自動隱藏與放寬後掛回原 shell，以及右側持有焦點時執行 Close Pane 不影響中央。
 
 已另驗證失效目錄備援、過期的 shell 退出回呼，以及非作用中 workspace 的 shell 退出隔離。原計畫的舊版目錄 fixture、全視窗鍵盤路由與窄視窗逐項手動操作仍保留核取項目。
+
+完整 App 回歸的獨立執行已通過主測試 522/522、Liquid Glass 86/86 和 Workbench 55/55。既有 `--attention` 測試量到三列執行中時閒置 CPU 為 1.16%，超過 1% 門檻，因此保留 `implement` 階段。
