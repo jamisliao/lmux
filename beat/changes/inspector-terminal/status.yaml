@@ -1,9 +1,9 @@
 name: inspector-terminal
 created: 2026-11-27
-phase: gherkin
+phase: implement
 preset: standard
 pipeline:
   proposal: { status: done }
   gherkin: { status: done }
   design: { status: skipped }
-  tasks: { status: pending }
+  tasks: { status: done }
