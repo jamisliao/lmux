@@ -100,4 +100,4 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 九個 Inspector 專項案例共 95 項檢查通過。在 624 pt 寬的可見視窗，將右側欄調到 240 pt 下限後，「終端機」、「開啟終端機」與「關閉終端機」均完整顯示。`⌃⌘T` 可從其他分頁開啟並聚焦右側 shell，`⌘W` 可在右側取得焦點時關閉它。可見視窗也確認右側能執行 `pwd`，中央 workspace 保留。
 
-前一輪完整 App 回歸已通過主測試 522/522、Liquid Glass 86/86 和 Workbench 55/55。當時 `--attention` 測得三列執行中時閒置 CPU 為 1.16%，超過 1% 門檻。
+在前次 `--attention` 測得 1.16% 後，這輪完整 App 回歸同一項測得 0.57%，通過 1% 門檻。這輪 `launch` 在目錄變更觸發 Inspector 更新期間遺失滑鼠點擊。測試改在更新完成後送出點擊，連續十次通過，每次 13/13。
