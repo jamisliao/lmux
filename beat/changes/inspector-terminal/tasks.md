@@ -29,7 +29,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 **程式** `App/Sources/LmuxUI/Model.swift`、`App/Sources/LmuxUI/Controller.swift`、`App/Sources/LmuxUI/Persistence.swift`。**測試** `App/Sources/lmux-apptest/InspectorTerminalTests.swift`。
 
-- [ ] 登記 `directory`。用兩個暫存資料夾測試有效的中央終端機目錄優先、中央無有效目錄時改用 workspace 起始目錄，以及讀取舊版 layout 時的備援。已刪除目錄走相同備援。
+- [x] 登記 `directory`。用兩個暫存資料夾測試有效的中央終端機目錄優先、中央無有效目錄時改用 workspace 起始目錄，以及讀取舊版 layout 時的備援。已刪除目錄走相同備援。
 - [x] 讓 workspace 保留新建時解析出的起始路徑。於 `LayoutFile.WorkspaceState` 以可選欄位儲存，舊檔可用還原後第一個有效的終端機目錄，接著沿用既有 Ghostty 設定或 shell 預設目錄。解析確認路徑為有效目錄後才提供給 `SurfaceOptions.workingDirectory`。這個欄位只保存路徑。
 - [x] 執行 `App/scripts/apptest.sh --inspector-terminal directory`。後續的 `launch` 再以真實 `pwd` 驗收開啟流程。
 
@@ -46,8 +46,8 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 **程式** `App/Sources/LmuxUI/RightInspectorView.swift`、`App/Sources/LmuxUI/InspectorTerminalView.swift`（新增）、`App/Sources/LmuxUI/Model.swift`。**測試** `App/Sources/lmux-apptest/InspectorTerminalInteractionTests.swift`（新增）、案例登記檔。
 
-- [ ] 登記 `launch`、`workspace`、`lifecycle`。從真正的 Inspector 按鈕開啟終端機，對中央執行 `cd` 並等候實際目錄回報，另以不回報目錄的 fixture 驗證備援，兩條路都在掛載的右側 shell 取得 `pwd`。確認中央 tab 數量不變。此任務可用直接送到已掛載 surface 的輸入確認 shell 正常，下一任務再驗證視窗送鍵。
-- [ ] 覆蓋可見的 A → 未開啟右側終端機的 B → 從按鈕開啟 B → 返回 A，確認 A 的記號與 shell 狀態。另從右側按鈕關閉，確認出現開啟入口，重新開啟後可執行指令且找不到舊輸出。
+- [x] 登記 `launch`、`workspace`、`lifecycle`。從真正的 Inspector 按鈕開啟終端機，對中央執行 `cd` 並等候實際目錄回報，另以不回報目錄的 fixture 驗證備援，兩條路都在掛載的右側 shell 取得 `pwd`。確認中央 tab 數量不變。此任務可用直接送到已掛載 surface 的輸入確認 shell 正常，下一任務再驗證視窗送鍵。
+- [x] 覆蓋可見的 A → 未開啟右側終端機的 B → 從按鈕開啟 B → 返回 A，確認 A 的記號與 shell 狀態。另從右側按鈕關閉，確認出現開啟入口，重新開啟後可執行指令且找不到舊輸出。
 - [x] 新增 `InspectorTab.terminal` 與開啟、關閉按鈕。用 `NSViewRepresentable` 提供 AppKit 容器，掛載 workspace 持有的 surface。容器拆卸只移除仍屬於該容器的 surface，避免拆掉後續容器已掛載的同一個 view。確認切換分頁與 workspace 時原本的 shell 繼續執行。
 - [x] Ask 暫時顯示時保留原 live shell。沿用上一個非 Ask 分頁的回復流程，前一頁是「終端機」時回到該分頁。還原 layout 可顯示「終端機」的開啟入口。
 - [ ] 執行 `App/scripts/apptest.sh --inspector-terminal launch`、`workspace`、`lifecycle` 三個指定案例與 `App/scripts/apptest.sh --inspector-ask`。
@@ -56,9 +56,9 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 **程式** `App/Sources/LmuxUI/Controller.swift`、`App/Sources/LmuxUI/RootView.swift`、`App/Sources/LmuxUI/AskControl.swift`。**測試** `App/Sources/lmux-apptest/InspectorTerminalFocusTests.swift`（新增）、案例登記檔。
 
-- [ ] 登記 `collapse`。由兩個中央終端機中非預設的那一個開啟右側 shell。從右側發送第一次 `⌥⌘B`，確認中央的實際 frame 變寬，且原本的中央終端機收到 AppKit 路由的鍵盤輸入。用檔案握手控制右側 shell，在 Inspector 隱藏後放行，等它輸出並回報確認，再從中央按第二次 `⌥⌘B`，確認回到「終端機」分頁且看到前後標記。
+- [x] 登記 `collapse`。由兩個中央終端機中非預設的那一個開啟右側 shell。從右側發送第一次 `⌥⌘B`，確認中央的實際 frame 變寬，且原本的中央終端機收到 AppKit 路由的鍵盤輸入。用檔案握手控制右側 shell，在 Inspector 隱藏後放行，等它輸出並回報確認，再從中央按第二次 `⌥⌘B`，確認回到「終端機」分頁且看到前後標記。
 - [x] 依 Root 實際排版、選取的 workspace、分頁及 surface 是否已掛載，統一更新遮蔽與鍵盤焦點。讓 `ensureFocus()` 保留符合這些條件的右側第一回應者，中央仍以原本 `focusedPane` 為收合時的焦點目標。開始 shell 或明確選擇終端機分頁時，等 view 掛載後再給焦點。作業前重查當前顯示狀態與 surface 身分，避免延遲工作搶走焦點。
-- [ ] 以 `launch-focus` 重跑開啟操作並經視窗送鍵，確認開啟後立即可用。在 `collapse` 補測縮到無法顯示 Inspector 時右側指令照常進行，放寬後仍取得到輸出。快速切換分頁／workspace 並讓 Ask 暫時蓋過終端機，檢查舊 surface 無法搶走焦點。
+- [x] 以 `launch-focus` 重跑開啟操作並經視窗送鍵，確認開啟後立即可用。在 `collapse` 補測縮到無法顯示 Inspector 時右側指令照常進行，放寬後仍取得到輸出。快速切換分頁／workspace 並讓 Ask 暫時蓋過終端機，檢查舊 surface 無法搶走焦點。
 - [ ] 執行 `App/scripts/apptest.sh --inspector-terminal collapse`、`App/scripts/apptest.sh --inspector-terminal launch-focus` 及 `App/scripts/apptest.sh --liquid-glass-workbench`、`App/scripts/apptest.sh --inspector-ask`。
 
 ### Task 6 — 關閉快捷鍵辨識右側終端機
@@ -94,8 +94,10 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 ## 實作驗證紀錄
 
-離屏 App 測試集中於 `InspectorTerminalTests.swift`。指定案例為 `reflow`、`directory`、`ownership`、`collapse` 和 `preview`。已驗證真正的 PTY 重排、目錄優先與備援、各 workspace 的 shell 與重開、兩次選單快捷鍵、收合期間 shell 指令繼續執行，以及普通文字路徑經實際滑鼠事件開啟 Markdown。既有 Workbench 測試會點擊四個分頁。另已驗證窄視窗自動隱藏與放寬後掛回原 shell，以及右側持有焦點時執行 Close Pane 不影響中央。
+離屏 App 測試包含 `reflow`、`directory`、`ownership`、`launch`、`workspace`、`lifecycle`、`collapse`、`launch-focus` 和 `preview`。已從 Inspector 按鈕開啟真實 shell，透過 `pwd` 驗證工作目錄。舊版 layout 的第一個窗格目錄失效時，會採用下一個有效的已還原終端機目錄。
 
-已另驗證失效目錄備援、過期的 shell 退出回呼，以及非作用中 workspace 的 shell 退出隔離。原計畫的舊版目錄 fixture、全視窗鍵盤路由與窄視窗逐項手動操作仍保留核取項目。
+視窗事件已驗證收合前後的鍵盤路由，以及窄視窗暫時隱藏期間 shell 持續輸出。Ask 自動覆蓋右側 shell 時會先把鍵盤交回中央，回到「終端機」分頁後保留原 shell。長路徑案例確認同一份 PTY 輸出重排後可以點擊並顯示 Markdown，切回「終端機」時也保留 shell 變數和輸出。
 
-完整 App 回歸的獨立執行已通過主測試 522/522、Liquid Glass 86/86 和 Workbench 55/55。既有 `--attention` 測試量到三列執行中時閒置 CPU 為 1.16%，超過 1% 門檻，因此保留 `implement` 階段。
+九個 Inspector 專項案例共 95 項檢查通過。在 624 pt 寬的可見視窗，將右側欄調到 240 pt 下限後，「終端機」、「開啟終端機」與「關閉終端機」均完整顯示。`⌃⌘T` 可從其他分頁開啟並聚焦右側 shell，`⌘W` 可在右側取得焦點時關閉它。可見視窗也確認右側能執行 `pwd`，中央 workspace 保留。
+
+前一輪完整 App 回歸已通過主測試 522/522、Liquid Glass 86/86 和 Workbench 55/55。當時 `--attention` 測得三列執行中時閒置 CPU 為 1.16%，超過 1% 門檻。

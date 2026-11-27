@@ -1,0 +1,211 @@
+// @feature: inspector-terminal.feature
+
+import AppKit
+import LmuxTerminal
+@testable import LmuxUI
+
+// @scenario: 由右側終端機收合後，鍵盤回到中央且右側指令繼續執行
+@MainActor
+func runInspectorTerminalCollapse() async -> Int32 {
+    let report = Report()
+    report.section = "inspector-terminal/collapse"
+    let controller = makeController()
+    let window = controller.window!
+    controller.model.sidebarVisible = true
+    controller.model.sidebarWidth = 260
+    guard let workspace = controller.model.selected,
+          let defaultPane = workspace.focusedPane,
+          let activePane = controller.split(defaultPane, .down),
+          let central = activePane.surface else {
+        report.check("created two central terminals", false)
+        return finish(report, controller)
+    }
+    let defaultReady = await sinks.waitReady(defaultPane.id)
+    let activeReady = await sinks.waitReady(activePane.id)
+    report.check("both central PTYs are ready", defaultReady && activeReady)
+
+    controller.focus(defaultPane)
+    await click(central, at: NSPoint(x: central.bounds.midX, y: central.bounds.midY))
+    report.check("selected the other central terminal before opening Inspector",
+                 workspace.focusedPane === activePane && window.firstResponder === central)
+    controller.showInspectorTab(.preview)
+    await clickInspectorTerminalTab(controller)
+    guard await clickInspectorTerminalButton("開啟終端機", in: controller),
+          let right = workspace.inspectorTerminal else {
+        report.check("opened the Inspector shell from its button", false)
+        return finish(report, controller)
+    }
+    let focused = await waitFor {
+        controller.visibleInspectorTerminal === right && window.firstResponder === right && right.foregroundPID > 0
+    }
+    report.check("the mounted Inspector terminal has keyboard focus", focused)
+    let width = central.frame.width
+    let inspectorWidth = controller.root.rightInspectorHost.frame.width
+    report.check("the central terminal is laid out beside the Inspector",
+                 width > 0 && inspectorWidth > 0 && !controller.root.rightInspectorHost.isHidden)
+
+    let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("inspector-focus-" + UUID().uuidString)
+    do { try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false) }
+    catch {
+        report.check("created shell handshake directory", false, "\(error)")
+        return finish(report, controller)
+    }
+    defer { try? FileManager.default.removeItem(at: fixture) }
+    let collapse = InspectorOutputHandshake(directory: fixture, label: "collapse")
+    let beforeCollapse = await collapse.start(in: right)
+    report.check("right shell printed before collapse and is waiting for release", beforeCollapse)
+
+    await cmd("b", option: true, window: window)
+    let collapsed = await waitFor {
+        controller.root.rightInspectorHost.isHidden && !right.occlusionVisible
+            && abs(central.frame.width - width - inspectorWidth) < 1
+    }
+    report.check("⌥⌘B returns actual window width to the central terminal", collapsed,
+                 "before \(width) pt, after \(central.frame.width) pt, Inspector \(inspectorWidth) pt")
+    report.check("focus returns to the central terminal selected before launch",
+                 window.firstResponder === central && workspace.focusedPane === activePane)
+    await type("aftercollapse\r", window: window)
+    let received = await sinks.wait(activePane.id, contains: "aftercollapse")
+    report.check("window key events reach the selected central PTY", received && !sinks.text(defaultPane.id).contains("aftercollapse"))
+
+    let completedWhileCollapsed = collapsed ? await collapse.releaseAndWait() : false
+    report.check("right shell acknowledges completion while the Inspector is collapsed",
+                 completedWhileCollapsed && controller.root.rightInspectorHost.isHidden)
+    await cmd("b", option: true, window: window)
+    let reopened = await waitFor {
+        controller.model.inspectorTab == .terminal && controller.visibleInspectorTerminal === right && collapse.hasOutput(in: right)
+    }
+    report.check("second ⌥⌘B restores the Terminal tab and shows both output markers", reopened)
+
+    // Resize the actual window with the right terminal focused and a second command awaiting release.
+    await click(right, at: NSPoint(x: right.bounds.midX, y: right.bounds.midY))
+    report.check("right terminal owns focus before resizing", window.firstResponder === right)
+    let narrow = InspectorOutputHandshake(directory: fixture, label: "narrow")
+    let beforeNarrow = await narrow.start(in: right)
+    report.check("right shell is waiting before the window narrows", beforeNarrow)
+    let frame = window.frame
+    // 619 pt leaves 239 pt for the Inspector, just below its 240 pt minimum.
+    window.setFrame(NSRect(x: frame.minX, y: frame.minY, width: 619, height: frame.height), display: false)
+    controller.root.layoutSubtreeIfNeeded()
+    let autoHidden = await waitFor {
+        controller.root.rightInspectorHost.isHidden && !right.occlusionVisible && window.firstResponder === central
+    }
+    report.check("the narrow window moves keyboard focus back to the central terminal", autoHidden)
+    let completedWhileNarrow = autoHidden ? await narrow.releaseAndWait() : false
+    report.check("right shell acknowledges completion while hidden at narrow width",
+                 completedWhileNarrow && controller.root.rightInspectorHost.isHidden)
+    window.setFrame(frame, display: false)
+    controller.root.layoutSubtreeIfNeeded()
+    let widened = await waitFor { controller.visibleInspectorTerminal === right && narrow.hasOutput(in: right) }
+    report.check("widening restores the same shell and its new output", widened)
+    return finish(report, controller)
+}
+
+// @scenario: 從目前中央終端機的工作目錄開啟右側 shell
+@MainActor
+func runInspectorTerminalLaunchFocus() async -> Int32 {
+    let report = Report()
+    report.section = "inspector-terminal/launch-focus"
+    let controller = makeController(openingDirectories: ["/"])
+    let window = controller.window!
+    guard let workspace = controller.model.selected,
+          let pane = workspace.focusedPane, let central = pane.surface,
+          let token = controller.token(for: pane) else {
+        report.check("created a central terminal with a pane token", false)
+        return finish(report, controller)
+    }
+    let ready = await sinks.waitReady(pane.id)
+    report.check("the central PTY is ready", ready)
+    controller.showInspectorTab(.preview)
+    await clickInspectorTerminalTab(controller)
+    let opened = await clickInspectorTerminalButton("開啟終端機", in: controller, settleMs: 16)
+    // The launch button should give the terminal focus. Send keys without waiting for firstResponder.
+    await type("pwd\r", window: window)
+    guard opened, let right = workspace.inspectorTerminal else {
+        report.check("opened the Inspector shell from its button", false)
+        return finish(report, controller)
+    }
+    let pwd = await waitFor { right.viewportRows().rows.contains { $0.text == "/" } }
+    let launchInputWorked = pwd && window.firstResponder === right && !sinks.text(pane.id).contains("pwd")
+    report.check("keys sent through the window immediately after launch execute in the shell", launchInputWorked,
+                 launchInputWorked ? "" : "right output: \(right.readText(viewportOnly: true))")
+
+    let otherWorkspace = controller.newWorkspace(select: false)
+    guard let otherPane = otherWorkspace.focusedPane, let otherCentral = otherPane.surface else {
+        report.check("created a second workspace", false)
+        return finish(report, controller)
+    }
+    let otherReady = await sinks.waitReady(otherPane.id)
+    report.check("the second workspace's central PTY is ready", otherReady)
+    // Queue a focus update in the first workspace and switch workspace before AppKit handles it.
+    controller.showInspectorTab(.trace)
+    controller.showInspectorTab(.terminal)
+    controller.root.layoutSubtreeIfNeeded()
+    controller.select(otherWorkspace)
+    await type("workspacefocus\r", window: window)
+    let otherReceived = await sinks.wait(otherPane.id, contains: "workspacefocus")
+    report.check("after a rapid tab and workspace switch, window input reaches the new workspace",
+                 otherReceived && window.firstResponder === otherCentral && !right.occlusionVisible)
+
+    controller.select(workspace)
+    let remounted = await waitFor { controller.visibleInspectorTerminal === right }
+    await click(right, at: NSPoint(x: right.bounds.midX, y: right.bounds.midY))
+    report.check("the first workspace's Inspector terminal owns focus before Ask", remounted && window.firstResponder === right)
+    controller.showInspectorTab(.terminal)
+    controller.root.layoutSubtreeIfNeeded()
+    let created = controller.handleControl(["cmd": "ask-create", "token": token, "lenient": true, "spec": [
+        "intro": "Confirm while the Inspector terminal is open.",
+        "questions": [["id": "focus", "question": "Keep keyboard focus?", "options": ["Yes"]]]
+    ]])
+    guard let sessionID = created["sessionId"] as? String else {
+        report.check("opened Ask over the Inspector terminal", false, "\(created)")
+        return finish(report, controller)
+    }
+    let askShown = await waitFor {
+        controller.model.inspectorTab == .ask && !controller.root.rightInspectorHost.isHidden
+            && right.window == nil && !right.occlusionVisible
+    }
+    await type("askfocus\r", window: window)
+    let askReceived = await sinks.wait(pane.id, contains: "askfocus")
+    report.check("a queued Inspector terminal focus request cannot steal input while Ask is open",
+                 askShown && askReceived && window.firstResponder === central)
+
+    controller.askStore.cancel(sessionID: sessionID)
+    controller.syncAskStates()
+    let restored = await waitFor {
+        controller.model.inspectorTab == .terminal && controller.visibleInspectorTerminal === right
+    }
+    await type("afterask\r", window: window)
+    let resumedCentral = await sinks.wait(pane.id, contains: "afterask")
+    report.check("resolving Ask restores the same terminal without stealing central focus",
+                 restored && resumedCentral && window.firstResponder === central)
+    return finish(report, controller)
+}
+
+private struct InspectorOutputHandshake {
+    let directory: URL
+    let label: String
+
+    private var release: URL { directory.appendingPathComponent("\(label)-release") }
+    private var acknowledged: URL { directory.appendingPathComponent("\(label)-ack") }
+    private var before: String { "before-\(label)" }
+    private var after: String { "during-\(label)" }
+
+    @MainActor
+    func start(in terminal: SurfaceView) async -> Bool {
+        terminal.sendText("printf '%s\\n' '\(before)'; while [ ! -f '\(release.path)' ]; do sleep 0.02; done; printf '%s\\n' '\(after)'; : > '\(acknowledged.path)'\n")
+        return await waitFor { terminal.viewportRows().rows.contains { $0.text == before } }
+    }
+
+    @MainActor
+    func releaseAndWait() async -> Bool {
+        guard FileManager.default.createFile(atPath: release.path, contents: Data()) else { return false }
+        return await waitFor { FileManager.default.fileExists(atPath: acknowledged.path) }
+    }
+
+    @MainActor
+    func hasOutput(in terminal: SurfaceView) -> Bool {
+        let rows = terminal.viewportRows().rows.map(\.text)
+        return rows.contains(before) && rows.contains(after)
+    }
+}

@@ -117,7 +117,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     public var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
-                headerBar(compactTabs: hasAsk || geometry.size.width < 440)
+                headerBar(width: geometry.size.width)
             }
             .frame(height: 38)
             Divider()
@@ -156,17 +156,19 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         }
     }
 
-    private func headerBar(compactTabs: Bool) -> some View {
+    private func headerBar(width: CGFloat) -> some View {
         let tabs = Self.visibleTabs(hasAsk: hasAsk)
         let unanswered = activeAskSession.map { max(0, $0.spec.questions.count - $0.answeredCount) } ?? 0
+        let narrow = width < 300
         return HStack(spacing: 2) {
             ForEach(tabs, id: \.self) { tab in
                 tabButton(
                     tab,
-                    label: Self.tabLabel(tab, compact: compactTabs),
+                    label: Self.tabLabel(tab, compact: hasAsk || width < 440),
                     icon: iconName(for: tab),
                     badgeCount: tab == .ask ? unanswered : 0,
-                    compactMode: hasAsk
+                    showIcon: !narrow && (!hasAsk || model.inspectorTab == tab),
+                    compactMode: hasAsk || narrow
                 )
             }
         }
@@ -198,8 +200,9 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         _ tab: InspectorTab,
         label: String,
         icon: String,
-        badgeCount: Int = 0,
-        compactMode: Bool = false
+        badgeCount: Int,
+        showIcon: Bool,
+        compactMode: Bool
     ) -> some View {
         let isSelected = model.inspectorTab == tab
         Button {
@@ -218,7 +221,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
             }
         } label: {
             HStack(spacing: 4) {
-                if !compactMode || isSelected {
+                if showIcon {
                     Image(systemName: icon)
                         .font(.system(size: 10, weight: .medium))
                 }

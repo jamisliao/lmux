@@ -280,7 +280,12 @@ extension LmuxController {
             // running unseen.
             guard Self.isWellFormed(w.root), let root = buildNode(w.root) else { dropped = true; continue }
             let ws = Workspace(id: w.id, accent: w.accent, root: root)
-            ws.startingDirectory = w.startingDirectory ?? ws.panes.first(where: { $0.surface != nil })?.cwd
+            ws.startingDirectory = w.startingDirectory ?? ws.panes.lazy.filter { $0.surface != nil }
+                .compactMap(\.cwd).first { path in
+                    var isDirectory: ObjCBool = false
+                    return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+                        && isDirectory.boolValue
+                }
             ws.customTitle = w.customTitle
             ws.tabsExpanded = w.tabsExpanded ?? false
             if let f = w.focusedPane, let p = ws.panes.first(where: { $0.id == f }) { ws.focusedPane = p }
