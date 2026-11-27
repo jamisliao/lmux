@@ -1,0 +1,120 @@
+import AppKit
+import LmuxTerminal
+@testable import LmuxUI
+
+@MainActor
+func runInspectorTerminalWindow() async -> Int32 {
+    let report = Report()
+    report.section = "inspector-terminal/window"
+    let controller = makeController()
+    guard let workspace = controller.model.selected else {
+        report.check("the workspace exists", false)
+        return finish(report, controller)
+    }
+
+    controller.showInspectorTab(.preview)
+    controller.openInspectorTerminal(in: workspace, command: "/bin/sh")
+    guard let right = workspace.inspectorTerminal else {
+        report.check("created an Inspector surface", false)
+        return finish(report, controller)
+    }
+    report.check("an Inspector shell created behind another tab starts unfocused",
+                 !right.focused && !right.occlusionVisible)
+    controller.showInspectorTab(.terminal)
+    let mounted = await inspectorTerminalWait {
+        controller.visibleInspectorTerminal === right && controller.window.firstResponder === right
+    }
+    report.check("the Inspector takes keyboard focus when opened", mounted)
+    right.focusDidChange(false)
+    controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: controller.window))
+    report.check("a key-window event refreshes Ghostty focus on the Inspector responder", right.focused)
+
+    let didEndSheet = Notification(name: NSWindow.didEndSheetNotification, object: controller.window)
+    controller.windowDidEndSheet(didEndSheet)
+    // The real delegate restores focus on the next main-queue turn.
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+    report.check("ending a sheet preserves the active Inspector responder",
+                 controller.window.firstResponder === right && right.focused)
+
+    controller.window.makeFirstResponder(right)
+    controller.windowShownOverride = false
+    controller.windowDidMiniaturize(Notification(name: NSWindow.didMiniaturizeNotification, object: controller.window))
+    report.check("window hide suspends rendering and Ghostty keyboard focus",
+                 !right.occlusionVisible && !right.focused)
+    controller.windowShownOverride = true
+    controller.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: controller.window))
+    report.check("showing the window restores rendering and keyboard focus to the same Inspector",
+                 right.occlusionVisible && right.focused && controller.window.firstResponder === right)
+    controller.windowShownOverride = nil
+    return finish(report, controller)
+}
+
+@MainActor
+func runInspectorTerminalCloseConfirmation() async -> Int32 {
+    let report = Report()
+    report.section = "inspector-terminal/close-confirmation"
+    let controller = makeController()
+    let workspace = controller.newWorkspace(program: "/bin/sh")
+    guard let pane = workspace.focusedPane, let central = pane.surface else {
+        report.check("the workspace has a central shell", false)
+        return finish(report, controller)
+    }
+    controller.openInspectorTerminal(in: workspace, command: "/bin/sh")
+    guard let right = workspace.inspectorTerminal else {
+        report.check("the Inspector surface exists", false)
+        return finish(report, controller)
+    }
+    let ready = await inspectorTerminalWait { central.foregroundPID > 0 && right.foregroundPID > 0 }
+    report.check("both shells are ready", ready)
+    let shellGroup = right.foregroundPID
+    right.sendText("/bin/sh -c '/bin/sleep 60; echo finished'\n")
+    let nested = await inspectorTerminalWait {
+        let group = right.foregroundPID
+        guard group > 0, group != shellGroup,
+              let pid = ClaudeProcess.representative(ofGroup: group) else { return false }
+        return ClaudeProcess.name(pid).map(ClaudeProcess.shells.contains) == true
+    }
+    report.check("only the Inspector has a busy shell-named foreground job",
+                 nested && controller.runningProcess(pane) == nil)
+    report.check("the quit confirmation includes the hidden Inspector job",
+                 controller.quitConfirmationWorkspaceTitles.last == workspace.title &&
+                 controller.quitConfirmationWorkspaceTitles.count == controller.panesNeedingQuitConfirmation.count + 1)
+    controller.requestCloseWorkspaces([workspace])
+    let card = pane.view.overlay.card
+    report.check("workspace close asks before terminating the hidden Inspector job",
+                 card != nil && controller.model.workspaces.contains { $0 === workspace } && right.surface != nil)
+    card?.cancel.performClick()
+    report.check("canceling workspace close leaves the live Inspector shell in place",
+                 workspace.inspectorTerminal === right && right.surface != nil)
+    if card != nil {
+        controller.showInspectorTab(.terminal)
+        let mounted = await inspectorTerminalWait { controller.visibleInspectorTerminal === right }
+        // This case starts from the Inspector as keyboard responder. Window tests cover automatic focus.
+        let focused = mounted && controller.window.makeFirstResponder(right) &&
+            controller.window.firstResponder === right
+        report.check("the busy Inspector is the keyboard responder before closing from its workspace", focused)
+        controller.requestCloseWorkspaces([workspace])
+        report.check("workspace close moves keyboard focus to its confirmation card host",
+                     controller.window.firstResponder === central && pane.view.overlay.card != nil)
+        await type("\u{1b}", window: controller.window)
+        report.check("Escape cancels the card and returns focus to the Inspector job",
+                     pane.view.overlay.card == nil && workspace.inspectorTerminal === right &&
+                     controller.window.firstResponder === right)
+    }
+    if workspace.inspectorTerminal === right {
+        do {
+            let config = LmuxConfig.configFile
+            let original = try String(contentsOf: config, encoding: .utf8)
+            try (original + "\nconfirm-close-surface = false\n").write(to: config, atomically: true, encoding: .utf8)
+            controller.reloadTerminalConfig()
+            let declined = await inspectorTerminalWait { !right.needsConfirmQuit }
+            report.check("quit follows Ghostty's explicit no-confirmation setting for Inspector surfaces",
+                         declined && controller.quitConfirmationWorkspaceTitles.count == controller.panesNeedingQuitConfirmation.count)
+        } catch {
+            report.check("configured the isolated Ghostty confirmation opt-out", false, error.localizedDescription)
+        }
+    }
+    return finish(report, controller)
+}

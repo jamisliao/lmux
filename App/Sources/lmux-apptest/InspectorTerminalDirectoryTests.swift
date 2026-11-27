@@ -80,6 +80,30 @@ func runInspectorTerminalDirectory(_ report: Report) async -> Int32 {
         await checkInspectorShellDirectory(controller, workspace, expected: expected,
                                             description: description, report: report)
     }
+    do {
+        let file = current.appendingPathComponent("preview.md")
+        try "# Inspector cwd fallback".write(to: file, atomically: true, encoding: .utf8)
+        if let pane = workspace.focusedPane, let preview = controller.newPreviewTab(file, after: pane) {
+            report.check("the focused central tab previews a file outside the workspace starting directory",
+                         workspace.focusedPane === preview && preview.surface == nil && preview.cwd == current.path)
+            await checkInspectorShellDirectory(controller, workspace, expected: base,
+                                                description: "the workspace directory when a preview is focused",
+                                                report: report)
+            pane.cwd = base.path
+            controller.moveTabToNewWorkspace(pane)
+            if let moved = pane.workspace, moved !== workspace, controller.newPreviewTab(file, after: pane) != nil {
+                await checkInspectorShellDirectory(controller, moved, expected: base,
+                                                    description: "the moved workspace directory when a preview is focused",
+                                                    report: report)
+            } else {
+                report.check("created a new workspace from the central terminal tab", false)
+            }
+        } else {
+            report.check("created a central preview tab", false)
+        }
+    } catch {
+        report.check("wrote the preview directory fixture", false, error.localizedDescription)
+    }
     return finish(report, controller)
 }
 

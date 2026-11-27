@@ -415,6 +415,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             guard let s = p.surface else { continue }
             s.focusDidChange(s.windowIsKey && window.firstResponder === s)
         }
+        updateInspectorTerminalVisibility()
     }
 
     /// After a screen change: a window whose titlebar no screen shows comes back onto the screen it
@@ -460,6 +461,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                 p.surface?.setOcclusion(visible: shown && ws === model.selected && (ws.zoomedPane == nil || p === ws.zoomedPane))
             }
         }
+        updateInspectorTerminalVisibility()
     }
 
     public func windowDidChangeOcclusionState(_ notification: Notification) { syncOcclusion() }
@@ -472,6 +474,10 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.window.attachedSheet == nil else { return }
+                if let terminal = self.visibleInspectorTerminal, self.window.firstResponder === terminal {
+                    terminal.inputContext?.activate()
+                    return
+                }
                 if !(self.window.firstResponder is NSText) { self.focusCurrent() }
                 self.model.selected?.focusedPane?.surface?.inputContext?.activate()
             }
@@ -505,10 +511,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         reopenWindowCalls += 1
         hideAfterFullScreen = false  // reopened while leaving full screen to close: it stays
         guard !headless else { return }
+        let focusedInspector = visibleInspectorTerminal.flatMap { window.firstResponder === $0 ? $0 : nil }
         if window.isMiniaturized { window.deminiaturize(nil) }
         if !window.isVisible { window.makeKeyAndOrderFront(nil) }
         NSApp.activate(ignoringOtherApps: true)
         syncOcclusion()
+        if let focusedInspector, visibleInspectorTerminal === focusedInspector,
+           window.makeFirstResponder(focusedInspector) { return }
         focusCurrent()
     }
 
@@ -518,15 +527,22 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         model.workspaces.flatMap(\.panes).filter { $0.surface?.needsConfirmQuit == true }
     }
 
+    var quitConfirmationWorkspaceTitles: [String] {
+        panesNeedingQuitConfirmation.map { $0.workspace?.title ?? "a pane" } + model.workspaces.compactMap { ws in
+            guard ws.inspectorTerminal?.needsConfirmQuit == true else { return nil }
+            return ws.title
+        }
+    }
+
     /// ⌘Q: like Ghostty, ask before killing running processes.
     public func shouldTerminate() -> NSApplication.TerminateReply {
         guard settings.warnBeforeQuit else { return .terminateNow }
-        let busy = panesNeedingQuitConfirmation
+        let busy = quitConfirmationWorkspaceTitles
         guard !headless, !busy.isEmpty else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Quit lmux?"
         alert.informativeText = busy.count == 1
-            ? "A process is still running in “\(busy[0].workspace?.title ?? "a pane")”. Quitting will terminate it."
+            ? "A process is still running in “\(busy[0])”. Quitting will terminate it."
             : "Processes are still running in \(busy.count) panes. Quitting will terminate them."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
@@ -1019,8 +1035,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         guard let ws = pane.workspace, let node = ws.root.find(pane) else { return }
         if node.tabs.count > 1 { closeTab(pane, in: node); return }
         let prevFocused = ws.focusedPane
+        let focusedInspector = visibleInspectorTerminal.flatMap { window.firstResponder === $0 ? $0 : nil }
         ws.zoomedPane = nil  // closing while zoomed unzooms first, then closes as normal
-        guard removeLeaf(node, in: ws, leaving: pane) else {
+        guard removeLeaf(node, in: ws, leaving: pane) || replaceLastPaneForInspector(in: ws) else {
             closeWorkspace(ws)
             return
         }
@@ -1028,10 +1045,25 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         ws.structureChanged()
         if ws === model.selected {
             rebuildContent()
-            focusCurrent()
+            if let focusedInspector, focusedInspector === visibleInspectorTerminal {
+                window.makeFirstResponder(focusedInspector)
+                refreshPaneChrome()
+            } else {
+                focusCurrent()
+            }
             if ws.focusedPane !== prevFocused { activePaneDidChange(to: ws.focusedPane, in: ws) }
         }
         scheduleSave()
+    }
+
+    /// A workspace with a live Inspector shell still needs a central pane for its split tree.
+    func replaceLastPaneForInspector(in workspace: Workspace) -> Bool {
+        guard workspace.inspectorTerminal?.surface != nil else { return false }
+        let pane = makePane(cwd: workspace.startingDirectory ?? LmuxConfig.workingDirectory())
+        pane.startedPlain = true
+        pane.surface?.setOcclusion(visible: false)
+        workspace.root = SplitNode(pane: pane)
+        return true
     }
 
     /// Take the leaf `node` out of the tree: its sibling takes the parent's place (focus moves off

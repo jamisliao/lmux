@@ -8,6 +8,7 @@ import LmuxTerminal
 
 @MainActor
 func runInspectorTerminalReflow(_ controller: LmuxController, _ report: Report, preview: Bool) async -> Int32 {
+    let originalInspector: SurfaceView?
     if preview {
         guard let workspace = controller.model.selected else {
             report.check("workspace exists", false)
@@ -16,19 +17,22 @@ func runInspectorTerminalReflow(_ controller: LmuxController, _ report: Report, 
         controller.showInspectorTab(.terminal)
         controller.openInspectorTerminal(in: workspace, command: "/bin/sh")
         controller.root.layoutSubtreeIfNeeded()
+        guard let right = workspace.inspectorTerminal else {
+            report.check("the original Inspector shell exists", false)
+            return finish(report, controller)
+        }
+        originalInspector = right
         let attached = await inspectorTerminalWait {
-            guard let right = workspace.inspectorTerminal else { return false }
             return right.window === controller.window && controller.window.firstResponder === right
         }
         report.check("Inspector terminal mounts and takes focus", attached)
-        if let right = workspace.inspectorTerminal {
-            right.sendText("preview_state=inspector; echo before-preview\n")
-            let printed = await inspectorTerminalWait {
-                right.viewportRows().rows.contains { $0.text == "before-preview" }
-            }
-            report.check("the original Inspector shell has output before preview", printed)
+        right.sendText("preview_state=inspector; echo before-preview\n")
+        let printed = await inspectorTerminalWait {
+            right.viewportRows().rows.contains { $0.text == "before-preview" }
         }
+        report.check("the original Inspector shell has output before preview", printed)
     } else {
+        originalInspector = nil
         controller.showInspectorTab(.preview)
     }
     controller.root.layoutSubtreeIfNeeded()
@@ -72,7 +76,10 @@ func runInspectorTerminalReflow(_ controller: LmuxController, _ report: Report, 
         terminal.viewportRows().rows.contains { $0.text.hasPrefix(path) }
     }
     report.check("existing PTY output reflows into one row", reflowed)
-    if preview, reflowed, let original = controller.model.selected?.inspectorTerminal {
+    if let original = originalInspector {
+        let retained = controller.model.selected?.inspectorTerminal === original && original.surface != nil
+        report.check("collapse preserves the exact original Inspector shell", retained)
+        guard retained, reflowed else { return finish(report, controller) }
         let viewport = terminal.viewportRows()
         guard let row = viewport.rows.first(where: { $0.text.hasPrefix(path) }) else {
             report.check("reflowed row remains visible", false)

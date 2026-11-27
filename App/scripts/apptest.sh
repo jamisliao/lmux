@@ -427,7 +427,7 @@ run_inspector_ask_suite() {
 }
 run_inspector_terminal_suite() {
   local case_name state
-  if [ "$#" -eq 0 ]; then set -- reflow ownership directory launch workspace lifecycle collapse launch-focus preview; fi
+  if [ "$#" -eq 0 ]; then set -- reflow ownership directory launch workspace lifecycle collapse launch-focus preview last-tab window close-confirmation; fi
   for case_name in "$@"; do
     state="$(mktemp -d "$T/inspector-terminal.XXXXXX")"
     # Use a predictable shell for the actual Inspector Open button.
