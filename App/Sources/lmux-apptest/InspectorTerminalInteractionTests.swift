@@ -59,13 +59,19 @@ private func selectTerminalTab(_ controller: LmuxController, _ report: Report) a
 
 @MainActor
 private func openMountedInspectorShell(_ workspace: Workspace, _ controller: LmuxController, _ report: Report) async -> SurfaceView? {
+    guard controller.model.inspectorTab == .terminal else {
+        report.check("the Inspector is on the Terminal tab before activating Open Terminal", false)
+        return nil
+    }
     let clicked = await clickInspectorTerminalButton("開啟終端機", in: controller)
     report.check("clicked the Inspector Open Terminal button", clicked)
     let mounted = await inspectorTerminalWait {
         guard let terminal = workspace.inspectorTerminal else { return false }
         return controller.visibleInspectorTerminal === terminal && terminal.foregroundPID > 0
     }
-    report.check("the button mounts a running shell in the selected workspace", mounted)
+    let terminal = workspace.inspectorTerminal
+    report.check("the button mounts a running shell in the selected workspace", mounted,
+                 mounted ? "" : "selected=\(controller.model.selected === workspace) hidden=\(controller.root.rightInspectorHost.isHidden) shell=\(terminal != nil) attached=\(terminal?.window === controller.window) pid=\(terminal?.foregroundPID ?? 0)")
     return mounted ? workspace.inspectorTerminal : nil
 }
 
@@ -83,6 +89,8 @@ func runInspectorTerminalLaunch(_ controller: LmuxController, _ report: Report) 
         report.check("the harness supplies an isolated shell with Ghostty integration", false)
         return
     }
+    // This scenario starts on the Terminal tab. The workspace case exercises tab clicks.
+    controller.showInspectorTab(.terminal)
     for reportCwd in [true, false] {
         let workspace = controller.newWorkspace(cwd: root.path, program: reportCwd ? shell : nil)
         guard let pane = workspace.focusedPane, let central = pane.surface else {
@@ -104,7 +112,11 @@ func runInspectorTerminalLaunch(_ controller: LmuxController, _ report: Report) 
             let ready = await sinks.waitReady(pane.id)
             report.check("the central fixture is running without reporting a directory", ready && pane.cwd == nil, pane.cwd ?? "")
         }
-        await selectTerminalTab(controller, report)
+        // OSC 7 also refreshes the Inspector's Git snapshot. Let that render finish before
+        // sending the offscreen mouse press so the view is stable for mouse-down and mouse-up.
+        let readyForClick = await inspectorTerminalWait { !controller.model.gitDiffService.isLoading }
+        report.check("the Inspector has finished refreshing after the directory change", readyForClick)
+        guard readyForClick else { continue }
         guard let right = await openMountedInspectorShell(workspace, controller, report) else { continue }
         let output = root.appendingPathComponent(reportCwd ? "central.pwd" : "fallback.pwd")
         right.sendText("pwd -P > \(ClaudeCommand.shellQuote(output.path))\n")
