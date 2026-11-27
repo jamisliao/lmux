@@ -2,18 +2,33 @@
 
 ## Verification
 
-Run from the repository root on macOS with full Xcode selected. On a fresh
-checkout, use the repository bootstrap to build the pinned Ghostty dependency.
-The local test suite builds the app bundle and runs Core tests, the headless App
-and IME harnesses, and the idle and performance budgets. Real-window and real-IME
-checks run in GitHub Actions. The repository has no standalone lint command.
+Run from the repository root on macOS with full Xcode selected. The repository
+has no standalone lint command. On a fresh checkout, prepare the pinned Ghostty
+dependency before running either verification command below.
 
 ```bash
 if [ ! -f App/Frameworks/GhosttyKit.xcframework/Info.plist ] ||
    [ ! -d vendor/ghostty/zig-out/share/terminfo ] ||
    [ ! -d vendor/ghostty/zig-out/share/ghostty/shell-integration ]; then
-  scripts/bootstrap.sh
+  scripts/bootstrap.sh || exit 1
 fi
+```
+
+For `dead-code-removal` limited to `Core/Sources/LmuxTranscript` or
+`Core/Sources/LmuxSessions`, run the full Core tests and build the release app
+both at HEAD and after the proposed change. The app build checks that its
+SwiftPM targets can still compile and link against Core.
+
+```bash
+(cd Core && swift test) && App/scripts/bundle.sh release
+```
+
+For any other routine or scope, run the complete local suite before and after
+the change. Also require this suite before merging a Core maintenance PR. It
+covers Core, headless App and IME, idle behavior, and performance budgets.
+Real-window and real-IME checks still run in GitHub Actions.
+
+```bash
 scripts/test-local.sh
 ```
 
