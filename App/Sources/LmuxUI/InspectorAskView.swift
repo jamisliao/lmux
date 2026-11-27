@@ -22,6 +22,9 @@ public struct InspectorAskView: View {
     public var onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)?
     public var onSubmit: () -> Void
     public var onCancel: () -> Void
+    @AppStorage("lmux.inspectorAsk.fontDelta") private var fontDelta: Double = 0
+
+    private func fs(_ base: CGFloat) -> CGFloat { max(10, base + CGFloat(fontDelta)) }
 
     public init(
         session: AskSession,
@@ -73,34 +76,38 @@ public struct InspectorAskView: View {
     public var body: some View {
         let pres = Self.presentation(for: session, queueCount: queueCount)
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        headerSection(pres)
-                        AskContextCardView(
-                            context: session.context,
-                            isLoading: session.isLoadingContext,
-                            lenient: session.spec.lenient,
-                            intro: session.spec.intro
-                        )
-                        if session.spec.questions.count > 1 {
-                            jumpChips(proxy: proxy)
+            GeometryReader { geo in
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            headerSection(pres)
+                            AskContextCardView(
+                                context: session.context,
+                                isLoading: session.isLoadingContext,
+                                lenient: session.spec.lenient,
+                                intro: session.spec.intro
+                            )
+                            if session.spec.questions.count > 1 {
+                                jumpChips(proxy: proxy)
+                            }
+                            ForEach(Array(session.spec.questions.enumerated()), id: \.element.id) { idx, question in
+                                questionCard(index: idx + 1, question: question)
+                                    .id(question.id)
+                            }
                         }
-                        ForEach(Array(session.spec.questions.enumerated()), id: \.element.id) { idx, question in
-                            questionCard(index: idx + 1, question: question)
-                                .id(question.id)
+                        .padding(12)
+                        .frame(width: geo.size.width, alignment: .leading)
+                    }
+                    .onChange(of: session.scrollToQuestionID) { _, targetID in
+                        guard let targetID else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(targetID, anchor: .top)
                         }
+                        session.scrollToQuestionID = nil
                     }
-                    .padding(12)
-                }
-                .onChange(of: session.scrollToQuestionID) { _, targetID in
-                    guard let targetID else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(targetID, anchor: .top)
-                    }
-                    session.scrollToQuestionID = nil
                 }
             }
+            .environment(\.askFontDelta, CGFloat(fontDelta))
 
             Divider().overlay(T.Colors.glassBorder.color)
             footerBar(pres)
@@ -112,29 +119,59 @@ public struct InspectorAskView: View {
             HStack(spacing: 6) {
                 if !session.spec.eyebrow.isEmpty {
                     Text(session.spec.eyebrow)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: fs(15.5), weight: .semibold))
                         .foregroundColor(T.Colors.accent.color)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(T.Colors.accent.color.opacity(0.14)))
                 }
                 if pres.queueCount > 1 {
                     Text("佇列 \(pres.queuePosition) / \(pres.queueCount)")
-                        .font(.system(size: 14, weight: .medium).monospacedDigit())
+                        .font(.system(size: fs(15.5), weight: .medium).monospacedDigit())
                         .foregroundColor(T.Colors.textSecondary.color)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(T.Colors.glassSurfaceRecessed.color))
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                HStack(spacing: 4) {
+                    Button {
+                        fontDelta = max(-4, fontDelta - 1)
+                    } label: {
+                        Text("A-")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(T.Colors.textSecondary.color)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(T.Colors.glassSurfaceRecessed.color))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(fontDelta <= -4)
+                    .help("縮小字型")
+
+                    Button {
+                        fontDelta = min(8, fontDelta + 1)
+                    } label: {
+                        Text("A+")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(T.Colors.textSecondary.color)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(T.Colors.glassSurfaceRecessed.color))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(fontDelta >= 8)
+                    .help("放大字型")
+                }
                 Text("\(pres.answeredCount)/\(pres.totalCount)")
-                    .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
+                    .font(.system(size: fs(16), weight: .semibold).monospacedDigit())
                     .foregroundColor(T.Colors.textSecondary.color)
             }
 
             Text(session.spec.title.isEmpty ? "待確認問題" : session.spec.title)
-                .font(.system(size: 17.5, weight: .semibold))
+                .font(.system(size: fs(19.5), weight: .semibold))
                 .foregroundColor(T.Colors.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
 
             AskMarkdownBlocksView(session.spec.intro)
         }
@@ -156,10 +193,10 @@ public struct InspectorAskView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 13.5))
+                                .font(.system(size: fs(15.5)))
                                 .foregroundColor(done ? T.Colors.diffAddedFg.color : T.Colors.textTertiary.color)
                             Text(q.header.isEmpty ? "Q\(idx + 1)" : q.header)
-                                .font(.system(size: 14.5, weight: .medium))
+                                .font(.system(size: fs(16.5), weight: .medium))
                                 .foregroundColor(T.Colors.textPrimary.color)
                                 .lineLimit(1)
                         }
@@ -184,22 +221,23 @@ public struct InspectorAskView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("Q\(index)")
-                    .font(.system(size: 14, weight: .bold).monospacedDigit())
+                    .font(.system(size: fs(16), weight: .bold).monospacedDigit())
                     .foregroundColor(T.Colors.textSecondary.color)
                 if !question.header.isEmpty {
                     Text(question.header)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: fs(16), weight: .semibold))
                         .foregroundColor(T.Colors.accent.color)
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 Text(question.multiSelect ? "多選" : (question.options.isEmpty ? "開放" : "單選"))
-                    .font(.system(size: 13.5))
+                    .font(.system(size: fs(15.5)))
                     .foregroundColor(T.Colors.textTertiary.color)
             }
 
             Text(question.question)
-                .font(.system(size: 16.5, weight: .semibold))
+                .font(.system(size: fs(18.5), weight: .semibold))
                 .foregroundColor(T.Colors.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
 
             if !question.detail.isEmpty {
                 AskMarkdownBlocksView(question.detail)
@@ -227,11 +265,11 @@ public struct InspectorAskView: View {
             if question.allowFreeText {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("補充說明")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: fs(16), weight: .medium))
                         .foregroundColor(T.Colors.textSecondary.color)
                     TextEditor(text: freeBinding)
-                        .font(.system(size: 15.5))
-                        .frame(minHeight: 54, maxHeight: 110)
+                        .font(.system(size: fs(17.5)))
+                        .frame(minHeight: 60, maxHeight: 120)
                         .padding(4)
                         .background(RoundedRectangle(cornerRadius: 6).fill(T.Colors.glassSurfaceRecessed.color))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(T.Colors.glassBorder.color, lineWidth: 0.5))
@@ -255,19 +293,20 @@ public struct InspectorAskView: View {
                 Image(systemName: multiSelect
                       ? (selected ? "checkmark.square.fill" : "square")
                       : (selected ? "largecircle.fill.circle" : "circle"))
-                    .font(.system(size: 16))
+                    .font(.system(size: fs(18)))
                     .foregroundColor(selected ? T.Colors.accent.color : T.Colors.textTertiary.color)
-                    .padding(.top, 1)
+                    .padding(.top, 2)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(opt.label)
-                            .font(.system(size: 15.5, weight: selected ? .semibold : .regular))
+                            .font(.system(size: fs(17.5), weight: selected ? .semibold : .regular))
                             .foregroundColor(T.Colors.textPrimary.color)
+                            .fixedSize(horizontal: false, vertical: true)
                         if opt.recommended {
                             Text("推薦")
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 5)
+                                .font(.system(size: fs(14.5), weight: .semibold))
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(T.Colors.accent.color.opacity(0.18)))
                                 .foregroundColor(T.Colors.accent.color)
@@ -275,11 +314,12 @@ public struct InspectorAskView: View {
                     }
                     if !opt.description.isEmpty {
                         Text(opt.description)
-                            .font(.system(size: 14.5))
+                            .font(.system(size: fs(16.5)))
                             .foregroundColor(T.Colors.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)

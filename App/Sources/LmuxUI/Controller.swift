@@ -1747,6 +1747,11 @@ public final class LmuxWindow: NSWindow {
                 return true
             }
         }
+        if flags == [.command, .shift] && (chars == "b" || asciiChars == "b"),
+           controller?.settings.shortcuts["toggleInspector"] == nil {
+            controller?.toggleInspector()
+            return true
+        }
         return false
     }
 

@@ -5,8 +5,10 @@ public enum AskMarkdownBlock: Sendable, Equatable {
     case heading(level: Int, text: String)
     case paragraph(String)
     case bulletItem(String)
+    case taskItem(checked: Bool, text: String)
     case numberedItem(prefix: String, text: String)
     case blockquote(String)
+    case horizontalRule
     case codeBlock(language: String?, code: String)
     case diffBlock([GitDiffLine])
 }
@@ -78,6 +80,12 @@ public enum AskMarkdownParser {
                 continue
             }
 
+            if isHorizontalRule(trimmed) {
+                flushParagraph()
+                blocks.append(.horizontalRule)
+                continue
+            }
+
             if let heading = parseHeading(trimmed) {
                 flushParagraph()
                 blocks.append(.heading(level: heading.level, text: heading.text))
@@ -87,6 +95,12 @@ public enum AskMarkdownParser {
             if let quote = parseBlockquote(trimmed) {
                 flushParagraph()
                 blocks.append(.blockquote(quote))
+                continue
+            }
+
+            if let task = parseTaskItem(trimmed) {
+                flushParagraph()
+                blocks.append(.taskItem(checked: task.checked, text: task.text))
                 continue
             }
 
@@ -132,6 +146,29 @@ public enum AskMarkdownParser {
         guard line.hasPrefix(">") else { return nil }
         let body = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
         return body.isEmpty ? nil : body
+    }
+
+    private static func isHorizontalRule(_ line: String) -> Bool {
+        let stripped = line.filter { $0 != " " && $0 != "\t" }
+        guard stripped.count >= 3, let first = stripped.first,
+              first == "-" || first == "*" || first == "_" else {
+            return false
+        }
+        return stripped.allSatisfy { $0 == first }
+    }
+
+    private static func parseTaskItem(_ line: String) -> (checked: Bool, text: String)? {
+        guard line.hasPrefix("- ") || line.hasPrefix("* ") else { return nil }
+        let rest = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        if rest.hasPrefix("[ ] ") {
+            let body = String(rest.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            return body.isEmpty ? nil : (false, body)
+        }
+        if rest.hasPrefix("[x] ") || rest.hasPrefix("[X] ") {
+            let body = String(rest.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            return body.isEmpty ? nil : (true, body)
+        }
+        return nil
     }
 
     private static func parseBullet(_ line: String) -> String? {

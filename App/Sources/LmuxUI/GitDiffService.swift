@@ -7,6 +7,7 @@ import Observation
 public final class GitDiffService {
     public nonisolated static let maxDiffLinesPerFile = 100
     private nonisolated static let maxUntrackedReadBytes = 64 * 1024
+    private nonisolated static let maxSummaryUntrackedFiles = 64
 
     public private(set) var snapshot = GitDiffSnapshot()
     public private(set) var isLoading = false
@@ -355,14 +356,29 @@ public final class GitDiffService {
         let hasReftable = fm.fileExists(atPath: (commonDir as NSString).appendingPathComponent("reftable"), isDirectory: &isDir) && isDir.boolValue
         let isSha256 = objectFormat == "sha256"
         let formatVersion = (isSha256 || hasReftable) ? 1 : 0
-        var configText = """
-        [core]
-        \trepositoryformatversion = \(formatVersion)
-        \tfilemode = true
-        \tbare = false
-        \tignorecase = true
-        \tprecomposeunicode = true
-        """
+        var coreConfig = GitCoreConfig()
+        if case .ok(let configData, _, _) = PreviewTarget.readContainedData(relativePath: "config", inRoot: commonRoot, maxBytes: 512 * 1024) {
+            coreConfig = parseGitCoreConfig(from: configData)
+        }
+        if coreConfig.worktreeConfig == true,
+           case .ok(let wtConfigData, _, _) = PreviewTarget.readContainedData(relativePath: "config.worktree", inRoot: gitRoot, maxBytes: 512 * 1024) {
+            let wtCore = parseGitCoreConfig(from: wtConfigData)
+            if let fmVal = wtCore.filemode { coreConfig.filemode = fmVal }
+            if let icVal = wtCore.ignorecase { coreConfig.ignorecase = icVal }
+        }
+        var coreLines = [
+            "[core]",
+            "\trepositoryformatversion = \(formatVersion)",
+            "\tbare = false",
+            "\tprecomposeunicode = true",
+        ]
+        if let filemode = coreConfig.filemode {
+            coreLines.append("\tfilemode = \(filemode ? "true" : "false")")
+        }
+        if let ignorecase = coreConfig.ignorecase {
+            coreLines.append("\tignorecase = \(ignorecase ? "true" : "false")")
+        }
+        var configText = coreLines.joined(separator: "\n")
         if isSha256 || hasReftable {
             configText += "\n[extensions]\n"
             if isSha256 { configText += "\tobjectformat = sha256\n" }
@@ -510,6 +526,7 @@ public final class GitDiffService {
         }
 
         var hasDeferredAdditions = false
+        var summaryUntrackedCount = 0
         for entry in statusOrder where filesByPath[entry.path] == nil {
             let st = entry.status
             let isUntrackedOrAdded = st == "??" || st == "A" || st.hasPrefix("A")
@@ -517,14 +534,27 @@ public final class GitDiffService {
                 if includeHunks {
                     // Git paths in diff/status are relative to the repository top-level, not necessarily cwd.
                     let fullURL = URL(fileURLWithPath: repoRoot).appendingPathComponent(entry.path)
-                    let (lines, totalCount, isTruncated) = readUntrackedLines(at: fullURL, root: previewRoot)
+                    let result = readUntrackedFile(at: fullURL, root: previewRoot, includeLines: true)
                     filesByPath[entry.path] = GitDiffFile(
                         path: entry.path,
                         status: st,
-                        added: totalCount,
+                        added: result.totalCount,
                         deleted: 0,
-                        lines: lines,
-                        truncated: isTruncated
+                        lines: result.lines,
+                        truncated: result.truncated
+                    )
+                } else if summaryUntrackedCount < maxSummaryUntrackedFiles {
+                    summaryUntrackedCount += 1
+                    let fullURL = URL(fileURLWithPath: repoRoot).appendingPathComponent(entry.path)
+                    let result = readUntrackedFile(at: fullURL, root: previewRoot, includeLines: false)
+                    if result.countDeferred { hasDeferredAdditions = true }
+                    filesByPath[entry.path] = GitDiffFile(
+                        path: entry.path,
+                        status: st,
+                        added: result.totalCount,
+                        deleted: 0,
+                        lines: [],
+                        truncated: true
                     )
                 } else {
                     hasDeferredAdditions = true
@@ -576,21 +606,123 @@ public final class GitDiffService {
         return snapshot
     }
 
+    private struct GitCoreConfig {
+        var filemode: Bool?
+        var ignorecase: Bool?
+        var worktreeConfig: Bool?
+    }
+
+    /// Parses only validated boolean settings (`core.filemode`, `core.ignorecase`, `extensions.worktreeConfig`)
+    /// from a repository config without allowing arbitrary git config execution.
+    private nonisolated static func parseGitCoreConfig(from data: Data) -> GitCoreConfig {
+        guard let raw = String(data: data, encoding: .utf8) else { return GitCoreConfig() }
+        var out = GitCoreConfig()
+        var section = ""
+        for rawLine in raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let line = stripGitConfigComment(String(rawLine)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix("["), let close = line.firstIndex(of: "]") {
+                let header = line[line.index(after: line.startIndex)..<close].trimmingCharacters(in: .whitespacesAndNewlines)
+                if let space = header.firstIndex(where: \.isWhitespace) {
+                    // Subsections (e.g. `[core "sub"]`) do not set top-level `core.*`.
+                    section = ""
+                    _ = space
+                } else {
+                    section = header.lowercased()
+                }
+                continue
+            }
+            guard section == "core" || section == "extensions" else { continue }
+            let key: String
+            let val: Bool?
+            if let eq = line.firstIndex(of: "=") {
+                key = line[..<eq].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                var v = line[line.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if v.count >= 2, v.hasPrefix("\""), v.hasSuffix("\"") {
+                    v = String(v.dropFirst().dropLast())
+                }
+                val = parseGitBoolean(v)
+            } else {
+                key = line.lowercased()
+                val = true
+            }
+            guard let val else { continue }
+            if section == "core" {
+                if key == "filemode" { out.filemode = val }
+                else if key == "ignorecase" { out.ignorecase = val }
+            } else if section == "extensions", key == "worktreeconfig" {
+                out.worktreeConfig = val
+            }
+        }
+        return out
+    }
+
+    private nonisolated static func stripGitConfigComment(_ line: String) -> String {
+        var inQuotes = false
+        var escaped = false
+        var out = ""
+        for ch in line {
+            if escaped {
+                out.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inQuotes {
+                out.append(ch)
+                escaped = true
+                continue
+            }
+            if ch == "\"" {
+                inQuotes.toggle()
+                out.append(ch)
+                continue
+            }
+            if !inQuotes && (ch == "#" || ch == ";") {
+                break
+            }
+            out.append(ch)
+        }
+        return out
+    }
+
+    private nonisolated static func parseGitBoolean(_ value: String) -> Bool? {
+        switch value.lowercased() {
+        case "true", "yes", "on", "1": return true
+        case "false", "no", "off", "0": return false
+        default: return nil
+        }
+    }
+
     nonisolated static func readUntrackedLines(at url: URL, cwd: String) -> ([GitDiffLine], Int, Bool) {
         readUntrackedLines(at: url, root: PreviewRoot(URL(fileURLWithPath: cwd)))
     }
 
     nonisolated static func readUntrackedLines(at url: URL, root: PreviewRoot?) -> ([GitDiffLine], Int, Bool) {
+        let result = readUntrackedFile(at: url, root: root, includeLines: true)
+        return (result.lines, result.totalCount, result.truncated)
+    }
+
+    private nonisolated static func readUntrackedFile(
+        at url: URL,
+        root: PreviewRoot?,
+        includeLines: Bool
+    ) -> (lines: [GitDiffLine], totalCount: Int, truncated: Bool, countDeferred: Bool) {
         // Walk from a held root directory descriptor and reject symlinks (O_NOFOLLOW) at every component.
         guard let root, let opened = PreviewTarget.openContainedFile(url: url, inRoot: root) else {
-            return ([], 0, false)
+            return ([], 0, false, false)
         }
         let fh = opened.fileHandle
         guard let data = try? fh.read(upToCount: maxUntrackedReadBytes),
               !data.contains(0),
               let content = String(data: data, encoding: .utf8),
               !content.isEmpty else {
-            return ([], 0, false)
+            return ([], 0, false, false)
+        }
+        let hitByteCap = data.count == maxUntrackedReadBytes
+        if !includeLines {
+            var lineCount = data.reduce(0) { $0 + ($1 == UInt8(ascii: "\n") ? 1 : 0) }
+            if data.last != UInt8(ascii: "\n") { lineCount += 1 }
+            return ([], lineCount, true, hitByteCap)
         }
         var contentLines = content.components(separatedBy: "\n")
         if contentLines.last == "", contentLines.count > 1 {
@@ -599,7 +731,7 @@ public final class GitDiffService {
         let capped = contentLines.prefix(maxDiffLinesPerFile).enumerated().map {
             GitDiffLine(id: $0 + 1, kind: .added, text: "+" + $1)
         }
-        return (capped, contentLines.count, contentLines.count > maxDiffLinesPerFile || data.count == maxUntrackedReadBytes)
+        return (capped, contentLines.count, contentLines.count > maxDiffLinesPerFile || hitByteCap, hitByteCap)
     }
 
     private nonisolated static func scanPreviewCandidates(in cwd: String) -> [URL] {

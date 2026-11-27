@@ -190,7 +190,7 @@ func runLiquidGlass() async -> Int32 {
     bd.matchColor = savedMatch
     bd.forceOpaque = savedForceOpaque
 
-    // 5. Shortcuts ⌘B / ⌃⌘S / ⌥⌘B and toggleInspector()
+    // 5. Shortcuts ⌘B / ⌃⌘S / ⇧⌘B and toggleInspector()
     let initInspectorVisible = c.model.inspectorVisible
 
     // toggleInspector()
@@ -206,9 +206,9 @@ func runLiquidGlass() async -> Int32 {
     r.check("View menu has Toggle Sidebar with ⌃⌘S",
             toggleSidebarItem != nil && toggleSidebarItem?.keyEquivalent == "s" &&
             toggleSidebarItem?.keyEquivalentModifierMask == [.command, .control])
-    r.check("View menu has Toggle Inspector with ⌥⌘B",
-            toggleInspectorItem != nil && toggleInspectorItem?.keyEquivalent == "b" &&
-            toggleInspectorItem?.keyEquivalentModifierMask == [.command, .option])
+    r.check("View menu has Toggle Inspector with ⇧⌘B",
+            toggleInspectorItem != nil && toggleInspectorItem?.keyEquivalent == "B" &&
+            toggleInspectorItem?.keyEquivalentModifierMask == [.command, .shift])
 
     // Key equivalents via window.performKeyEquivalent (distinct timestamp per event so SurfaceView.lastPerformKeyEvent doesn't intercept a repeat of the same NSEvent)
     var keySeqTime = ProcessInfo.processInfo.systemUptime
@@ -220,13 +220,13 @@ func runLiquidGlass() async -> Int32 {
                                 isARepeat: false, keyCode: keyCode)!
     }
 
-    // ⌥⌘B toggles inspector
+    // ⇧⌘B toggles inspector
     let prevInsp = c.model.inspectorVisible
-    let optCmdBHandled = w.performKeyEquivalent(with: makeKeyEvent(key: "b", chars: "∫", mods: [.command, .option], keyCode: 11))
+    let shiftCmdBHandled = w.performKeyEquivalent(with: makeKeyEvent(key: "B", chars: "B", mods: [.command, .shift], keyCode: 11))
     let inspAfterToggle = c.model.inspectorVisible
-    _ = w.performKeyEquivalent(with: makeKeyEvent(key: "b", chars: "∫", mods: [.command, .option], keyCode: 11)) // restore
-    r.check("⌥⌘B via performKeyEquivalent toggles inspectorVisible and restores",
-            optCmdBHandled && inspAfterToggle == !prevInsp && c.model.inspectorVisible == prevInsp)
+    _ = w.performKeyEquivalent(with: makeKeyEvent(key: "B", chars: "B", mods: [.command, .shift], keyCode: 11)) // restore
+    r.check("⇧⌘B via performKeyEquivalent toggles inspectorVisible and restores",
+            shiftCmdBHandled && inspAfterToggle == !prevInsp && c.model.inspectorVisible == prevInsp)
 
     // ⌃⌘S toggles sidebar
     let prevSide = c.model.sidebarVisible

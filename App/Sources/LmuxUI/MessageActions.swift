@@ -23,6 +23,7 @@ struct HoverCache {
     var readAt: Date = .distantPast
     /// Turn list from the pane's `TranscriptIndex` (prompts capped, replies read on demand).
     var turns: [TranscriptIndex.Turn] = []
+    var promptTurns: [TurnLocator.PromptTurn] = []
     var stamp: FileStamp?
     var loadedPath: String?
     var loading = false
@@ -285,7 +286,7 @@ extension LmuxController {
             pane.hover.locates += 1
             pane.hover.map = TurnLocator.locate(
                 rows: rows.map(\.text),
-                turns: pane.hover.turns.map { .init(index: $0.index, prompt: $0.prompt, hasReply: $0.hasReply) })
+                turns: pane.hover.promptTurns)
         }
         return pane.hover
     }
@@ -326,7 +327,10 @@ extension LmuxController {
         if let gone = pane.rewoundFrom {
             if let i = turns.firstIndex(where: { $0.uuid == gone }) { turns.removeSubrange(i...) } else { pane.rewoundFrom = nil }
         }
-        if turns != pane.hover.turns { pane.hover.map = nil }
+        if turns != pane.hover.turns {
+            pane.hover.map = nil
+            pane.hover.promptTurns = turns.map { .init(index: $0.index, prompt: $0.prompt, hasReply: $0.hasReply) }
+        }
         pane.hover.turns = turns
         pane.hover.stamp = snap.stamp
         pane.hover.loadedPath = path
