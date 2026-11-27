@@ -37,9 +37,412 @@ private func shellReady(_ p: Pane) async -> Bool {
 }
 
 @MainActor
+private func runSessionHooks(_ mode: String, env: [String: String]) async -> Int32 {
+    if mode == "real-claude" { return await runScopedClaudeE2E(env) }
+    let r = Report()
+    r.section = "session hooks"
+    let paths = LmuxPaths(environment: env)
+    let settings = paths.stateDir.appendingPathComponent("claude-hooks.json")
+
+    if mode == "handoff" {
+        guard let runtime = GhosttyRuntime(fontProfile: .korean) else { return 2 }
+        let c = LmuxController(runtime: runtime, paths: paths, headless: true)
+        c.start()
+        r.check("a second launch on the same state dir hands off before opening tabs",
+                c.alreadyRunning && c.model.workspaces.isEmpty)
+        return r.failed == 0 ? 0 : 1
+    }
+
+    // @feature: session-scoped-hooks.feature
+    // @scenario: hook 設定檔永遠指向這次啟動的 lmux
+    // @scenario: 從終端機 tab 裡啟動另一個 lmux，不沿用外層 lmux 的 hook 設定檔
+    // @scenario: 在終端機 tab 啟動 claude，sidebar 顯示 agent 狀態
+    // @scenario: hook 設定檔讀不到時，claude 照常啟動
+    if mode == "startup" {
+        let fixture = paths.stateDir.deletingLastPathComponent()
+        let home = fixture.appendingPathComponent("shell/zdot", isDirectory: true)
+        let rc = home.appendingPathComponent(".zshrc")
+        let fixtureRoot = fixture.resolvingSymlinksInPath()
+        let runRoot = env["TMPDIR"].map {
+            URL(fileURLWithPath: $0, isDirectory: true).deletingLastPathComponent().resolvingSymlinksInPath().path
+        }
+        guard fixtureRoot.deletingLastPathComponent().path == runRoot,
+              FileManager.default.fileExists(atPath: rc.path),
+              rc.resolvingSymlinksInPath().path == fixtureRoot.path + "/shell/zdot/.zshrc" else {
+            r.check("the shell startup fixture is inside the test directory", false)
+            return 2
+        }
+        do {
+            for change in try ShellStartupInstaller.planInstall(home: home, loginShell: "/bin/zsh") {
+                try HookInstaller.apply(change, pristineDirectory: nil)
+            }
+        } catch {
+            r.check("install the startup block in the test shell's .zshrc", false, "\(error)")
+            return 1
+        }
+    }
+    let c = makeController()
+    if mode == "startup" {
+        await checkClaudeHooksPreview(r, c, env: env)
+        checkClaudeMigrationState(r, c, env: env)
+        r.section = "session hooks"
+    }
+    guard let p = c.model.workspaces.first?.panes.first, let surface = p.surface else {
+        r.check("the first terminal tab opens", false)
+        return 1
+    }
+    r.check("the first terminal tab starts a real shell", await shellReady(p))
+    let fm = FileManager.default
+    guard let capturePath = env["LMUX_APPTEST_SESSION_CAPTURE"] else {
+        r.check("the harness supplies an argv capture path", false)
+        return 2
+    }
+    let capture = URL(fileURLWithPath: capturePath)
+    func capturedArguments() -> [String] {
+        (try? String(contentsOf: capture, encoding: .utf8))?.split(separator: "\n", omittingEmptySubsequences: false)
+            .dropLast().map(String.init) ?? []
+    }
+
+    if mode == "write-failure" {
+        r.check("a blocked settings path is logged without failing startup",
+                c.actionLog.contains { $0.contains(settings.path) })
+        surface.sendText("claude 'blocked arg'\r")
+        r.check("the tab runs Claude without exporting a settings path after a write failure",
+                await waitFor(5) { !capturedArguments().isEmpty } && capturedArguments() == ["", "blocked arg"],
+                "argv capture: \(capturedArguments())")
+        return r.failed == 0 ? 0 : 1
+    }
+
+    guard let hookBinary = paths.hookBinary, let executable = Bundle.main.executableURL else {
+        r.check("the harness supplies a hook binary and can relaunch itself", false)
+        return 2
+    }
+    let actual = try? String(contentsOf: settings, encoding: .utf8)
+    let modeBits = (try? fm.attributesOfItem(atPath: settings.path))?[.posixPermissions] as? Int
+    r.check("startup replaces the stale settings with private settings for this lmux",
+            actual == SessionHooks.settingsJSON(hookPath: hookBinary) && modeBits == 0o600)
+    r.check("the nested lmux clears the outer settings variable from its own environment",
+            env["LMUX_CLAUDE_SETTINGS"] == nil)
+    surface.sendText("claude 'first arg'\r")
+    r.check("the tab's Claude process inherits and receives only this lmux's settings path",
+            await waitFor(5) { !capturedArguments().isEmpty }
+                && capturedArguments() == [settings.path, "--settings", settings.path, "first arg"],
+            "argv capture: \(capturedArguments())")
+
+    do {
+        try fm.removeItem(at: settings)
+        try fm.removeItem(at: capture)
+    } catch {
+        r.check("remove the first command's capture and session settings", false, "\(error)")
+        return 1
+    }
+    surface.sendText("claude 'fallback arg'\r")
+    r.check("the same tab still runs Claude without --settings after the file is deleted",
+            await waitFor(5) { !capturedArguments().isEmpty } && capturedArguments() == [settings.path, "fallback arg"],
+            "argv capture: \(capturedArguments())")
+    r.check("the fallback leaves the tab without agent state", !p.hooksHeard && p.claudeSessionID == nil && p.agent.state == .idle)
+
+    let sentinel = "{\"handoff\":true}\n"
+    do { try sentinel.write(to: settings, atomically: true, encoding: .utf8) }
+    catch { r.check("seed settings for the handoff check", false, "\(error)"); return 1 }
+    let second = await runProcess(executable.path, ["--newuser"], env: ["LMUX_APPTEST_SESSION_HOOKS": "handoff"])
+    r.check("a second launch on the same state dir leaves the running instance's settings intact",
+            second.status == 0 && (try? String(contentsOf: settings, encoding: .utf8)) == sentinel,
+            second.status == 0 ? "" : second.out + second.err)
+    await checkClaudeHooksHint(r, c)
+    return r.failed == 0 ? 0 : 1
+}
+
+// @feature: session-scoped-hooks.feature
+// @scenario: 在終端機 tab 啟動 claude，sidebar 顯示 agent 狀態
+@MainActor
+private func runScopedClaudeE2E(_ env: [String: String]) async -> Int32 {
+    let r = Report()
+    r.section = "session hooks e2e"
+    guard let path = env["LMUX_E2E_FIXTURE"], let cwd = env["LMUX_E2E_CWD"] else { return 2 }
+    let fixture = URL(fileURLWithPath: path, isDirectory: true)
+    func count(_ file: String) -> Int {
+        let text = (try? String(contentsOf: fixture.appendingPathComponent(file), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").count
+    }
+    r.check("outside lmux, the personal hook ran once and no lmux hook ran",
+            count("personal.log") == 1 && count("scoped.log") == 0 && count("legacy.log") == 0)
+    let c = makeController(openingDirectories: [cwd])
+    var sessionStarts = 0
+    c.hookTap = { event in
+        if event.kind == .sessionStart { sessionStarts += 1 }
+    }
+    guard let ws = c.model.workspaces.first, let pane = ws.panes.first, let surface = pane.surface else {
+        r.check("a real terminal tab opened", false)
+        return finish(r, c)
+    }
+    guard await shellReady(pane) else {
+        r.check("the isolated login shell is ready", false)
+        return finish(r, c)
+    }
+    surface.sendText("claude --model claude-e2e-mock --permission-mode acceptEdits\n")
+    let ready = await waitFor(40) { pane.claudeSessionID != nil && inputText(pane) != nil && count("personal.log") == 2 }
+    r.check("the tab delivered one scoped SessionStart and the personal hook still ran",
+            ready && sessionStarts == 1 && count("legacy.log") == 0,
+            "session=\(pane.claudeSessionID ?? "none") scoped=\(sessionStarts) personal=\(count("personal.log")) "
+                + "heard=\(pane.hooksHeard) notes=\(c.actionLog.suffix(6)) screen=\(rows(pane).suffix(12))")
+    guard ready else { return finish(r, c) }
+    let resume = pane.resumeCommand ?? ""
+    r.check("restore and fork replay through the shell without persisting the lmux settings path",
+            resume.hasPrefix("claude ") && resume.contains("--model claude-e2e-mock")
+                && !resume.contains(c.paths.claudeHooksSettings.path), resume)
+    await submit(c, pane, "STREAM session scoped hooks")
+    let running = await waitFor(12) {
+        guard case .running = ws.rowState else { return false }
+        return apiRequest(with: "STREAM session scoped hooks") != nil
+    }
+    r.check("the sidebar row shows the Claude tab running during the local API request", running, "\(ws.rowState)")
+    _ = await waitReply(r, c, pane, turn: 1, "the streamed response completed", timeout: 30)
+    return finish(r, c)
+}
+
+// @feature: session-scoped-hooks.feature
+// @scenario: 升級後發現全域 settings 還有舊的 Claude hook，提議改成新的安裝方式
+@MainActor
+private func checkClaudeMigrationState(_ r: Report, _ c: LmuxController, env: [String: String]) {
+    r.section = "Claude hooks migration"
+    let suite = "dev.lmux.apptest.hooks.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite),
+          let homePath = env["LMUX_APPTEST_HOOKS_HOME"] else {
+        r.check("the migration fixture supplies isolated defaults and home", false)
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let rc = URL(fileURLWithPath: homePath).appendingPathComponent(".zshrc")
+    let settings = c.paths.stateDir.appendingPathComponent("migration-status.json")
+    let first = "/Applications/lmux.app/lmux-hook"
+    let second = "/another/lmux-hook"
+    do {
+        let before = try Data(contentsOf: rc)
+        defer { try? before.write(to: rc, options: .atomic) }
+        let legacy = try HookInstaller.install(into: "{}", hookPath: first)
+        try legacy.write(to: settings, atomically: true, encoding: .utf8)
+        let settingsModel = SettingsModel(controller: c)
+        settingsModel.refreshHooks(claudeSettingsPath: settings.path)
+        r.check("Settings offers migration when only legacy hooks are installed",
+                !settingsModel.hooksInstalled && settingsModel.claudeHooksDetail.contains("Migrate"))
+        defaults.set(first, forKey: HooksSetup.updateOfferedKey)
+        r.check("a legacy install is offered migration even if the old path update was declined",
+                HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: first, defaults: defaults))
+        HooksSetup.recordClaudeMigrationOffer(hookBinary: first, defaults: defaults)
+        let declined = !HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: first, defaults: defaults)
+        let nextCopy = HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: second, defaults: defaults)
+        HooksSetup.recordClaudeMigrationOffer(hookBinary: second, defaults: defaults)
+        r.check("Not Now sticks across subsequent launches at both paths",
+                declined && nextCopy && !HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: first, defaults: defaults))
+        let changes = try ShellStartupInstaller.planMigration(home: rc.deletingLastPathComponent(), loginShell: "/bin/zsh",
+                                                               settingsPath: settings.path, pristineDirectory: nil)
+        if let change = changes.first, change.path == rc.path {
+            try HookInstaller.apply(change, pristineDirectory: nil)
+        }
+        settingsModel.refreshHooks(claudeSettingsPath: settings.path)
+        r.check("Settings shows a partial migration as not installed while legacy hooks remain",
+                !settingsModel.hooksInstalled && settingsModel.claudeHooksDetail.contains("Migrate"))
+        for change in changes where change.path == settings.path {
+            try HookInstaller.apply(change, pristineDirectory: nil)
+        }
+        settingsModel.refreshHooks(claudeSettingsPath: settings.path)
+        r.check("Settings recognizes an installed startup block after legacy hook removal",
+                settingsModel.hooksInstalled && settingsModel.claudeHooksDetail.contains("new terminal tab"))
+        r.check("a completed migration is never reoffered",
+                !HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: "/another-copy", defaults: defaults))
+    } catch {
+        r.check("make migration status fixture", false, "\(error)")
+    }
+}
+
+// @feature: session-scoped-hooks.feature
+// @scenario: 安裝時一次列出兩邊的變更，同意後才寫入
+// @scenario: 在安裝畫面取消，不改任何檔案
+@MainActor
+private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [String: String]) async {
+    r.section = "Claude hooks preview"
+    guard let homePath = env["LMUX_APPTEST_HOOKS_HOME"], let tmp = env["TMPDIR"] else {
+        r.check("the harness supplies a test home for the hook installer", false)
+        return
+    }
+    let home = URL(fileURLWithPath: homePath, isDirectory: true)
+    let runRoot = URL(fileURLWithPath: tmp, isDirectory: true).deletingLastPathComponent().resolvingSymlinksInPath()
+    let rc = home.appendingPathComponent(".zshrc")
+    let bashrc = home.appendingPathComponent(".bashrc")
+    let settings = c.paths.stateDir.appendingPathComponent("legacy-settings.json")
+    guard home.resolvingSymlinksInPath().path == runRoot.path + "/hooks-home",
+          [rc, bashrc, settings].allSatisfy({ $0.resolvingSymlinksInPath().path.hasPrefix(runRoot.path + "/") }) else {
+        r.check("the preview operates on files inside this test run", false)
+        return
+    }
+
+    let personalSettings = #"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#
+    let startMarker = "# >>> lmux: Claude Code hooks in lmux tabs >>>"
+    func data(_ file: URL) -> Data? { try? Data(contentsOf: file) }
+    func blockCount(_ file: URL) -> Int {
+        ((try? String(contentsOf: file, encoding: .utf8)) ?? "").components(separatedBy: startMarker).count - 1
+    }
+    func alertText(_ view: NSView) -> [String] {
+        if let field = view as? NSTextField { return [field.stringValue] }
+        return view.subviews.flatMap(alertText)
+    }
+
+    do {
+        let originalRC = try Data(contentsOf: rc)
+        let originalBashRC = data(bashrc)
+        defer {
+            try? originalRC.write(to: rc)
+            if let originalBashRC { try? originalBashRC.write(to: bashrc) }
+            else { try? FileManager.default.removeItem(at: bashrc) }
+        }
+        try Data(personalSettings.utf8).write(to: settings)
+        try HookInstaller.apply(try HookInstaller.planInstall(settingsPath: settings.path, hookPath: "/old/lmux-hook"),
+                                pristineDirectory: nil)
+        let legacy = try Data(contentsOf: settings)
+        let preview = try c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
+        let rcHeader = preview.diff.range(of: "--- \(rc.path)\n")
+        let settingsHeader = preview.diff.range(of: "--- \(settings.path)\n")
+        r.check("one install preview shows both file diffs in order",
+                preview.paths == [rc.path, settings.path]
+                && rcHeader.map { $0.lowerBound < (settingsHeader?.lowerBound ?? preview.diff.startIndex) } == true
+                && preview.diff.contains(startMarker) && preview.diff.contains(HookInstaller.marker))
+
+        c.beginClaudeHooksPreview(preview)
+        guard let cancelled = c.window.childWindows?.last as? HooksSheetWindow else {
+            r.check("the Claude preview opens the app's hook sheet", false)
+            return
+        }
+        r.check("opening the sheet leaves the startup file and legacy settings byte for byte",
+                data(rc) == originalRC && data(settings) == legacy)
+        cancelled.choose?(false)
+        r.check("cancelling the sheet leaves both files byte for byte",
+                c.window.childWindows?.contains(cancelled) != true && data(rc) == originalRC && data(settings) == legacy)
+
+        c.beginClaudeHooksPreview(try c.planClaudeHooksPreview(install: true, settingsPath: settings.path))
+        guard let confirmed = c.window.childWindows?.last as? HooksSheetWindow else {
+            r.check("open the install preview again", false)
+            return
+        }
+        confirmed.choose?(true)
+        r.check("confirm installs one startup block and preserves the personal Stop handler",
+                await waitFor(2) { blockCount(rc) == 1 && data(settings) == Data(personalSettings.utf8) })
+
+        // Two startup files precede legacy removal so a stale second file also checks
+        // that the unattempted settings change is left alone.
+        try originalRC.write(to: rc)
+        try legacy.write(to: settings)
+        let originalBash = "# Bash fixture\n"
+        let editedBash = originalBash + "# edited while the preview was open\n"
+        try Data(originalBash.utf8).write(to: bashrc)
+        c.beginClaudeHooksPreview(try c.planClaudeHooksPreview(install: true, settingsPath: settings.path))
+        guard let partial = c.window.childWindows?.last as? HooksSheetWindow else {
+            r.check("open the preview for three files", false)
+            return
+        }
+        try Data(editedBash.utf8).write(to: bashrc)
+        partial.choose?(true)
+        let showedFailure = await waitFor(2) { c.window.childWindows?.last is NSPanel }
+        let failure = c.window.childWindows?.last
+        let message = failure?.contentView.map(alertText)?.joined(separator: "\n") ?? ""
+        r.check("the stale-file alert names the failed path, the completed path, and how to retry",
+                showedFailure && message.contains(bashrc.path) && message.contains(rc.path)
+                && message.contains("changed since") && message.contains("Install Claude Code Hooks"), message)
+        r.check("the first write succeeded, the stale file is intact, and legacy removal was skipped",
+                blockCount(rc) == 1 && data(bashrc) == Data(editedBash.utf8) && data(settings) == legacy)
+
+        if let failure {
+            c.window.removeChildWindow(failure)
+            failure.orderOut(nil)
+        }
+        let retry = try c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
+        r.check("reopening the preview only shows the remaining files", retry.paths == [bashrc.path, settings.path])
+        c.beginClaudeHooksPreview(retry)
+        guard let retried = c.window.childWindows?.last as? HooksSheetWindow else {
+            r.check("open the updated preview", false)
+            return
+        }
+        retried.choose?(true)
+        r.check("confirming the updated preview completes the migration and preserves the edit",
+                await waitFor(2) {
+                    blockCount(rc) == 1 && blockCount(bashrc) == 1 && data(settings) == Data(personalSettings.utf8)
+                } && data(bashrc)?.starts(with: Data(editedBash.utf8)) == true)
+    } catch {
+        r.check("exercise the Claude install preview", false, "\(error)")
+    }
+}
+
+// @feature: session-scoped-hooks.feature
+// @scenario: 終端機 tab 收不到 Claude hook 時，提議安裝 lmux 啟動區塊
+@MainActor
+private func checkClaudeHooksHint(_ r: Report, _ c: LmuxController) async {
+    r.section = "hooks hint"
+    c.hooksHintDelay = 1.5
+    let fakeDir = c.paths.stateDir.appendingPathComponent("fake bin", isDirectory: true)
+    try? FileManager.default.createDirectory(at: fakeDir, withIntermediateDirectories: true)
+    let fake = fakeDir.appendingPathComponent("claude")
+    // A claude that titles the terminal and waits, sending no hook.
+    try? "#!/bin/sh\nprintf '\\033]0;✳ Claude Code\\007'\nread x\n".write(to: fake, atomically: true, encoding: .utf8)
+    chmod(fake.path, 0o755)
+    let hw = c.newWorkspace()
+    let hp = hw.panes[0]
+    _ = await shellReady(hp)
+    hp.surface!.sendText("'\(fake.path)'\r")
+    r.check("a claude with no hook event for a while gets one hint card", await waitFor(8) { c.cardShown(hp) })
+    let text = (hp.view.overlay.card?.message.stringValue ?? "") + " " + (hp.view.overlay.card?.detail.stringValue ?? "")
+    r.check("the hint offers the lmux shell startup block",
+            text.contains("isn’t receiving Claude Code hooks") && text.contains("shell startup")
+                && hp.view.overlay.card?.confirm.title == "Install Hooks…"
+                && !text.contains("CLAUDE_CONFIG_DIR"), text)
+    r.check("…and no check is left pending (nothing runs while the pane is idle)", hp.hooksHintCheck == nil)
+    // Calm: it never takes the keyboard. ⏎ goes on to claude (the fake reads a line and exits).
+    r.check("…with Dismiss and no key hints (⏎ / esc stay Claude's)",
+            hp.view.overlay.card?.cancel.title == "Dismiss" && hp.view.overlay.card?.confirm.shortcut == nil
+                && hp.surface!.keyInterceptor == nil)
+    c.window.makeFirstResponder(hp.surface)
+    await type("\r", window: c.window)
+    func claudeRuns() -> Bool {
+        let fg = hp.surface!.foregroundPID
+        return fg > 0 && ClaudeProcess.isClaude(ClaudeProcess.representative(ofGroup: fg) ?? fg)
+    }
+    r.check("…⏎ goes to the terminal (claude read it and exited), the card stays",
+            await waitFor(3) { !claudeRuns() } && c.cardShown(hp))
+    hp.view.overlay.card?.cancel.performClick()
+    c.considerHooksHint(hp)
+    await sleepMs(2500)
+    r.check("dismissed: never again for that pane", !c.cardShown(hp) && hp.hooksHintCheck == nil)
+    // A pane whose claude sends hooks: no hint.
+    let okw = c.newWorkspace()
+    let okp = okw.panes[0]
+    _ = await shellReady(okp)
+    _ = sendHook(pane: okp.id, hook("SessionStart", session: "hint-ok"))
+    _ = await waitFor(3) { okp.hooksHeard }
+    okp.surface!.sendText("'\(fake.path)'\r")
+    await sleepMs(3500)
+    r.check("a pane that sent a hook event never gets the hint (and arms no check)", !c.cardShown(okp) && okp.hooksHintCheck == nil)
+    // Codex is not Claude Code: a codex sending no hooks gets no Claude hooks hint (it has its own notice).
+    let codexFake = fakeDir.appendingPathComponent("codex")
+    try? "#!/bin/sh\nprintf '\\033]0;codex\\007'\nread x\n".write(to: codexFake, atomically: true, encoding: .utf8)
+    chmod(codexFake.path, 0o755)
+    let cw = c.newWorkspace()
+    let cp = cw.panes[0]
+    _ = await shellReady(cp)
+    cp.surface!.sendText("'\(codexFake.path)'\r")
+    await sleepMs(3500)
+    r.check("a codex pane never gets the Claude hooks hint", !cp.hooksHinted && cp.hooksHintCheck == nil
+            && !(cp.view.overlay.card?.message.stringValue ?? "").contains("Claude Code hooks"))
+    c.closeWorkspace(cw)
+    c.closeWorkspace(hw)
+    c.closeWorkspace(okw)
+}
+
+@MainActor
 func runNewUser() async -> Int32 {
     let r = Report()
     let env = ProcessInfo.processInfo.environment
+    if let mode = env["LMUX_APPTEST_SESSION_HOOKS"] {
+        return await runSessionHooks(mode, env: env)
+    }
     let xdg = URL(fileURLWithPath: env["XDG_CONFIG_HOME"] ?? "", isDirectory: true)
     guard !xdg.path.isEmpty, xdg.path != NSHomeDirectory() + "/.config" else {
         print("lmux-apptest --newuser: set XDG_CONFIG_HOME to a temp dir (apptest.sh does)")
@@ -195,90 +598,7 @@ func runNewUser() async -> Int32 {
     r.check("…and all 100 are saved for the next launch", file?.workspaces.count == 100, "\(file?.workspaces.count ?? -1)")
     for ws in c.model.workspaces.dropFirst() { c.closeWorkspace(ws) }
 
-    // ------------------------------------------------- claude runs, but no hook ever comes
-    r.section = "hooks hint"
-    c.hooksHintDelay = 1.5
-    c.claudeConfigCandidatesOverride = []   // never the real ~/.claude*
-    let fakeDir = c.paths.stateDir.appendingPathComponent("fake bin", isDirectory: true)
-    try? FileManager.default.createDirectory(at: fakeDir, withIntermediateDirectories: true)
-    let fake = fakeDir.appendingPathComponent("claude")
-    // A claude that titles the terminal and waits, sending no hook (hooks in another config dir).
-    try? "#!/bin/sh\nprintf '\\033]0;✳ Claude Code\\007'\nread x\n".write(to: fake, atomically: true, encoding: .utf8)
-    chmod(fake.path, 0o755)
-    let hw = c.newWorkspace()
-    let hp = hw.panes[0]
-    _ = await shellReady(hp)
-    hp.surface!.sendText("'\(fake.path)'\r")
-    r.check("a claude with no hook event for a while gets one hint card", await waitFor(8) { c.cardShown(hp) })
-    let text = (hp.view.overlay.card?.message.stringValue ?? "") + " " + (hp.view.overlay.card?.detail.stringValue ?? "")
-    r.check("…saying lmux isn't receiving hooks, and to install them in CLAUDE_CONFIG_DIR",
-            text.contains("isn’t receiving Claude Code hooks") && text.contains("CLAUDE_CONFIG_DIR"), text)
-    r.check("…and no check is left pending (nothing runs while the pane is idle)", hp.hooksHintCheck == nil)
-    // Calm: it never takes the keyboard. ⏎ goes on to claude (the fake reads a line and exits).
-    r.check("…with Dismiss and no key hints (⏎ / esc stay Claude's)",
-            hp.view.overlay.card?.cancel.title == "Dismiss" && hp.view.overlay.card?.confirm.shortcut == nil
-                && hp.surface!.keyInterceptor == nil)
-    c.window.makeFirstResponder(hp.surface)
-    await type("\r", window: c.window)
-    func claudeRuns() -> Bool {
-        let fg = hp.surface!.foregroundPID
-        return fg > 0 && ClaudeProcess.isClaude(ClaudeProcess.representative(ofGroup: fg) ?? fg)
-    }
-    r.check("…⏎ goes to the terminal (claude read it and exited), the card stays",
-            await waitFor(3) { !claudeRuns() } && c.cardShown(hp))
-    hp.view.overlay.card?.cancel.performClick()
-    c.considerHooksHint(hp)
-    await sleepMs(2500)
-    r.check("dismissed: never again for that pane", !c.cardShown(hp) && hp.hooksHintCheck == nil)
-    // A pane whose claude sends hooks: no hint.
-    let okw = c.newWorkspace()
-    let okp = okw.panes[0]
-    _ = await shellReady(okp)
-    _ = sendHook(pane: okp.id, hook("SessionStart", session: "hint-ok"))
-    _ = await waitFor(3) { okp.hooksHeard }
-    okp.surface!.sendText("'\(fake.path)'\r")
-    await sleepMs(3500)
-    r.check("a pane that sent a hook event never gets the hint (and arms no check)", !c.cardShown(okp) && okp.hooksHintCheck == nil)
-    // Codex is not Claude Code: a codex sending no hooks gets no Claude hooks hint (it has its own notice).
-    let codexFake = fakeDir.appendingPathComponent("codex")
-    try? "#!/bin/sh\nprintf '\\033]0;codex\\007'\nread x\n".write(to: codexFake, atomically: true, encoding: .utf8)
-    chmod(codexFake.path, 0o755)
-    let cw = c.newWorkspace()
-    let cp = cw.panes[0]
-    _ = await shellReady(cp)
-    cp.surface!.sendText("'\(codexFake.path)'\r")
-    await sleepMs(3500)
-    r.check("a codex pane never gets the Claude hooks hint", !cp.hooksHinted && cp.hooksHintCheck == nil
-            && !(cp.view.overlay.card?.message.stringValue ?? "").contains("Claude Code hooks"))
-    c.closeWorkspace(cw)
-    c.closeWorkspace(hw)
-    c.closeWorkspace(okw)
-    // Which hint: from where the hooks are and the config dir this claude uses.
-    let cc = c.paths.stateDir.appendingPathComponent("cc", isDirectory: true)
-    let ccSettings = cc.appendingPathComponent("settings.json").path
-    let somePID: pid_t = 424242
-    r.check("hooks not installed: install them", LmuxController.hooksHint(settingsPath: ccSettings, claudePID: somePID).kind == .notInstalled)
-    if let plan = try? HookInstaller.planInstall(settingsPath: ccSettings, hookPath: "/x/lmux-hook") {
-        try? HookInstaller.apply(plan, pristineDirectory: cc.appendingPathComponent("pristine"))
-    }
-    let other = LmuxController.hooksHint(settingsPath: ccSettings, claudePID: somePID)
-    r.check("installed, but this claude keeps no session file there: it uses another CLAUDE_CONFIG_DIR, choose that folder",
-            other.kind == .otherConfigDir && other.action == "Choose Folder…" && other.detail.contains("CLAUDE_CONFIG_DIR"), other.detail)
-    try? FileManager.default.createDirectory(at: cc.appendingPathComponent("sessions"), withIntermediateDirectories: true)
-    try? "{}".write(to: cc.appendingPathComponent("sessions/\(somePID).json"), atomically: true, encoding: .utf8)
-    r.check("installed and this claude runs on that config dir: it started before the hooks, restart it",
-            LmuxController.hooksHint(settingsPath: ccSettings, claudePID: somePID).kind == .startedBeforeInstall)
-    // The claude's own config dir found (its session file): offer to install the hooks right there.
-    let work = c.paths.stateDir.appendingPathComponent("cc-work", isDirectory: true)
-    try? FileManager.default.createDirectory(at: work.appendingPathComponent("sessions"), withIntermediateDirectories: true)
-    try? "{}".write(to: work.appendingPathComponent("sessions/4243.json"), atomically: true, encoding: .utf8)
-    let there = LmuxController.hooksHint(settingsPath: ccSettings, claudePID: 4243, candidates: [cc, work])
-    r.check("…it runs on another dir lmux can see: Install There…, naming that dir",
-            there.kind == .otherConfigDir && there.configDir?.lastPathComponent == "cc-work" && there.action == "Install There…"
-                && there.detail.contains("cc-work") && there.detail.contains("CLAUDE_CONFIG_DIR"), there.detail)
-    let notYet = LmuxController.hooksHint(settingsPath: work.appendingPathComponent("x/settings.json").path, claudePID: 4243,
-                                          candidates: [work])
-    r.check("…also when the default dir has no hooks at all", notYet.kind == .otherConfigDir && notYet.configDir != nil, notYet.detail)
+    await checkClaudeHooksHint(r, c)
 
     // ------------------------------------------------------- run straight from Downloads
     r.section = "first launch"

@@ -5,37 +5,62 @@ import SwiftUI
 
 private typealias T = LmuxTokens
 
-/// Claude Code hooks onboarding (R17): show the exact settings.json diff,
-/// install/uninstall with LmuxHooks' installer and the bundled `lmux-hook`.
+/// Paths and diff rendering shared by the hook installers.
 public enum HooksSetup {
     public static let onboardingDoneKey = "hooksOnboardingDone"
-    /// The lmux-hook path the stale-hooks update was last offered for.
+    /// Claude hook migration offers by installation path.
     public static let updateOfferedKey = "hooksUpdateOfferedFor"
 
     public static func settingsPath() -> String { HookInstaller.defaultSettingsPath() }
 
-    public static func planInstall(settingsPath: String, hookBinary: String) throws -> HookInstaller.Change {
-        try HookInstaller.planInstall(settingsPath: settingsPath, hookPath: hookBinary)
-    }
-
-    /// The settings file's original bytes are kept in lmux's state dir at install, so an
-    /// uninstall of an untouched file restores it exactly (R17).
     static var pristineDirectory: URL { LmuxPaths().stateDir.appendingPathComponent("hooks-pristine", isDirectory: true) }
 
-    public static func planUninstall(settingsPath: String) throws -> HookInstaller.Change {
-        try HookInstaller.planUninstall(settingsPath: settingsPath, pristineDirectory: pristineDirectory)
+    static func claudeShellContext() throws -> (home: URL, loginShell: String, testRunRoot: URL?) {
+        guard Bundle.main.executableURL?.lastPathComponent == "lmux-apptest" else {
+            return (FileManager.default.homeDirectoryForCurrentUser, ShellStartupInstaller.loginShell(), nil)
+        }
+        let environment = ProcessInfo.processInfo.environment
+        guard let homePath = environment["LMUX_APPTEST_HOOKS_HOME"], let tmp = environment["TMPDIR"] else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        let home = URL(fileURLWithPath: homePath, isDirectory: true)
+        let root = URL(fileURLWithPath: tmp, isDirectory: true).deletingLastPathComponent().resolvingSymlinksInPath()
+        guard root.lastPathComponent.hasPrefix("lmux-apptest."),
+              home.resolvingSymlinksInPath().path == root.path + "/hooks-home" else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        return (home, "/bin/zsh", root)
+    }
+
+    static func claudeStatus(settingsPath: String = settingsPath()) throws -> ShellStartupInstaller.Status {
+        let shell = try claudeShellContext()
+        return try ShellStartupInstaller.status(home: shell.home, loginShell: shell.loginShell, settingsPath: settingsPath)
     }
 
     public static func apply(_ change: HookInstaller.Change) throws {
         try HookInstaller.apply(change, pristineDirectory: pristineDirectory)
     }
 
-    /// lmux's hooks are in the settings but run another `lmux-hook` than this lmux's (the app
-    /// was moved or reinstalled elsewhere): they would fail silently, the sidebar shows nothing.
-    public static func installedHookIsStale(settingsPath: String, hookBinary: String) -> Bool {
-        guard let text = try? HookInstaller.read(settingsPath), let status = try? HookInstaller.status(of: text) else { return false }
-        let ours = status.commands.filter { $0.contains(HookInstaller.marker) }
-        return !ours.isEmpty && ours.contains { $0 != HookInstaller.command(hookPath: hookBinary) }
+    static func legacyClaudeHooksPresent(settingsPath: String) -> Bool {
+        guard let status = try? HookInstaller.status(of: HookInstaller.read(settingsPath)) else { return false }
+        return !status.installedEvents.isEmpty
+    }
+
+    static func shouldOfferClaudeMigration(settingsPath: String, hookBinary: String, defaults: UserDefaults) -> Bool {
+        legacyClaudeHooksPresent(settingsPath: settingsPath)
+            && !claudeMigrationOffers(defaults).contains(hookBinary + "|session-scoped")
+    }
+
+    static func recordClaudeMigrationOffer(hookBinary: String, defaults: UserDefaults) {
+        var offers = claudeMigrationOffers(defaults)
+        offers.insert(hookBinary + "|session-scoped")
+        defaults.set(offers.sorted(), forKey: updateOfferedKey)
+    }
+
+    private static func claudeMigrationOffers(_ defaults: UserDefaults) -> Set<String> {
+        let paths = defaults.stringArray(forKey: updateOfferedKey)
+            ?? defaults.string(forKey: updateOfferedKey).map { [$0] } ?? []
+        return Set(paths)
     }
 
     /// lmux runs from a copy macOS made because it was opened where it was unzipped (App
@@ -46,8 +71,7 @@ public enum HooksSetup {
     }
 
     public static func isInstalled(settingsPath: String) -> Bool {
-        let text = try? HookInstaller.read(settingsPath)
-        return (try? HookInstaller.status(of: text))?.isComplete ?? false
+        (try? claudeStatus(settingsPath: settingsPath))?.isInstalled ?? false
     }
 
     /// Unified diff of a planned change (what the sheet shows).
@@ -70,29 +94,41 @@ public enum HooksSetup {
     }
 }
 
+struct ClaudeHooksPreview {
+    let install: Bool
+    let changes: [HookInstaller.Change]
+    let legacyRemoval: (settings: String, startup: String)?
+    let diff: String
+    var paths: [String] { changes.map(\.path) }
+    var menuItem: String { install ? "Install Claude Code Hooks…" : "Uninstall Claude Code Hooks…" }
+
+    init(install: Bool, changes: [HookInstaller.Change], legacyRemoval: (settings: String, startup: String)?) {
+        self.install = install
+        self.changes = changes
+        self.legacyRemoval = legacyRemoval
+        diff = changes.map(HooksSetup.diff).joined(separator: "\n")
+    }
+}
+
 extension LmuxController {
-    /// First launch: offer to install hooks (never in headless mode). Later launches: offer to
-    /// update hooks that point at another lmux-hook (asked once per path; "Not Now" sticks).
+    /// Offer to migrate legacy Claude hooks once per installation path.
     public func offerHooksOnboardingIfNeeded() {
         guard !headless, let hook = paths.hookBinary, FileManager.default.isExecutableFile(atPath: hook) else { return }
-        // Not from a temporary copy: asked again once lmux runs from where it was moved to.
-        if HooksSetup.runsFromTemporaryCopy(hook) {
-            if !UserDefaults.standard.bool(forKey: HooksSetup.onboardingDoneKey) {
-                presentWhenWindowIsUp { $0.presentMoveToApplications() }
-            }
-            return
-        }
         let settings = HooksSetup.settingsPath()
-        if HooksSetup.installedHookIsStale(settingsPath: settings, hookBinary: hook),
-           UserDefaults.standard.string(forKey: HooksSetup.updateOfferedKey) != hook {
+        if HooksSetup.legacyClaudeHooksPresent(settingsPath: settings) {
+            guard HooksSetup.shouldOfferClaudeMigration(settingsPath: settings, hookBinary: hook, defaults: .standard) else {
+                return offerCodexHooksIfNeeded()
+            }
             presentWhenWindowIsUp { c in
-                UserDefaults.standard.set(hook, forKey: HooksSetup.updateOfferedKey)
+                HooksSetup.recordClaudeMigrationOffer(hookBinary: hook, defaults: .standard)
                 c.presentHooksSheet(install: true, update: true)
             }
             return
         }
         guard !UserDefaults.standard.bool(forKey: HooksSetup.onboardingDoneKey) else { return offerCodexHooksIfNeeded() }
-        if HooksSetup.isInstalled(settingsPath: settings) {
+        let status = try? HooksSetup.claudeStatus(settingsPath: settings)
+        if status?.loginIssue != nil { return offerCodexHooksIfNeeded() }
+        if status?.isInstalled == true {
             UserDefaults.standard.set(true, forKey: HooksSetup.onboardingDoneKey)
             return offerCodexHooksIfNeeded()
         }
@@ -123,22 +159,23 @@ extension LmuxController {
         a.beginSheetModal(for: window)
     }
 
-    /// `settingsPath`: another Claude config dir's settings.json (the hooks hint's Install There… / Choose Folder…).
     func presentHooksSheet(install: Bool, firstRun: Bool = false, update: Bool = false, agent: AgentKind = .claude,
                            settingsPath: String? = nil) {
         guard !headless else { return }
+        guard agent == .codex else {
+            presentClaudeHooksPreview(install: install, firstRun: firstRun, update: update, settingsPath: settingsPath)
+            return
+        }
         if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) { presentMoveToApplications(); return }
-        let codex = agent == .codex
-        let settings = settingsPath ?? (codex ? CodexHooksSetup.hooksPath() : HooksSetup.settingsPath())
-        let name = codex ? "Codex" : "Claude Code"
+        let settings = settingsPath ?? CodexHooksSetup.hooksPath()
+        let name = "Codex"
         let ch: HookInstaller.Change
         do {
             if install {
                 guard let hook = paths.hookBinary else { return }
-                ch = codex ? try CodexHooksSetup.planInstall(hooksPath: settings, hookBinary: hook)
-                           : try HooksSetup.planInstall(settingsPath: settings, hookBinary: hook)
+                ch = try CodexHooksSetup.planInstall(hooksPath: settings, hookBinary: hook)
             } else {
-                ch = codex ? try CodexHooksSetup.planUninstall(hooksPath: settings) : try HooksSetup.planUninstall(settingsPath: settings)
+                ch = try CodexHooksSetup.planUninstall(hooksPath: settings)
             }
         } catch {
             let a = NSAlert()
@@ -160,7 +197,7 @@ extension LmuxController {
             self.window.endSheet(s, returnCode: confirmed ? .OK : .cancel)
         }
         window.beginSheet(sheet) { [weak self] resp in
-            if firstRun { UserDefaults.standard.set(true, forKey: codex ? CodexHooksSetup.onboardingDoneKey : HooksSetup.onboardingDoneKey) }
+            if firstRun { UserDefaults.standard.set(true, forKey: CodexHooksSetup.onboardingDoneKey) }
             guard let self else { return }
             if resp == .OK, let error = self.applyHooksChange(ch, install: install, agent: agent) {
                 let a = NSAlert()
@@ -173,28 +210,132 @@ extension LmuxController {
             }
             self.settingsModel?.refreshHooks()
             self.focusCurrent()
-            // First run: Codex is offered right after Claude Code (one sheet at a time).
-            if firstRun, !codex { DispatchQueue.main.async { self.offerCodexHooksIfNeeded() } }
         }
     }
 
-    /// Apply the change the user confirmed. If settings.json changed while the sheet was up, the
-    /// same install / uninstall is planned again from the file as it is now (never written over
-    /// the edit). Returns the error to show, if any.
+    func planClaudeHooksPreview(install: Bool, settingsPath: String? = nil) throws -> ClaudeHooksPreview {
+        let shell = try HooksSetup.claudeShellContext()
+        let settings = settingsPath ?? HooksSetup.settingsPath()
+        let pristine = paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true)
+        let changes = try install
+            ? ShellStartupInstaller.planMigration(home: shell.home, loginShell: shell.loginShell,
+                                                  settingsPath: settings, pristineDirectory: pristine)
+            : ShellStartupInstaller.planUninstall(home: shell.home, pristineDirectory: pristine)
+        if let root = shell.testRunRoot {
+            let destinations = changes.map { URL(fileURLWithPath: $0.path) } + [pristine]
+            guard destinations.allSatisfy({ $0.resolvingSymlinksInPath().path.hasPrefix(root.path + "/") }) else {
+                throw CocoaError(.fileWriteInvalidFileName)
+            }
+        }
+        let legacyRemoval = install && changes.last?.path == settings
+            ? ShellStartupInstaller.loginStartupPath(home: shell.home, loginShell: shell.loginShell).map { (settings, $0) }
+            : nil
+        return ClaudeHooksPreview(install: install, changes: changes, legacyRemoval: legacyRemoval)
+    }
+
+    /// Show the same Claude preview on the app window or on the harness's off-screen window.
+    func presentClaudeHooksPreview(install: Bool, firstRun: Bool = false, update: Bool = false,
+                                   settingsPath: String? = nil) {
+        do {
+            let preview = try planClaudeHooksPreview(install: install, settingsPath: settingsPath)
+            guard !preview.changes.isEmpty else {
+                let alert = NSAlert()
+                alert.messageText = install ? "Claude Code hooks are already installed" : "No Claude Code startup blocks to uninstall"
+                presentClaudeHooksAlert(alert)
+                return
+            }
+            beginClaudeHooksPreview(preview, firstRun: firstRun, update: update)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Can’t prepare the Claude Code hooks preview"
+            alert.informativeText = (error as? HookInstaller.InstallError)?.description ?? error.localizedDescription
+            presentClaudeHooksAlert(alert)
+        }
+    }
+
+    func beginClaudeHooksPreview(_ preview: ClaudeHooksPreview, firstRun: Bool = false, update: Bool = false) {
+        let install = preview.install
+        let complete: (Bool) -> Void = { [weak self] confirmed in
+            guard let self else { return }
+            if firstRun { UserDefaults.standard.set(true, forKey: HooksSetup.onboardingDoneKey) }
+            let failed = confirmed && !self.applyClaudeHooksPreview(preview)
+            self.settingsModel?.refreshHooks()
+            self.focusCurrent()
+            if firstRun && !failed { DispatchQueue.main.async { self.offerCodexHooksIfNeeded() } }
+        }
+        let sheet = HooksSheet.window(install: install, update: update, diff: preview.diff,
+                                      settingsPath: "", cancelTitle: install ? "Not Now" : "Cancel",
+                                      affectedPaths: preview.paths) { [weak self] confirmed in
+            guard let self else { return }
+            if self.headless {
+                guard let child = self.window.childWindows?.first(where: { $0 is HooksSheetWindow }) else { return }
+                self.window.removeChildWindow(child)
+                child.orderOut(nil)
+                complete(confirmed)
+            } else if let sheet = self.window.attachedSheet {
+                self.window.endSheet(sheet, returnCode: confirmed ? .OK : .cancel)
+            }
+        }
+        if headless {
+            mountClaudeHooksTestWindow(sheet)
+        } else {
+            window.beginSheet(sheet) { response in complete(response == .OK) }
+        }
+    }
+
+    private func presentClaudeHooksAlert(_ alert: NSAlert) {
+        if headless {
+            alert.layout()
+            mountClaudeHooksTestWindow(alert.window)
+        } else {
+            alert.beginSheetModal(for: window)
+        }
+    }
+
+    /// AppKit repositions native modal sheets onto a display. The harness mounts the actual
+    /// view and decision callbacks as a child window at the off-screen test window's origin.
+    private func mountClaudeHooksTestWindow(_ child: NSWindow) {
+        child.setFrameOrigin(window.frame.origin)
+        window.addChildWindow(child, ordered: .above)
+    }
+
+    private func applyClaudeHooksPreview(_ preview: ClaudeHooksPreview) -> Bool {
+        let pristine = paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true)
+        var completed: [String] = []
+        for change in preview.changes {
+            do {
+                let requiredStartup = preview.legacyRemoval?.settings == change.path ? preview.legacyRemoval?.startup : nil
+                try ShellStartupInstaller.apply(change, pristineDirectory: pristine, requiredStartupPath: requiredStartup)
+                completed.append(change.path)
+            } catch {
+                let reason: String
+                if case HookInstaller.InstallError.changedSincePlanned = error {
+                    reason = "The file changed since the preview opened."
+                } else {
+                    reason = (error as? HookInstaller.InstallError)?.description ?? error.localizedDescription
+                }
+                let alert = NSAlert()
+                alert.messageText = preview.install ? "Couldn’t install the Claude Code hooks" : "Couldn’t uninstall the Claude Code hooks"
+                let applied = completed.isEmpty ? "" : "\n\nAlready updated:\n" + completed.joined(separator: "\n")
+                alert.informativeText = "\(change.path)\n\(reason)\(applied)\n\nChoose lmux → \(preview.menuItem) to open a fresh preview."
+                alert.alertStyle = .warning
+                DispatchQueue.main.async { self.presentClaudeHooksAlert(alert) }
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Codex keeps its single-file confirmation and re-plans edits made while the sheet was open.
     func applyHooksChange(_ ch: HookInstaller.Change, install: Bool, agent: AgentKind = .claude) -> Error? {
         do {
             do {
                 try HooksSetup.apply(ch)
             } catch HookInstaller.InstallError.changedSincePlanned {
                 guard let hook = paths.hookBinary else { throw HookInstaller.InstallError.changedSincePlanned(ch.path) }
-                let again: HookInstaller.Change
-                if agent == .codex {
-                    again = install ? try CodexHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
+                guard agent == .codex else { throw HookInstaller.InstallError.changedSincePlanned(ch.path) }
+                let again = install ? try CodexHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
                                     : try CodexHooksSetup.planUninstall(hooksPath: ch.path)
-                } else {
-                    again = install ? try HooksSetup.planInstall(settingsPath: ch.path, hookBinary: hook)
-                                    : try HooksSetup.planUninstall(settingsPath: ch.path)
-                }
                 log("hooks: \(ch.path) changed since shown, planned again")
                 try HooksSetup.apply(again)
             }
@@ -217,11 +358,14 @@ extension LmuxController {
 /// and keeps the exact diff one click away. The uninstall variant has no preview and opens the diff.
 enum HooksSheet {
     @MainActor static func window(install: Bool, update: Bool = false, diff: String, settingsPath: String, cancelTitle: String,
-                                  agent: AgentKind = .claude, done: @escaping (Bool) -> Void) -> NSWindow {
+                                  agent: AgentKind = .claude, affectedPaths: [String] = [],
+                                  done: @escaping (Bool) -> Void) -> HooksSheetWindow {
         let vc = NSHostingController(rootView: HooksSheetView(install: install, update: update, diff: diff, settingsPath: settingsPath,
-                                                              cancelTitle: cancelTitle, agent: agent, done: done))
+                                                              cancelTitle: cancelTitle, agent: agent, affectedPaths: affectedPaths,
+                                                              done: done))
         vc.sizingOptions = .preferredContentSize
-        let w = NSWindow(contentViewController: vc)
+        let w = HooksSheetWindow(contentViewController: vc)
+        w.choose = done
         w.styleMask = [.titled, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
@@ -232,40 +376,51 @@ enum HooksSheet {
     }
 }
 
+final class HooksSheetWindow: NSWindow {
+    var choose: ((Bool) -> Void)?
+}
+
 struct HooksSheetView: View {
     let install: Bool
-    /// Installed hooks point at another lmux-hook: the install replaces just that path.
     var update = false
     let diff: String
     let settingsPath: String
     let cancelTitle: String
-    /// Whose hooks: Claude Code's settings.json or Codex's hooks.json.
     var agent: AgentKind = .claude
+    let affectedPaths: [String]
     let done: (Bool) -> Void
     @State private var showDiff: Bool
 
     init(install: Bool, update: Bool = false, diff: String, settingsPath: String, cancelTitle: String,
-         agent: AgentKind = .claude, done: @escaping (Bool) -> Void) {
+         agent: AgentKind = .claude, affectedPaths: [String] = [], done: @escaping (Bool) -> Void) {
         self.install = install
         self.update = update
         self.diff = diff
         self.settingsPath = settingsPath
         self.cancelTitle = cancelTitle
         self.agent = agent
+        self.affectedPaths = affectedPaths
         self.done = done
         _showDiff = State(initialValue: !install)
     }
 
     private var shownPath: String { abbreviateHome(settingsPath) }
     private var agentName: String { agent == .codex ? "Codex" : "Claude Code" }
+    private var title: String {
+        if update { return agent == .codex ? "Update lmux’s Codex hooks" : "Migrate Claude Code hooks" }
+        return install ? "Know when \(agent.displayName) needs you" : "Uninstall lmux’s \(agentName) hooks?"
+    }
+    private var confirmationTitle: String {
+        if update { return agent == .codex ? "Update Hooks" : "Migrate Hooks" }
+        return install ? "Install Hooks" : "Uninstall Hooks"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if install {
                 previewCard.padding(.bottom, 18)
             }
-            Text(update ? "Update lmux’s \(agentName) hooks" : install ? "Know when \(agent.displayName) needs you"
-                 : "Uninstall lmux’s \(agentName) hooks?")
+            Text(title)
                 .font(T.Typography.sheetTitle.font)
                 .foregroundStyle(T.Colors.textPrimary.color)
                 .padding(.bottom, 6)
@@ -275,6 +430,19 @@ struct HooksSheetView: View {
                 .lineSpacing(T.Typography.sheetBody.lineHeight - 15)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 12)
+            if !affectedPaths.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(affectedPaths, id: \.self) { path in
+                        Text(abbreviateHome(path))
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(T.Colors.textSecondary.color)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(path)
+                    }
+                }
+                .padding(.bottom, 12)
+            }
             Button {
                 withAnimation(T.Motion.reduceMotion ? nil : .easeOut(duration: 0.16)) { showDiff.toggle() }
             } label: {
@@ -282,7 +450,9 @@ struct HooksSheetView: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .rotationEffect(.degrees(showDiff ? 90 : 0))
-                    Text(showDiff ? "Hide the exact change" : "Show the exact change")
+                    Text(agent == .codex
+                         ? (showDiff ? "Hide the exact change" : "Show the exact change")
+                         : (showDiff ? "Hide file changes" : "Show file changes"))
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(T.Colors.textTertiary.color)
@@ -311,7 +481,7 @@ struct HooksSheetView: View {
                 Spacer()
                 SheetButton(title: cancelTitle, primary: false) { done(false) }
                     .keyboardShortcut(.cancelAction)
-                SheetButton(title: update ? "Update Hooks" : install ? "Install Hooks" : "Uninstall Hooks", primary: true) { done(true) }
+                SheetButton(title: confirmationTitle, primary: true) { done(true) }
                     .keyboardShortcut(.defaultAction)
             }
             .padding(.top, 20)
@@ -324,6 +494,17 @@ struct HooksSheetView: View {
     }
 
     private var bodyText: Text {
+        if agent != .codex {
+            if !install {
+                return Text("lmux removes its Claude Code hooks block from the shell startup files shown below. Open a new tab to start a shell without the block.")
+            }
+            let details = "lmux adds a shell startup block and removes its legacy hooks from the Claude Code settings shown here. "
+                + "Open a new tab and run claude after installing. Reopen this preview from lmux → Install Claude Code Hooks…"
+            if update {
+                return Text(details + " For a separate legacy settings file, run lmux-hook install --settings <path>.")
+            }
+            return Text(details)
+        }
         if update {
             return Text("The hooks in ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
                 + Text(" run an lmux-hook from another copy of lmux, so the sidebar can’t show what \(agent.displayName) is doing. "
@@ -333,15 +514,9 @@ struct HooksSheetView: View {
             return Text("This is the exact change to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
                 + Text(". Everything else in the file stays byte for byte the same.")
         }
-        if agent == .codex {
-            return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
-                + Text(" so the sidebar can show when Codex is running, done, or waiting on you. Codex asks once to trust "
-                       + "new hooks: choose “Trust all and continue” the next time it starts. "
-                       + "Uninstalling the hooks restores the file byte for byte.")
-        }
         return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
-            + Text(" so the sidebar can show when Claude is running, done, or waiting on you. Claude runs exactly as before. "
-                   + "The first time an agent in another pane needs you, lmux sends a macOS notification, and macOS will ask you to allow it. "
+            + Text(" so the sidebar can show when Codex is running, done, or waiting on you. Codex asks once to trust "
+                   + "new hooks: choose “Trust all and continue” the next time it starts. "
                    + "Uninstalling the hooks restores the file byte for byte.")
     }
 

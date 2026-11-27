@@ -2,7 +2,7 @@
 # Headless app harness: workspaces, splits, focus-by-click, hooks -> sidebar ->
 # notify decision, CLI, hooks installer, persistence round trip. No window is
 # shown, no focus is taken, no system notification is posted, and nothing
-# outside a temp dir is written (state dir, sockets and settings.json are temp).
+# outside a temp dir is written (state dir, sockets, settings.json and shell rc files are temp).
 #
 #   App/scripts/apptest.sh                  run the checks (panes that run a shell get an isolated zsh:
 #                                           temp ZDOTDIR / HISTFILE, see isolated-shell.sh)
@@ -10,6 +10,7 @@
 #   App/scripts/apptest.sh --rewind         only ✎ × ⌘Z on the fake rewind menu (part of the main pass too)
 #   App/scripts/apptest.sh --preview        only the preview suite (preview-check, preview-webkit-check, --preview, --preview-restore)
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
+#   App/scripts/apptest.sh --session-hooks  only the Claude session settings startup tests
 #   App/scripts/apptest.sh --screenshots D  also write D/p1-dark.png and D/p1-light.png
 #   App/scripts/apptest.sh --real-window [SHOTS_DIR]
 #                                           CI ONLY (refuses unless GITHUB_ACTIONS=true): a VISIBLE window
@@ -93,6 +94,14 @@ chmod +x "$T/sink.sh"
 export LMUX_HEADLESS=1 LMUX_STATE_DIR="$T/state" LMUX_BIN_DIR="$T/bin" LMUX_SINK_DIR="$T/sink"
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts" LMUX_SCRIPTS_DIR="$APP_DIR/scripts"
 export CLAUDE_CONFIG_DIR="$T/claude"   # never the real ~/.claude
+# The headless and RealWindow hook installers receive a dedicated home fixture.
+export LMUX_APPTEST_HOOKS_HOME="$T/hooks-home"
+mkdir "$LMUX_APPTEST_HOOKS_HOME"
+if [ "$(cd "$LMUX_APPTEST_HOOKS_HOME" && pwd -P)" != "$(cd "$T" && pwd -P)/hooks-home" ]; then
+  echo "FAIL  [harness] Claude hooks home is outside this run's temp directory" >&2
+  exit 1
+fi
+printf '%s\n' '# apptest shell startup fixture' > "$LMUX_APPTEST_HOOKS_HOME/.zshrc"
 export CODEX_HOME="$T/codex" LMUX_CODEX_HOME="$T/codex"   # never the real ~/.codex
 export LMUX_CONFIG_FILE="$T/lmux-config"   # never the real ~/.config/lmux/config
 export LMUX_CMUX_HOME="$T/no-cmux"         # cmux import reads only fixtures, never the real cmux
@@ -153,6 +162,38 @@ run_sidebar_tabs_suite() {
 }
 if [ "${1:-}" = "--sidebar-tabs" ]; then
   run_sidebar_tabs_suite
+  exit $status
+fi
+run_session_hooks_suite() {
+  local fixture="$T/session-hooks"
+  mkdir -p "$fixture/fakebin" "$fixture/outer" "$fixture/inner" "$fixture/blocked/claude-hooks.json"
+  printf '%s\n' '{"hooks":{}}' > "$fixture/outer/claude-hooks.json"
+  printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/old/lmux-hook"}]}]}}' \
+    > "$fixture/inner/claude-hooks.json"
+  chmod 0644 "$fixture/inner/claude-hooks.json"
+  touch "$fixture/blocked/claude-hooks.json/occupied"
+  cat > "$fixture/fakebin/claude" <<'CLAUDE'
+#!/bin/sh
+printf '%s\n' "${LMUX_CLAUDE_SETTINGS:-}" "$@" > "$LMUX_APPTEST_SESSION_CAPTURE.pending"
+mv "$LMUX_APPTEST_SESSION_CAPTURE.pending" "$LMUX_APPTEST_SESSION_CAPTURE"
+CLAUDE
+  chmod +x "$fixture/fakebin/claude"
+  (
+    lmux_isolated_shell "$fixture/shell"
+    printf "PATH='%s':\$PATH\n" "$fixture/fakebin" >> "$fixture/shell/zdot/.zshrc"
+    export LMUX_CLAUDE_SETTINGS="$fixture/outer/claude-hooks.json"
+    export LMUX_APPTEST_SESSION_CAPTURE="$fixture/claude-argv"
+    LMUX_STATE_DIR="$fixture/inner" LMUX_APPTEST_SESSION_HOOKS=startup "$BIN/lmux-apptest" --newuser
+  ) 2>/dev/null | filter || phase_failed $?
+  LMUX_STATE_DIR="$fixture/blocked" LMUX_APPTEST_SESSION_HOOKS=write-failure \
+    LMUX_PANE_COMMAND="$fixture/shell/pane-shell" LMUX_APPTEST_SESSION_CAPTURE="$fixture/blocked-argv" \
+    "$BIN/lmux-apptest" --newuser 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--session-hooks" ]; then
+  run_session_hooks_suite
+  leftovers || status=1
+  history_unchanged || status=1
+  windows_unseen || status=1
   exit $status
 fi
 LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" 2>/dev/null | filter || phase_failed $?
@@ -225,6 +266,7 @@ LMUX_STATE_DIR="$T/parity" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --
 run_preview_suite
 # A new user's first days: the README's shortcut table on a real (isolated) zsh, a keybind in the
 # "user's" Ghostty config (XDG_CONFIG_HOME on a temp dir), edge cases, cmux leftovers.
+run_session_hooks_suite
 mkdir -p "$T/newuser" "$T/xdg"
 LMUX_STATE_DIR="$T/newuser" XDG_CONFIG_HOME="$T/xdg" "$BIN/lmux-apptest" --newuser 2>/dev/null | filter || phase_failed $?
 # Where features meet (restore without hooks, zoom + arrows / attention, undo with an image, Clear

@@ -26,12 +26,14 @@ lmux 啟動 ──寫出──▶ <stateDir>/claude-hooks.json（0600，指向�
    區塊內容固定（見 Components 2）。lmux 移動位置、換版本、改狀態資料夾，都只影響 hook 設定檔和環境變數，不用再改 shell 啟動檔。代價：以後要改函式本身（例如加參數）就得再改一次 shell 啟動檔。
    另一個選項是區塊 `source` 一個 lmux 寫的檔案，lmux 可以隨時改函式；不選的原因是每開一個 shell 都會執行一次 lmux 寫的檔案，而且區塊裡要寫死狀態資料夾的路徑。
 2. **讀不到 hook 設定檔就照常啟動 claude**
-   函式執行時先檢查 `[ -r "$LMUX_CLAUDE_SETTINGS" ]`，讀不到就 `command claude "$@"`。理由：Claude Code 對讀不到的 `--settings` 檔案的行為沒有實測；寧可這次沒有 lmux 狀態，也不能讓 claude 起不來。
+   函式執行時先檢查 `-f` 和 `-r`，讀不到就 `command claude "$@"`。理由：Claude Code 對讀不到的 `--settings` 檔案的行為沒有實測；寧可這次沒有 lmux 狀態，也不能讓 claude 起不來。
 3. **安裝即取代全域 settings**
    同意安裝時一併移除全域 settings 裡 lmux 的 Claude hook（沿用 `HookInstaller.planUninstall`）。不保留兩邊：兩邊都有時，終端機 tab 裡的 claude 每個事件會送兩次。
 4. **寫入哪些 shell 啟動檔**
    寫入已存在的 `~/.zshrc`、`~/.bashrc`、`~/.bash_profile`。lmux 開的是登入 shell（`/usr/bin/login`），bash 的登入 shell 讀 `.bash_profile`、不讀 `.bashrc`，所以兩個都寫；`.bash_profile` 有 source `.bashrc` 時函式會定義兩次，結果相同。三個都不存在時依登入 shell（`$SHELL` 的檔名）建立 `~/.zshrc` 或 `~/.bash_profile`；不是 zsh 也不是 bash 時建立 `~/.zshrc` 並在畫面上說明不支援該 shell。
-5. **不支援 fish**：fish 的函式語法不同。只在 fork 使用，使用者用 zsh。
+   遷移前檢查選定的檔案是否包含目前登入 shell 會讀的啟動檔。只有 Bash 的 .bashrc、zsh 只有 Bash 啟動檔、Bash 的 .bash_login／.profile 會被新建檔案遮蔽，已知的自訂 ZDOTDIR，以及不支援的登入 shell，均先提示原因並保留舊 hook。使用者可補上登入檔後重新預覽。
+
+5. **支援 zsh 與 Bash**：fish 等其他 shell 的啟動方式不同。
 
 **ADR gate**：Key Decision 1＋3 合起來（改用 shell 啟動檔＋`--settings`，取代全域 settings）三個條件都成立：
 - 難以回頭：已經寫進使用者的 shell 啟動檔。
@@ -45,12 +47,12 @@ lmux 啟動 ──寫出──▶ <stateDir>/claude-hooks.json（0600，指向�
    - `settingsJSON(hookPath:) -> String`：`{"hooks": {<事件>: [<group>]}}`，事件清單與每個 group 沿用 `HookInstaller.events`、`HookInstaller.group(hookPath:)`，不另寫一份。
    - `write(to:hookPath:)`：用 `LmuxPrivateFile` 原子寫入、權限 0600。
 2. **`Core/Sources/LmuxHooks/ShellStartupInstaller.swift`（新）**
-   - 區塊（zsh 與 bash 共用；`${…:-}` 讓 `set -u` 的 shell 也不出錯）：
+   - zsh 與 Bash 共用以下區塊。既有 alias 或自訂函式保留。
      ```sh
      # >>> lmux: Claude Code hooks in lmux tabs >>>
-     if [ -n "${LMUX_CLAUDE_SETTINGS:-}" ]; then
-       claude() {
-         if [ -r "$LMUX_CLAUDE_SETTINGS" ]; then
+     if [ -n "${LMUX_CLAUDE_SETTINGS:-}" ] && ! typeset -f claude >/dev/null 2>&1; then
+       function claude {
+         if [ -f "$LMUX_CLAUDE_SETTINGS" ] && [ -r "$LMUX_CLAUDE_SETTINGS" ]; then
            command claude --settings "$LMUX_CLAUDE_SETTINGS" "$@"
          else
            command claude "$@"
@@ -62,19 +64,19 @@ lmux 啟動 ──寫出──▶ <stateDir>/claude-hooks.json（0600，指向�
    - `targets(home:loginShell:fileExists:) -> [String]`：Key Decision 4 的規則。
    - `planInstall(home:loginShell:) -> [HookInstaller.Change]`：已有區塊的檔案不產生變更（`changed == false`）；區塊加在檔案最後，前面補一個空行。
    - `planUninstall(home:) -> [HookInstaller.Change]`：移除兩個標記之間（含標記）的內容；檔案自安裝後沒被改過時，用 pristine 副本還原原始位元組（沿用 `HookInstaller` 的 `Pristine` 機制，以檔案路徑為鍵）。lmux 建立的檔案，解除安裝時刪除（`removesFile`）。
-   - 套用沿用 `HookInstaller.apply`。
+   - 套用沿用 `HookInstaller.apply`。寫入啟動檔前先儲存可用於解除安裝的原始內容，儲存失敗就停止。移除舊設定前再次確認目前登入檔仍包含完整啟動區塊。
 3. **`Core/Sources/lmux-hook/main.swift`**
    - `install`（Claude 目標）：shell 啟動檔的 install 變更＋全域 settings 的 uninstall 變更，一起顯示 diff（`--dry-run`）或套用。
    - `uninstall`：只移除 lmux 啟動區塊。
    - `status`：列出每個 shell 啟動檔有沒有區塊、全域 settings 還有沒有 lmux 的 Claude hook。
-   - `--codex` 路徑不變。
+   - Claude CLI 從同一個 home 解析預設啟動檔與 .claude/settings.json。遷移曾另外安裝的設定時，使用 `lmux-hook install --settings <path>` 指定來源。
 4. **`App/Sources/LmuxUI/Paths.swift`、`Controller.swift`**
    - `Paths.claudeHooksSettings = stateDir/claude-hooks.json`。
    - lmux 啟動時（建立第一個終端機 tab 之前）寫出 hook 設定檔；寫入失敗只記 log，不阻擋啟動。
    - `makePane` 的環境變數加 `LMUX_CLAUDE_SETTINGS`；`inheritedNames` 加入同名，lmux 啟動時從自己的環境移除。
 5. **`App/Sources/LmuxUI/HooksSetup.swift`**
    - `planInstall` 回傳多個 `Change`；確認畫面依序顯示每個檔案的 diff；同意後全部套用，任一個失敗就停下並顯示錯誤（已套用的保持套用，畫面列出哪些成功）。
-   - `isInstalled`：至少一個 shell 啟動檔有區塊，且全域 settings 沒有 lmux 的 Claude hook。
+   - `isInstalled`：目前登入 shell 會讀的啟動檔有區塊，且所選的全域 settings 沒有 lmux 的 Claude hook。
    - 啟動時的提議：全域 settings 還有 lmux 的 Claude hook → 提議改成新方式；沿用 `updateOfferedKey`，鍵值改成「lmux-hook 路徑＋`session-scoped`」，所以同一個位置的 lmux 只提一次。原本 `installedHookIsStale`（全域 settings 指向別的 lmux-hook）的提議移除：hook 設定檔每次啟動都重寫，不會過期。
 6. **`App/Sources/LmuxUI/HooksHint.swift`**：提示卡的動作改成開啟安裝畫面；移除「Install There… / Choose Folder…」（裝到另一個 `CLAUDE_CONFIG_DIR`）。
 7. **`App/Sources/LmuxUI/SettingsWindow.swift`**：Claude Code hook 區塊的說明文字與狀態改成 shell 啟動檔。
@@ -84,11 +86,12 @@ lmux 啟動 ──寫出──▶ <stateDir>/claude-hooks.json（0600，指向�
 
 | 情況 | 預期 | 狀態 |
 |---|---|---|
-| 使用者自己也傳 `--settings` | 兩個 `--settings` 時 Claude Code 怎麼合併 | 未實測，apply 時用 `claude -p` 驗證後寫進 feature 或文件 |
+| 使用者自己也傳 `--settings` | Claude Code 2.1.328 只讀最後一個設定檔。lmux 加在前面，因此使用者自己的檔案優先，該次啟動沒有 lmux scoped hook | 本機 mock API 驗證兩種順序與尾端空設定檔 |
 | 使用者的 rc 定義了 `alias claude=…` | zsh／bash 的 alias 先於函式展開，函式不會被用到 | 已知限制，文件說明 |
-| 巢狀 lmux 共用同一個狀態資料夾 | 後啟動的 lmux 覆寫 hook 設定檔；兩支 lmux-hook 都依各 tab 的 `LMUX_SOCKET` 送事件，結果正確 | 推論，未實測 |
-| `.bash_profile` source `.bashrc` | 函式定義兩次，內容相同 | 推論 |
-| lmux 還原 tab 時輸入 `claude --resume <id>` | 經過函式，有 hook | 由 `ClaudeCommand.resume` 產生的指令開頭是 `claude`（`App/Sources/LmuxUI/ClaudeCommand.swift:47`）；argv 是絕對路徑時會用絕對路徑，不經過函式 |
+| 巢狀 lmux 共用同一個狀態資料夾 | 第二次啟動交回既有 instance，保留其設定檔。使用不同狀態資料夾時，內層 tab 使用自己的設定檔 | apptest |
+| `.bash_profile` source `.bashrc` | 已定義的 Claude 函式保留，重複載入不會加第二次參數 | zsh／Bash subprocess 測試 |
+| 使用者自訂 zsh 啟動流程 | 啟動區塊需要能在登入 shell 執行。執行到區塊前就返回、或啟動時才改寫 ZDOTDIR，需要使用者調整啟動流程 | 安裝器可辨認繼承的 ZDOTDIR |
+| lmux 還原 tab 時輸入 `claude --resume <id>` | 經過函式，有 hook | 捕捉到 lmux 注入的開頭 `--settings` 時，Restore／Fork 保留後續使用者旗標，並用裸 `claude` 讓新 tab 取得自己的路徑。其他顯式絕對路徑維持原樣 |
 
 ## 測試
 

@@ -3,11 +3,13 @@ import LmuxHooks
 
 // lmux-hook                      hook mode (invoked by Claude Code; reads hook JSON on stdin)
 // lmux-hook codex                hook mode for Codex CLI (same, events tagged "codex")
-// lmux-hook install   [--codex] [--settings <path>] [--hook-path <path>] [--dry-run]
+// lmux-hook install   [--settings <legacy-path>] [--dry-run]
+// lmux-hook install   --codex [--settings <path>] [--hook-path <path>] [--dry-run]
 // lmux-hook uninstall [--codex] [--settings <path>] [--dry-run]
 // lmux-hook status    [--codex] [--settings <path>]
 //
-// --codex edits $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) instead of Claude Code's settings.json.
+// Claude mode installs a shell startup block and removes legacy hooks from settings.json.
+// --codex continues to edit $CODEX_HOME/hooks.json (default ~/.codex/hooks.json).
 //
 // Hook mode never writes to stdout and always exits 0.
 
@@ -60,8 +62,7 @@ func showDiff(_ change: HookInstaller.Change) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/diff")
     p.arguments = ["-u", "--label", change.path, "--label", change.path + " (lmux)", a.path, b.path]
-    try? p.run()
-    p.waitUntilExit()
+    if (try? p.run()) != nil { p.waitUntilExit() }
 }
 
 func selfPath() -> String {
@@ -78,12 +79,57 @@ if sub == AgentKind.codex.rawValue { runHookMode(agent: .codex) }
 
 let codex = args.contains("--codex")
 let target = codex ? CodexHookInstaller.target : .claude
-let settings = option("--settings", in: args) ?? (codex ? CodexHookInstaller.defaultHooksPath() : HookInstaller.defaultSettingsPath())
+let environment = ProcessInfo.processInfo.environment
+let claudeHome = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory(),
+                     isDirectory: true)
+let claudeConfig = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    ?? claudeHome.appendingPathComponent(".claude", isDirectory: true)
+let settings = option("--settings", in: args)
+    ?? (codex ? CodexHookInstaller.defaultHooksPath() : claudeConfig.appendingPathComponent("settings.json").path)
 let dryRun = args.contains("--dry-run")
+
+func runClaudeCommand(_ sub: String) throws -> Never {
+    let shell = ShellStartupInstaller.loginShell(environment: environment)
+    let pristine = HookInstaller.defaultPristineDirectory(environment: environment)
+    if sub == "status" {
+        let status = try ShellStartupInstaller.status(home: claudeHome, loginShell: shell, settingsPath: settings)
+        for file in status.startupFiles {
+            print("\(file.path): \(file.hasBlock ? "lmux startup block installed" : "no lmux startup block")")
+        }
+        print("\(settings): \(status.hasLegacyHooks ? "legacy lmux hooks present" : "no legacy lmux hooks")")
+        if let issue = status.loginIssue { print(issue) }
+        exit(status.isInstalled ? 0 : 3)
+    }
+
+    let changes = sub == "install"
+        ? try ShellStartupInstaller.planMigration(home: claudeHome, loginShell: shell, settingsPath: settings,
+                                                   pristineDirectory: pristine)
+        : try ShellStartupInstaller.planUninstall(home: claudeHome, pristineDirectory: pristine)
+    if changes.isEmpty {
+        print(sub == "install" ? "Claude Code hooks already installed" : "No lmux startup blocks to remove")
+    }
+    for change in changes {
+        if dryRun {
+            showDiff(change)
+        } else {
+            do {
+                let requiredStartup = sub == "install" && change.path == settings
+                    ? ShellStartupInstaller.loginStartupPath(home: claudeHome, loginShell: shell) : nil
+                try ShellStartupInstaller.apply(change, pristineDirectory: pristine, requiredStartupPath: requiredStartup)
+                print("\(change.path): updated")
+            } catch {
+                let reason = (error as? HookInstaller.InstallError)?.description ?? error.localizedDescription
+                fail("\(change.path): \(reason)")
+            }
+        }
+    }
+    exit(0)
+}
 
 do {
     switch sub {
     case "install", "uninstall":
+        if !codex { try runClaudeCommand(sub) }
         let change = sub == "install"
             ? try HookInstaller.planInstall(settingsPath: settings, hookPath: option("--hook-path", in: args) ?? selfPath(),
                                             target: target)
@@ -96,6 +142,7 @@ do {
             print("Codex asks once to trust new hooks: choose \"Trust all and continue\" (until then they don't run)")
         }
     case "status":
+        if !codex { try runClaudeCommand(sub) }
         let s = try HookInstaller.status(of: try? HookInstaller.read(settings), target: target)
         print("settings: \(settings)")
         print("installed: \(s.installedEvents.isEmpty ? "-" : s.installedEvents.joined(separator: ", "))")
@@ -110,11 +157,14 @@ do {
         }
         exit(s.isComplete ? 0 : 3)
     case "-h", "--help", "help":
-        print("usage: lmux-hook [install|uninstall|status] [--codex] [--settings <path>] [--hook-path <path>] [--dry-run]")
+        print("usage: lmux-hook [install|uninstall|status] [--codex] [--settings <path>] [--dry-run]")
+        print("Use --hook-path <path> with install --codex to select a hook binary.")
+        print("Claude Code install adds shell startup blocks and removes legacy lmux hooks from --settings (default ~/.claude/settings.json).")
     default:
         // Unknown args in hook context must still never break claude.
         runHookMode()
     }
 } catch {
+    if let startup = error as? ShellStartupInstaller.StartupError { fail(startup.localizedDescription) }
     fail("\(error)")
 }

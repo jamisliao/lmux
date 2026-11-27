@@ -50,6 +50,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     private var accentCounter = 0
     var hookServer: HookSocketServer?
     var controlServer: ControlServer?
+    private var claudeHooksSettingsPath: String?
     var saveWork: DispatchWorkItem?
     /// Persistence is off until restore finished (so restore doesn't save half a layout).
     var persistenceEnabled = false
@@ -68,8 +69,6 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     var hookTap: ((HookEvent) -> Void)?
     /// How long a claude may run in a pane without a hook event before the hooks hint (tests: shorter).
     var hooksHintDelay: TimeInterval = 10
-    /// Tests: where to look for other Claude config dirs instead of the home folder.
-    var claudeConfigCandidatesOverride: [URL]?
     /// The undo-send toast currently shown, if any.
     var pendingUndo: PendingUndo?
     /// Pending reads of Claude's session title after a Stop, per pane (R16).
@@ -224,6 +223,15 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         guard startControlServer() else {
             alreadyRunning = true
             return
+        }
+        if let hookBinary = paths.hookBinary {
+            let settingsFile = paths.claudeHooksSettings
+            do {
+                try SessionHooks.write(to: settingsFile, hookPath: hookBinary)
+                claudeHooksSettingsPath = settingsFile.path
+            } catch {
+                log("Claude hooks settings at \(settingsFile.path): \(error.localizedDescription)")
+            }
         }
         SplitNode.stripWithOneTab = settings.tabBarWithOneTab
         buildWindow(frame: windowFrame)
@@ -495,6 +503,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             "LMUX_SOCKET": paths.hookSocket,
             "LMUX_CONTROL_SOCKET": paths.controlSocket,
         ]
+        env["LMUX_CLAUDE_SETTINGS"] = claudeHooksSettingsPath
         if let bin = paths.binDir?.path {
             let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
             env["PATH"] = bin + ":" + path
@@ -612,7 +621,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         "KITTY_LISTEN_ON", "ALACRITTY_SOCKET", "ALACRITTY_LOG", "ALACRITTY_WINDOW_ID", "WEZTERM_PANE",
         "WEZTERM_UNIX_SOCKET", "WEZTERM_EXECUTABLE", "WEZTERM_CONFIG_DIR", "WEZTERM_CONFIG_FILE",
         "ITERM_SESSION_ID", "ITERM_PROFILE", "WT_SESSION", "VSCODE_INJECTION", "COLORFGBG",
-        "LMUX_PANE_ID", "LMUX_PANE_NONCE", "LMUX_PANE_TOKEN", "LMUX_SOCKET", "LMUX_CONTROL_SOCKET", "CLAUDE_PID",
+        "LMUX_PANE_ID", "LMUX_PANE_NONCE", "LMUX_PANE_TOKEN", "LMUX_SOCKET", "LMUX_CONTROL_SOCKET",
+        "LMUX_CLAUDE_SETTINGS", "CLAUDE_PID",
     ]
     nonisolated static let inheritedPrefixes = ["CLAUDE_CODE_", "CMUX_", "GHOSTTY_", "ITERM_", "KITTY_", "WEZTERM_", "VSCODE_",
                                     "TERMINAL_EMULATOR"]

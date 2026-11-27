@@ -258,17 +258,5 @@ func runRegressions() async -> Int32 {
     _ = await waitFor(2) { titles() != "ABCD" }
     r.check("A+B dragged between C and D, selection changed mid-drag: they land between C and D", titles() == "CABD", titles())
 
-    // ------------------------------------------------------------- CLAUDE_CONFIG_DIR hint
-    r.section = "hooks hint"
-    let none = c.paths.stateDir.appendingPathComponent("hint-none", isDirectory: true)
-    let work = c.paths.stateDir.appendingPathComponent("hint-work", isDirectory: true)
-    try? FileManager.default.createDirectory(at: work.appendingPathComponent("sessions"), withIntermediateDirectories: true)
-    try? "{}".write(to: work.appendingPathComponent("sessions/5150.json"), atomically: true, encoding: .utf8)
-    let h = LmuxController.hooksHint(settingsPath: none.appendingPathComponent("settings.json").path, claudePID: 5150,
-                                     candidates: [work])
-    r.check("no hooks anywhere, Claude on another CLAUDE_CONFIG_DIR: offers that dir, doesn't say the hooks are set up",
-            h.kind == .otherConfigDir && h.action == "Install There…" && !h.detail.contains("set up for")
-                && h.detail.contains("hint-work"), h.detail)
-
     return finish(r, c)
 }

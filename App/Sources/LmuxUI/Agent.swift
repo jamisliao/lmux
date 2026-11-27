@@ -395,7 +395,7 @@ extension LmuxController {
         pane.resumeEnvironment = pane.claudeEnvironment
         if pane.agentKind == .codex { return captureCodexResumeCommand(pane, e, sessionID: sid) }
         let p = e.claudePID ?? ClaudeProcess.representative(ofGroup: pane.foregroundPID)
-        guard let cl = p.flatMap(ClaudeProcess.commandLine), cl.argv.contains(where: {
+        guard let cl = p.flatMap(ClaudeProcess.commandLine), let executable = cl.argv.firstIndex(where: {
             ($0 as NSString).lastPathComponent == "claude" || $0.hasSuffix("/cli.js") || $0.hasSuffix("/cli.mjs")
         }) else {
             // Not readable (or not claude): keep what we had for this session, else plain resume,
@@ -410,8 +410,14 @@ extension LmuxController {
             }
             return
         }
+        var argv = cl.argv
+        if argv.dropFirst(executable + 1).starts(with: ["--settings", paths.claudeHooksSettings.path]) {
+            // The shell inserted these two arguments. Re-enter through the shell so a restored
+            // or forked pane uses its own settings path, while preserving any following user flags.
+            argv.replaceSubrange(executable...executable + 2, with: ["claude"])
+        }
         // The command only; its env is kept apart and handed to a restored shell, never typed.
-        pane.resumeCommand = ClaudeCommand.resume(argv: cl.argv, sessionID: sid)
+        pane.resumeCommand = ClaudeCommand.resume(argv: argv, sessionID: sid)
     }
 
     /// Whether `e` belongs to the Claude session the pane shows. The pane is bound to the

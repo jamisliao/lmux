@@ -1,6 +1,6 @@
 name: session-scoped-hooks
 created: 2026-11-27
-phase: implement
+phase: verify
 preset: full
 pipeline:
   proposal: { status: done }
