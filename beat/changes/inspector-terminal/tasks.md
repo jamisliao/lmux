@@ -50,7 +50,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 - [x] 覆蓋可見的 A → 未開啟右側終端機的 B → 從按鈕開啟 B → 返回 A，確認 A 的記號與 shell 狀態。另從右側按鈕關閉，確認出現開啟入口，重新開啟後可執行指令且找不到舊輸出。
 - [x] 新增 `InspectorTab.terminal` 與開啟、關閉按鈕。用 `NSViewRepresentable` 提供 AppKit 容器，掛載 workspace 持有的 surface。容器拆卸只移除仍屬於該容器的 surface，避免拆掉後續容器已掛載的同一個 view。確認切換分頁與 workspace 時原本的 shell 繼續執行。
 - [x] Ask 暫時顯示時保留原 live shell。沿用上一個非 Ask 分頁的回復流程，前一頁是「終端機」時回到該分頁。還原 layout 可顯示「終端機」的開啟入口。
-- [ ] 執行 `App/scripts/apptest.sh --inspector-terminal launch`、`workspace`、`lifecycle` 三個指定案例與 `App/scripts/apptest.sh --inspector-ask`。
+- [x] 執行 `App/scripts/apptest.sh --inspector-terminal launch`、`workspace`、`lifecycle` 三個指定案例與 `App/scripts/apptest.sh --inspector-ask`。
 
 ### Task 5 — 收合時交還寬度與焦點
 
@@ -59,7 +59,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 - [x] 登記 `collapse`。由兩個中央終端機中非預設的那一個開啟右側 shell。從右側發送第一次 `⌥⌘B`，確認中央的實際 frame 變寬，且原本的中央終端機收到 AppKit 路由的鍵盤輸入。用檔案握手控制右側 shell，在 Inspector 隱藏後放行，等它輸出並回報確認，再從中央按第二次 `⌥⌘B`，確認回到「終端機」分頁且看到前後標記。
 - [x] 依 Root 實際排版、選取的 workspace、分頁及 surface 是否已掛載，統一更新遮蔽與鍵盤焦點。讓 `ensureFocus()` 保留符合這些條件的右側第一回應者，中央仍以原本 `focusedPane` 為收合時的焦點目標。開始 shell 或明確選擇終端機分頁時，等 view 掛載後再給焦點。作業前重查當前顯示狀態與 surface 身分，避免延遲工作搶走焦點。
 - [x] 以 `launch-focus` 重跑開啟操作並經視窗送鍵，確認開啟後立即可用。在 `collapse` 補測縮到無法顯示 Inspector 時右側指令照常進行，放寬後仍取得到輸出。快速切換分頁／workspace 並讓 Ask 暫時蓋過終端機，檢查舊 surface 無法搶走焦點。
-- [ ] 執行 `App/scripts/apptest.sh --inspector-terminal collapse`、`App/scripts/apptest.sh --inspector-terminal launch-focus` 及 `App/scripts/apptest.sh --liquid-glass-workbench`、`App/scripts/apptest.sh --inspector-ask`。
+- [x] 執行 `App/scripts/apptest.sh --inspector-terminal collapse`、`App/scripts/apptest.sh --inspector-terminal launch-focus` 及 `App/scripts/apptest.sh --liquid-glass-workbench`、`App/scripts/apptest.sh --inspector-ask`。
 
 ### Task 6 — 關閉快捷鍵辨識右側終端機
 
@@ -75,7 +75,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 - [x] 登記 `preview`。沿用 `reflow` 的 fixture，從中央 PTY 印出一次普通的本機 Markdown 路徑，避免命令回顯形成第二份路徑。開啟右側有狀態的 shell 並收起 Inspector，等終端機格線更新，檢查原本的輸出位於同一列。
 - [x] 根據收合後的真實 terminal cell 定位，以 `SurfaceView` 的滑鼠事件送出 ⌘-click。測試只透過 `openMenuTestHook` 選擇「在右側欄即時預覽」。驗證選單拿到完整路徑，Inspector 重新可見、選中即時預覽並渲染正確檔案。點回「終端機」分頁後執行新指令，確認能讀取預覽前設定的 shell 變數以及原本的輸出。
-- [ ] 執行 `App/scripts/apptest.sh --inspector-terminal preview` 與 `App/scripts/apptest.sh --preview`。手動驗收一次使用者尺寸的視窗，檢查可見最窄寬度下「終端機」、開啟和關閉操作仍可辨識並能以鍵盤操作。若原始路徑仍無法重新排成一行或無法點開，此驗收維持失敗，並回報實際驗證結果。
+- [x] 執行 `App/scripts/apptest.sh --inspector-terminal preview` 與 `App/scripts/apptest.sh --preview`。手動驗收一次使用者尺寸的視窗，檢查可見最窄寬度下「終端機」、開啟和關閉操作仍可辨識並能以鍵盤操作。若原始路徑仍無法重新排成一行或無法點開，此驗收維持失敗，並回報實際驗證結果。
 
 ## 場景對照
 
@@ -98,6 +98,10 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 視窗事件已驗證收合前後的鍵盤路由，以及窄視窗暫時隱藏期間 shell 持續輸出。Ask 自動覆蓋右側 shell 時會先把鍵盤交回中央，回到「終端機」分頁後保留原 shell。長路徑案例確認同一份 PTY 輸出重排後可以點擊並顯示 Markdown，切回「終端機」時也保留 shell 變數和輸出。
 
-九個 Inspector 專項案例共 95 項檢查通過。在 624 pt 寬的可見視窗，將右側欄調到 240 pt 下限後，「終端機」、「開啟終端機」與「關閉終端機」均完整顯示。`⌃⌘T` 可從其他分頁開啟並聚焦右側 shell，`⌘W` 可在右側取得焦點時關閉它。可見視窗也確認右側能執行 `pwd`，中央 workspace 保留。
+在 624 pt 寬的可見視窗，將右側欄調到 240 pt 下限後，「終端機」、「開啟終端機」與「關閉終端機」均完整顯示。`⌃⌘T` 可從其他分頁開啟並聚焦右側 shell，`⌘W` 可在右側取得焦點時關閉它。可見視窗也確認右側能執行 `pwd`，中央 workspace 保留。
 
 在前次 `--attention` 測得 1.16% 後，這輪完整 App 回歸同一項測得 0.57%，通過 1% 門檻。這輪 `launch` 在目錄變更觸發 Inspector 更新期間遺失滑鼠點擊。測試改在更新完成後送出點擊，連續十次通過，每次 13/13。
+
+獨立回歸通過 Inspector Ask 109/109、Workbench 55/55、Preview 153/153 和 Preview 還原 7/7。
+
+第二輪完整 App 回歸中，九個 Inspector 專項案例共 95 項全數通過，`--attention` 閒置 CPU 為 0.32%。完整回歸退出碼為 1，失敗項目為 Liquid Glass 標題列雙擊改名、四項 OSC 7501 agent 狀態檢查，以及偵測到 `lmux-trust-*` 目錄的暫存檔檢查。先前回歸紀錄也曾出現這三類失敗。Beat 保留在 `implement`，等待完整 App 回歸通過。
