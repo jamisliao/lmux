@@ -72,20 +72,23 @@ enum P3 {
 
 /// The pixels of a pane as the renderer left them (BGRA8, Display P3), copied straight from its IOSurface.
 struct PanePixels {
-    let width: Int, height: Int, bpr: Int
-    let bytes: [UInt8]
+    let width: Int, height: Int, pixelsPerRow: Int
+    let pixels: [UInt32]
     init?(_ s: SurfaceView) {
         guard let contents = s.layer?.contents else { return nil }
         let surf = unsafeBitCast(contents as AnyObject, to: IOSurfaceRef.self)
         IOSurfaceLock(surf, .readOnly, nil)
         defer { IOSurfaceUnlock(surf, .readOnly, nil) }
-        width = IOSurfaceGetWidth(surf); height = IOSurfaceGetHeight(surf); bpr = IOSurfaceGetBytesPerRow(surf)
-        bytes = [UInt8](UnsafeRawBufferPointer(start: IOSurfaceGetBaseAddress(surf), count: bpr * height))
+        width = IOSurfaceGetWidth(surf)
+        height = IOSurfaceGetHeight(surf)
+        let raw = UnsafeRawBufferPointer(start: IOSurfaceGetBaseAddress(surf),
+                                         count: IOSurfaceGetBytesPerRow(surf) * height)
+        pixelsPerRow = IOSurfaceGetBytesPerRow(surf) / MemoryLayout<UInt32>.stride
+        pixels = Array(raw.bindMemory(to: UInt32.self))
     }
     /// 0xRRGGBB at (x, y), top-left origin, as stored (Display P3).
     subscript(x x: Int, y y: Int) -> UInt32 {
-        let i = y * bpr + x * 4
-        return UInt32(bytes[i + 2]) << 16 | UInt32(bytes[i + 1]) << 8 | UInt32(bytes[i])
+        UInt32(littleEndian: pixels[y * pixelsPerRow + x]) & 0x00FF_FFFF
     }
     /// The same pixel in sRGB.
     @MainActor func srgb(x: Int, y: Int) -> UInt32 { P3.srgb(self[x: x, y: y]) }
@@ -225,7 +228,7 @@ final class ContrastBench {
             await sleepMs(40)
             guard let p = PanePixels(s), p.width > 8 else { continue }
             if let want, !near(p.srgb(x: 2, y: 2), want) { last = nil; seen = hex(p.srgb(x: 2, y: 2)); continue }
-            if let l = last, l.bytes == p.bytes, let g = Grid(s, p) { return (p, g) }
+            if let l = last, l.pixels == p.pixels, let g = Grid(s, p) { return (p, g) }
             last = p
         }
         print("      no stable frame: corner \(seen), want \(want.map(hex) ?? "?")")
