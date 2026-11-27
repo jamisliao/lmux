@@ -104,4 +104,6 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 獨立回歸通過 Inspector Ask 109/109、Workbench 55/55、Preview 153/153 和 Preview 還原 7/7。
 
-第二輪完整 App 回歸中，九個 Inspector 專項案例共 95 項全數通過，`--attention` 閒置 CPU 為 0.32%。完整回歸退出碼為 1，失敗項目為 Liquid Glass 標題列雙擊改名、四項 OSC 7501 agent 狀態檢查，以及偵測到 `lmux-trust-*` 目錄的暫存檔檢查。先前回歸紀錄也曾出現這三類失敗。Beat 保留在 `implement`，等待完整 App 回歸通過。
+第二輪完整 App 回歸中，九個 Inspector 專項案例共 95 項全數通過，`--attention` 閒置 CPU 為 0.32%。完整回歸退出碼為 1，失敗項目為 Liquid Glass 標題列雙擊改名、四項 OSC 7501 agent 狀態檢查，以及偵測到 `lmux-trust-*` 目錄的暫存檔檢查。先前回歸紀錄也曾出現這三類失敗。
+
+以獨立 `TMPDIR` 重跑完整 `App/scripts/apptest.sh`，退出碼為 0。九個 Inspector 案例共 95 項通過，Liquid Glass 86/86、Workbench 55/55 和 Inspector Ask 109/109 通過。三列執行中時閒置 CPU 為 0.29%。先前失敗的四項 OSC 7501 檢查和暫存目錄清理檢查也通過，Beat 進入 `verify`。

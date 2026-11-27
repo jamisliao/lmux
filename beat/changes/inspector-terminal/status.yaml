@@ -1,6 +1,6 @@
 name: inspector-terminal
 created: 2026-11-27
-phase: implement
+phase: verify
 preset: standard
 pipeline:
   proposal: { status: done }
