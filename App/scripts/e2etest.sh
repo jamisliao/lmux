@@ -38,9 +38,35 @@ swift build --product lmux-apptest >/dev/null
 (cd ../Core && swift build --product lmux-hook >/dev/null)
 BIN="$(swift build --show-bin-path)"
 
+cleanup() {
+  pkill -f "$T/bin/lmux-apptest" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f -- "$T/real/claude .*--model claude-e2e-mock" >/dev/null 2>&1 || break
+    pkill -f -- "$T/real/claude .*--model claude-e2e-mock" 2>/dev/null || true
+    sleep 0.5
+  done
+  if [ -n "${API_PID:-}" ]; then
+    kill "$API_PID" 2>/dev/null || true
+    wait "$API_PID" 2>/dev/null || true
+  fi
+  # Claude Code keeps per-project scratch under /private/tmp/claude-<uid>/<cwd as a name>: only this run's.
+  local token
+  token="$(basename "$T")"
+  case "$token" in
+    lmux-e2e.??????)
+      for d in "/private/tmp/claude-$(id -u)"/*"${token//./-}"*; do
+        [ -d "$d" ] && rm -rf "$d"
+      done ;;
+  esac
+  rm -rf "$T"
+}
+
 # Short temp path: Unix socket paths are limited to ~104 bytes.
 T="$(mktemp -d /tmp/lmux-e2e.XXXXXX)"
-T="$(cd "$T" && pwd -P)"
+API_PID=
+trap cleanup EXIT
+T_PHYSICAL="$(cd "$T" && pwd -P)"
+T="$T_PHYSICAL"
 mkdir -p "$T/tmp" "$T/bin" "$T/real" "$T/state" "$T/home/.claude" "$T/work" "$T/argv"
 WORK="$T/work"
 CFG="$T/home/.claude"
@@ -56,7 +82,7 @@ with open(path, "w") as out:
         {"type": "command", "command": legacy},
     ]}]}}, out)
 PY
-env HOME="$T/home" SHELL=/bin/zsh LMUX_STATE_DIR="$T/state" \
+env HOME="$T/home" ZDOTDIR="$T/home" SHELL=/bin/zsh LMUX_STATE_DIR="$T/state" \
   "$T/bin/lmux-hook" install --settings "$CFG/settings.json" >/dev/null
 
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
@@ -84,27 +110,6 @@ chmod +x "$T/bin/claude"
 
 python3 "$APP_DIR/scripts/claude-api-mock.py" "$PORT" "$T/api.log" >/dev/null 2>"$T/api.err" &
 API_PID=$!
-
-cleanup() {
-  pkill -f "$T/bin/lmux-apptest" 2>/dev/null || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    pgrep -f -- "$T/real/claude .*--model claude-e2e-mock" >/dev/null 2>&1 || break
-    pkill -f -- "$T/real/claude .*--model claude-e2e-mock" 2>/dev/null || true
-    sleep 0.5
-  done
-  kill "$API_PID" 2>/dev/null || true
-  wait "$API_PID" 2>/dev/null || true
-  # Claude Code keeps per-project scratch under /private/tmp/claude-<uid>/<cwd as a name>: only this run's.
-  TOKEN="$(basename "$T")"
-  case "$TOKEN" in
-    lmux-e2e.??????)
-      for d in "/private/tmp/claude-$(id -u)"/*"${TOKEN//./-}"*; do
-        [ -d "$d" ] && rm -rf "$d"
-      done ;;
-  esac
-  rm -rf "$T"
-}
-trap cleanup EXIT
 
 # Running this from inside a Claude Code session must not leak its child-session markers
 # (they turn off transcript saving in the Claude we start).

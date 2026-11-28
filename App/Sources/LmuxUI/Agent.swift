@@ -188,6 +188,7 @@ extension LmuxController {
 
         let focused = isPaneFocused(pane)
         var agent = pane.agent
+        let wasWaitingForUsageLimit = agent.usageLimitResets != nil
         // The restored agent resuming its own session: it still sits on the done turn it ended on.
         let resumed = e.kind == .sessionStart && e.source != "clear" && e.sessionID == pane.restoredDoneSession
         if e.kind == .sessionStart { pane.restoredDoneSession = nil }
@@ -197,6 +198,14 @@ extension LmuxController {
             // A wait that ended or began: its deadline is computed afresh (even within one burst of events).
             if agent.usageLimitResets != pane.agent.usageLimitResets { pane.usageLimitDeadline = nil }
             pane.agent = agent
+        }
+        // Hidden tool activity can move the next quiet deadline later. The armed timer
+        // recalculates it when it fires, and the row already observes any tool text change.
+        if pane.workspace !== model.selected, attentionWork != nil,
+           !wasWaitingForUsageLimit, agent.usageLimitResets == nil,
+           let t, t.from == .running, t.to == .running, t.alert == nil, t.notify == nil,
+           e.kind == .preToolUse || e.kind == .postToolUse || e.kind == .postToolUseFailure {
+            return
         }
         apply(t, to: pane, focused: focused)
     }

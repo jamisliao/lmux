@@ -120,6 +120,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     private var ageTick: DispatchWorkItem?
     /// Observer that presents a deferred sheet once the window is key (see presentWhenWindowIsUp).
     var pendingSheetObserver: NSObjectProtocol?
+    var headlessClaudeHooksAlert: NSAlert?
     /// The config file ⌘, opened last (tests).
     public internal(set) var lastOpenedConfig: URL?
     /// `activate` requests from a second launch (tests).

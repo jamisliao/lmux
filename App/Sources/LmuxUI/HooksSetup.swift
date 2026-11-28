@@ -245,13 +245,16 @@ extension LmuxController {
     /// Show the same Claude preview on the app window or on the harness's off-screen window.
     func presentClaudeHooksPreview(install: Bool, update: Bool = false, settingsPath: String? = nil,
                                    afterOnboarding: ((LmuxController) -> Void)? = nil) {
-        let onDismiss = afterOnboarding.map { continuation in
-            { [weak self] in
+        let finishOnboarding = afterOnboarding.map { continuation in
+            { [weak self] (showedOffer: Bool) in
                 guard let self else { return }
-                if !update { self.defaults.set(true, forKey: HooksSetup.onboardingDoneKey) }
+                if showedOffer && install && !update {
+                    self.defaults.set(true, forKey: HooksSetup.onboardingDoneKey)
+                }
                 continuation(self)
             }
         }
+        let onDismiss = finishOnboarding.map { finish in { finish(true) } }
         do {
             let preview = try planClaudeHooksPreview(install: install, settingsPath: settingsPath)
             guard !preview.changes.isEmpty else {
@@ -265,7 +268,7 @@ extension LmuxController {
             let alert = NSAlert()
             alert.messageText = "Can’t prepare the Claude Code hooks preview"
             alert.informativeText = (error as? HookInstaller.InstallError)?.description ?? error.localizedDescription
-            presentClaudeHooksAlert(alert, onDismiss: onDismiss)
+            presentClaudeHooksAlert(alert, onDismiss: finishOnboarding.map { finish in { finish(false) } })
         }
     }
 
@@ -310,16 +313,16 @@ extension LmuxController {
             ok.action = #selector(dismissClaudeHooksTestAlert(_:))
             ok.cell?.representedObject = onDismiss
             alert.layout()
-            mountClaudeHooksTestWindow(alert.window)
+            // Ordering a native panel as a child can move it onto a display.
+            headlessClaudeHooksAlert = alert
         } else {
             alert.beginSheetModal(for: window) { _ in DispatchQueue.main.async { onDismiss?() } }
         }
     }
 
     @objc private func dismissClaudeHooksTestAlert(_ sender: NSButton) {
-        guard let child = sender.window else { return }
-        window.removeChildWindow(child)
-        child.orderOut(nil)
+        guard let alert = headlessClaudeHooksAlert, alert.buttons.first === sender else { return }
+        headlessClaudeHooksAlert = nil
         let onDismiss = sender.cell?.representedObject as? () -> Void
         sender.cell?.representedObject = nil
         onDismiss?()

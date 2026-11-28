@@ -5,14 +5,24 @@ public enum ShellStartupInstaller {
     private static let startupNames = [".zshrc", ".bashrc", ".bash_profile"]
     private static let startMarker = "# >>> lmux: Claude Code hooks in lmux tabs >>>"
     private static let endMarker = "# <<< lmux <<<"
-    private static let commandStart = #"(?:^|[;{}]|&&|\|\|)[ \t]*(?:(?:then|do|else)[ \t]+)?"#
+    private static let commandStart = #"(?:^|[;{}]|&&|\|\|)[ \t]*(?:(?:if|elif|then|else|while|until|do|!)[ \t]+)*"#
     private static let claudeFunction = try! NSRegularExpression(
         pattern: commandStart + #"(?:function[ \t]+(?:[-\w.]+[ \t]+)*claude(?=[ \t\r\n({]|$)|claude[ \t]*\([ \t]*\))"#,
         options: .anchorsMatchLines
     )
     private static let sourceCommand = try! NSRegularExpression(
-        pattern: commandStart + #"(?:source|\.)[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^ \t\r\n;&|()<>]+))(?=$|[ \t\r\n;&|])"#,
+        pattern: commandStart + #"(?:source|\.)[ \t]+(?:--[ \t]+)?(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^ \t\r\n;&|()<>]+))(?=$|[ \t\r\n;&|])"#,
         options: .anchorsMatchLines
+    )
+    private static let shellDataToken = try! NSRegularExpression(pattern:
+        #"""
+        \\(?:\r\n|[\s\S])|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|(?<![^ \t\r\n;|&()])[#][^\r\n]*|(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\r\n]*'|"(?:\\.|[^"\\\r\n])*"|\\.|[^\\ \t\r\n;&|<>()"'])+)|(\r?\n)|(\$?\(\()
+        """#
+    )
+    private static let heredocWordPart = try! NSRegularExpression(pattern:
+        #"""
+        '([^']*)'|"((?:\\.|[^"\\])*)"|\\.|[^\\'"]+
+        """#
     )
 
     /// Startup files are shared across lmux instances, including instances with different state directories.
@@ -277,17 +287,88 @@ public enum ShellStartupInstaller {
             next += 1
             guard var text = try readStartup(path) else { continue }
             if let range = try blockRange(in: text, path: path) { text.removeSubrange(range) }
-            if claudeFunction.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+            let entire = NSRange(text.startIndex..., in: text)
+            let data = shellDataRanges(in: text)
+            func isCode(_ match: NSTextCheckingResult) -> Bool {
+                !data.contains { NSLocationInRange(match.range.location, $0) }
+            }
+            if claudeFunction.matches(in: text, range: entire).contains(where: isCode) {
                 return .customClaudeFunction(path)
             }
             if files.count >= 64 { continue }
-            for match in sourceCommand.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            for match in sourceCommand.matches(in: text, range: entire) where isCode(match) {
                 guard let file = literalSource(match, in: text, home: resolvedHome), visited.insert(file.path).inserted else { continue }
                 files.append(file)
                 if files.count >= 64 { break }
             }
         }
         return nil
+    }
+
+    /// Locate comments, quoted words, and heredoc payloads without evaluating startup code.
+    /// A source operand can still be quoted. Only the start of the command must be outside these ranges.
+    private static func shellDataRanges(in text: String) -> [NSRange] {
+        let source = text as NSString
+        var data: [NSRange] = []
+        var pending: [(word: String, stripsTabs: Bool)] = []
+        var offset = 0
+        while offset < source.length,
+              let token = shellDataToken.firstMatch(in: text, options: .withTransparentBounds,
+                                                     range: NSRange(offset..<source.length)) {
+            offset = NSMaxRange(token.range)
+            let word = token.range(at: 2)
+            if word.location != NSNotFound {
+                pending.append((heredocDelimiter(source.substring(with: word)), token.range(at: 1).length != 0))
+                data.append(token.range)
+            } else if token.range(at: 4).location != NSNotFound {
+                // The shift operator in an arithmetic expression is not a redirection.
+                var depth = 2
+                while offset < source.length && depth > 0 {
+                    switch source.character(at: offset) {
+                    case 0x28: depth += 1  // (
+                    case 0x29: depth -= 1  // )
+                    default: break
+                    }
+                    offset += 1
+                }
+                data.append(NSRange(token.range.location..<offset))
+            } else if token.range(at: 3).location != NSNotFound {
+                for (word, stripsTabs) in pending {
+                    let start = offset
+                    var next = start
+                    while next < source.length {
+                        var end = next
+                        var contentEnd = next
+                        source.getLineStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: next, length: 0))
+                        let line = source.substring(with: NSRange(next..<contentEnd))
+                        next = end
+                        let delimiter = stripsTabs ? line.drop(while: { $0 == "\t" }) : line[...]
+                        if delimiter == word {
+                            offset = next
+                            data.append(NSRange(start..<offset))
+                            break
+                        }
+                    }
+                }
+                pending.removeAll()
+            } else {
+                data.append(token.range)
+            }
+        }
+        return data
+    }
+
+    private static func heredocDelimiter(_ word: String) -> String {
+        let text = word as NSString
+        return heredocWordPart.matches(in: word, range: NSRange(0..<text.length)).map { part in
+            if part.range(at: 1).location != NSNotFound { return text.substring(with: part.range(at: 1)) }
+            if part.range(at: 2).location != NSNotFound {
+                return text.substring(with: part.range(at: 2))
+                    .replacingOccurrences(of: #"\\([\\`"$])"#, with: "$1", options: .regularExpression)
+            }
+            let literal = text.substring(with: part.range)
+            return literal.hasPrefix("\\") ? String(literal.dropFirst()) : literal
+        }.joined()
     }
 
     private static func literalSource(_ match: NSTextCheckingResult, in text: String, home: URL) -> URL? {

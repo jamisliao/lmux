@@ -353,11 +353,6 @@ private func checkClaudeHooksOnboarding(_ r: Report, _ fixture: LmuxController) 
         c.window.childWindows?.last as? HooksSheetWindow
     }
 
-    func okButton(in view: NSView) -> NSButton? {
-        if let button = view as? NSButton, button.title == "OK" { return button }
-        return view.subviews.lazy.compactMap(okButton(in:)).first
-    }
-
     func checkMigration(_ binDir: URL, _ expected: Bool, _ label: String, _ legacy: Data) async {
         guard let c = start(binDir) else { r.check(label, false); return }
         defer { c.shutdown(); c.window.orderOut(nil) }
@@ -411,15 +406,18 @@ private func checkClaudeHooksOnboarding(_ r: Report, _ fixture: LmuxController) 
         let edit = originalRC + Data("# edited while first-run preview was open\n".utf8)
         try edit.write(to: rc, options: .atomic)
         sheet.choose?(true)
-        let showedAlert = await waitFor(2) { c.window.childWindows?.last is NSPanel }
-        let alert = c.window.childWindows?.last as? NSPanel
+        let showedAlert = await waitFor(2) { c.headlessClaudeHooksAlert != nil }
+        let alert = c.headlessClaudeHooksAlert?.window
+        r.check("headless Claude write failure never orders its native alert as a child window",
+                alert != nil && alert?.parent == nil && alert?.isVisible == false,
+                alert.map { "window \($0.windowNumber), frame \($0.frame)" } ?? "no alert")
         r.check("a first-run write failure opens the error alert and preserves the edit before offering Codex",
                 showedAlert && codexOffers == 0 && (try? Data(contentsOf: rc)) == edit)
-        let ok = alert?.contentView.flatMap { okButton(in: $0) }
+        let ok = c.headlessClaudeHooksAlert?.buttons.first
         ok?.performClick(nil)
         r.check("dismissing the first-run error continues to Codex onboarding once",
                 await waitFor(2) { codexOffers == 1 } && ok != nil
-                && c.window.childWindows?.contains(where: { $0 === alert }) != true
+                && c.headlessClaudeHooksAlert == nil
                 && c.defaults.bool(forKey: HooksSetup.onboardingDoneKey))
 
         defaults.removeObject(forKey: HooksSetup.onboardingDoneKey)
@@ -430,14 +428,22 @@ private func checkClaudeHooksOnboarding(_ r: Report, _ fixture: LmuxController) 
         var offersAfterMalformedStartup = 0
         fresh.offerClaudeHooksOnboarding { _ in offersAfterMalformedStartup += 1 }
         notifyKeyWindow(fresh)
-        let errorAlert = fresh.window.childWindows?.last as? NSPanel
+        let errorAlert = fresh.headlessClaudeHooksAlert
         r.check("malformed startup opens a preparation alert before offering Codex",
                 errorAlert != nil && offersAfterMalformedStartup == 0 && currentSheet(fresh) == nil)
-        let dismiss = errorAlert?.contentView.flatMap { okButton(in: $0) }
+        let dismiss = errorAlert?.buttons.first
         dismiss?.performClick(nil)
         r.check("dismissing the preparation alert continues to Codex and preserves malformed startup bytes",
                 await waitFor(2) { offersAfterMalformedStartup == 1 } && dismiss != nil
-                && fresh.defaults.bool(forKey: HooksSetup.onboardingDoneKey) && (try? Data(contentsOf: rc)) == malformed)
+                && !fresh.defaults.bool(forKey: HooksSetup.onboardingDoneKey) && (try? Data(contentsOf: rc)) == malformed)
+        try originalRC.write(to: rc, options: .atomic)
+        guard let repaired = start(bin) else { r.check("start after fixing malformed startup", false); return }
+        defer { repaired.shutdown(); repaired.window.orderOut(nil) }
+        repaired.offerClaudeHooksOnboarding { _ in }
+        notifyKeyWindow(repaired)
+        r.check("repairing the startup file allows Claude to offer installation on the next launch",
+                currentSheet(repaired) != nil)
+        currentSheet(repaired)?.choose?(false)
     } catch {
         r.check("exercise hook onboarding with isolated fixtures", false, "\(error)")
     }
@@ -573,8 +579,8 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
         }
         try Data(editedBash.utf8).write(to: bashrc)
         partial.choose?(true)
-        let showedFailure = await waitFor(2) { c.window.childWindows?.last is NSPanel }
-        let failure = c.window.childWindows?.last
+        let showedFailure = await waitFor(2) { c.headlessClaudeHooksAlert != nil }
+        let failure = c.headlessClaudeHooksAlert?.window
         let message = failure?.contentView.map(alertText)?.joined(separator: "\n") ?? ""
         r.check("the stale-file alert names the failed path, the completed path, and how to retry",
                 showedFailure && message.contains(bashrc.path) && message.contains(rc.path)
@@ -582,10 +588,7 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
         r.check("the first write succeeded, the stale file is intact, and legacy removal was skipped",
                 blockCount(rc) == 1 && data(bashrc) == Data(editedBash.utf8) && data(settings) == legacy)
 
-        if let failure {
-            c.window.removeChildWindow(failure)
-            failure.orderOut(nil)
-        }
+        c.headlessClaudeHooksAlert?.buttons.first?.performClick(nil)
         let retry = try c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
         r.check("reopening the preview only shows the remaining files", retry.paths == [bashrc.path, settings.path])
         c.beginClaudeHooksPreview(retry)

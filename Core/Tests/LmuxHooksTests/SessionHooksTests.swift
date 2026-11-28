@@ -263,6 +263,60 @@ import Testing
         }
     }
 
+    @Test(arguments: [
+        ("/bin/zsh", ".zshrc", #"if source "$HOME/.claude-functions"; then :; fi"#),
+        ("/bin/zsh", ".zshrc", #"source -- "$HOME/.claude-functions""#),
+        ("/bin/bash", ".bash_profile", #"source -- "$HOME/.claude-functions""#),
+        ("/bin/zsh", ".zshrc", "(( result = 1 << 3 ))\n" + #"source "$HOME/.claude-functions""#),
+        ("/bin/zsh", ".zshrc", "(( result = (1 << 3) + 2 ))\n" + #"source "$HOME/.claude-functions""#
+            + "\ncat >/dev/null <<'EXAMPLE'\n3\nEXAMPLE"),
+        ("/bin/zsh", ".zshrc", "cat >/dev/null <<'E\\OF'\ntext\nE\\OF\n" + #"source "$HOME/.claude-functions""#),
+    ])
+    func migrationStopsWhenShellSourcesCustomClaude(shell: String, startup: String, code: String) throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(startup)
+        let settings = home.appendingPathComponent("legacy.json")
+        let legacy = Data(try HookInstaller.install(into: "{}", hookPath: "/old/lmux-hook").utf8)
+        try legacy.write(to: settings)
+        try Data((code + "\n").utf8).write(to: rc)
+        try Data("claude() { printf custom; }\n".utf8).write(to: home.appendingPathComponent(".claude-functions"))
+
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: shell)
+        process.arguments = ["-c", #". "$LMUX_TEST_RC"; claude"#]
+        process.environment = ["HOME": home.path, "LMUX_TEST_RC": rc.path, "PATH": "/usr/bin:/bin"]
+        process.standardOutput = output
+        try process.run()
+        let invocation = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0 && invocation == Data("custom".utf8))
+        #expect(throws: ShellStartupInstaller.StartupError.self) {
+            _ = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
+                                                        settingsPath: settings.path, pristineDirectory: nil)
+        }
+        #expect(try Data(contentsOf: settings) == legacy)
+    }
+
+    @Test(arguments: [
+        ("<<'EXAMPLE'", "", "EXAMPLE"),
+        ("<<-\"EXAMPLE\"", "\t", "EXAMPLE"),
+        ("<<EXAMPLE", "", "EXAMPLE"),
+        ("<<''", "", ""),
+        ("<<E\"OF\"", "", "EOF"),
+    ])
+    func migrationIgnoresShellExamplesInHeredoc(redirection: String, indent: String, delimiter: String) throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(".zshrc")
+        let settings = home.appendingPathComponent("legacy.json")
+        let legacy = try HookInstaller.install(into: "{}", hookPath: "/old/lmux-hook")
+        try Data(legacy.utf8).write(to: settings)
+        try Data("cat >/dev/null \(redirection)\n\(indent)claude() { printf sample; }\n\(indent)\(delimiter)\n".utf8).write(to: rc)
+        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: "/bin/zsh",
+                                                              settingsPath: settings.path, pristineDirectory: nil)
+        #expect(changes.map(\.path) == [rc.path, settings.path])
+    }
+
     @Test func refusesLegacyRemovalWhenItsSettingsLinkChangesAfterPreview() throws {
         let home = try home()
         let settings = home.appendingPathComponent("settings.json")

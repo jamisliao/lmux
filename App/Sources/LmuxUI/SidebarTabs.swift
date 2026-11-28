@@ -66,7 +66,7 @@ extension Workspace {
                                   title: title.isEmpty ? "Terminal" : title,
                                   isPreview: pane.preview != nil,
                                   display: pane.display,
-                                  waiting: pane.agent.usageLimitResets != nil,
+                                  waiting: pane.waitsForUsageLimit,
                                   unread: focused ? 0 : pane.unread,
                                   focused: focused,
                                   closable: !pane.pinned)
