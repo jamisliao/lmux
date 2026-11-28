@@ -71,12 +71,14 @@ func runInspectorTerminalDirectory(_ report: Report) async -> Int32 {
 
     let workspace = controller.newWorkspace(cwd: base.path)
     let cases: [(String?, URL, String)] = [
-        (current.path, current, "the current central directory"),
         (nil, base, "the workspace directory"),
+        (current.path, current, "the current central directory"),
         (deleted.path, base, "the workspace directory after the central directory disappears"),
     ]
     for (reported, expected, description) in cases {
-        workspace.focusedPane?.cwd = reported
+        if let pane = workspace.focusedPane, let reported {
+            controller.paneDidChangeDirectory(pane, reported)
+        }
         await checkInspectorShellDirectory(controller, workspace, expected: expected,
                                             description: description, report: report)
     }

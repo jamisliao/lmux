@@ -92,26 +92,37 @@ func runInspectorTerminalLaunch(_ controller: LmuxController, _ report: Report) 
     // This scenario starts on the Terminal tab. The workspace case exercises tab clicks.
     controller.showInspectorTab(.terminal)
     for reportCwd in [true, false] {
-        let workspace = controller.newWorkspace(cwd: root.path, program: reportCwd ? shell : nil)
-        guard let pane = workspace.focusedPane, let central = pane.surface else {
+        let workspace = controller.newWorkspace(cwd: root.path, program: shell)
+        guard let original = workspace.focusedPane, let central = original.surface else {
             report.check("the central terminal exists", false)
             continue
         }
-        if reportCwd {
-            let running = await inspectorTerminalWait { central.foregroundPID > 0 }
-            report.check("the central shell is running", running)
-            central.sendText("cd \(ClaudeCommand.shellQuote(child.path))\n")
-            let changed = await inspectorTerminalWait {
-                guard let cwd = pane.cwd else { return false }
-                return URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path == child.resolvingSymlinksInPath().path
-            }
-            report.check("the central shell reports the new directory after cd", changed, pane.cwd ?? "no cwd")
-        } else {
-            // The sink sends no OSC 7. Clear the launch-time seed to exercise the missing report.
-            pane.cwd = nil
-            let ready = await sinks.waitReady(pane.id)
-            report.check("the central fixture is running without reporting a directory", ready && pane.cwd == nil, pane.cwd ?? "")
+        let running = await inspectorTerminalWait { central.foregroundPID > 0 }
+        report.check("the central shell is running", running)
+        central.sendText("cd \(ClaudeCommand.shellQuote(child.path))\n")
+        let childPath = child.resolvingSymlinksInPath().path
+        let changed = await inspectorTerminalWait {
+            guard let cwd = original.cwd else { return false }
+            return URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path == childPath
         }
+        report.check("the central shell reports the new directory after cd", changed, original.cwd ?? "no cwd")
+        guard changed else { continue }
+        let pane: Pane
+        if reportCwd {
+            pane = original
+        } else {
+            // The sink starts in the first shell's reported directory and never sends OSC 7.
+            guard let tab = controller.newTab(original) else {
+                report.check("opened a central tab without shell integration", false)
+                continue
+            }
+            pane = tab
+            let ready = await sinks.waitReady(pane.id)
+            report.check("the central fixture retains the inherited launch directory without reporting it",
+                         ready && pane.cwd == original.cwd && workspace.focusedPane === pane, pane.cwd ?? "no cwd")
+        }
+        let centralTabs = workspace.panes.map(\.id)
+        let selectedSurface = pane.surface
         // OSC 7 also refreshes the Inspector's Git snapshot. Let that render finish before
         // sending the offscreen mouse press so the view is stable for mouse-down and mouse-up.
         let readyForClick = await inspectorTerminalWait { !controller.model.gitDiffService.isLoading }
@@ -127,8 +138,9 @@ func runInspectorTerminalLaunch(_ controller: LmuxController, _ report: Report) 
         }
         report.check("the mounted shell's pwd is \(reportCwd ? "the central directory" : "the workspace directory")",
                      correct, (try? String(contentsOf: output, encoding: .utf8)) ?? "no pwd output")
-        report.check("the workspace still has only its original central terminal tab",
-                     workspace.panes.count == 1 && workspace.focusedPane === pane && pane.surface === central)
+        report.check("opening the Inspector shell preserves the workspace's central tabs and selection",
+                     workspace.panes.map(\.id) == centralTabs && workspace.focusedPane === pane &&
+                     selectedSurface != nil && pane.surface === selectedSurface)
     }
 }
 

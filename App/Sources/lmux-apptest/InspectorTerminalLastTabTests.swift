@@ -1,34 +1,67 @@
+import Foundation
 import LmuxTerminal
 @testable import LmuxUI
 
 @MainActor
 func runInspectorTerminalLastTab() async -> Int32 {
     let report = Report()
-    let controller = makeController()
     report.section = "inspector-terminal/last-tab-exit"
-    // Bypass the harness sink and let Ghostty run the configured /bin/sh so exit closes the pane.
-    let workspace = controller.newWorkspace(program: "")
-    guard let central = workspace.focusedPane, let centralSurface = central.surface,
-          await inspectorTerminalWait({ centralSurface.foregroundPID > 0 }) else {
-        report.check("the initial workspace has a central shell", false)
+    let launches = paths.stateDir.appendingPathComponent("configured-launches")
+    let command = paths.stateDir.appendingPathComponent("finite-command")
+    let config = paths.stateDir.appendingPathComponent("lmux-config")
+    guard LmuxConfig.configFile == config else {
+        report.check("the test uses its isolated Ghostty config", false)
+        return 1
+    }
+    do {
+        try """
+        #!/bin/sh
+        printf '%s\\n' launched >> \(ClaudeCommand.shellQuote(launches.path))
+        if [ "$(wc -l < \(ClaudeCommand.shellQuote(launches.path)))" -eq 1 ]; then
+            read -r line
+        fi
+        sleep 1
+        """.write(to: command, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
+        try "command = \(ClaudeCommand.shellQuote(command.path))\n".write(to: config, atomically: true, encoding: .utf8)
+    } catch {
+        report.check("the finite command fixture is installed", false, "\(error)")
+        return 1
+    }
+    let controller = makeController()
+    guard let workspace = controller.model.selected, let central = workspace.focusedPane,
+          let centralSurface = central.surface,
+          await inspectorTerminalWait({ FileManager.default.fileExists(atPath: launches.path) }) else {
+        report.check("the initial central pane runs the configured command", false)
         return finish(report, controller)
     }
 
     guard let inspector = await startLastTabInspector(in: workspace, controller, report) else {
         return finish(report, controller)
     }
-    // Ghostty keeps a surface open if its process exits in the first 250 ms on macOS.
-    centralSurface.sendText("sleep 1; exit\n")
+    // Release the finite command after the Inspector is mounted.
+    centralSurface.sendText("continue\n")
     let exited = await inspectorTerminalWait { controller.pane(id: central.id) == nil }
     report.check("the last central shell exits", exited && centralSurface.surface == nil)
     report.check("the original workspace remains selected with a replacement central shell",
                  controller.model.selected === workspace && workspace.panes.count == 1 &&
                  workspace.focusedPane !== central && workspace.focusedPane?.surface?.surface != nil)
     await checkLastTabInspector(inspector, in: workspace, controller, report)
+    if let replacement = workspace.focusedPane?.surface, replacement !== centralSurface {
+        replacement.sendText("printf '%s\\n' replacement-shell-ready\n")
+        let ready = await inspectorTerminalWait {
+            replacement.viewportRows().rows.contains { $0.text == "replacement-shell-ready" }
+        }
+        report.check("the replacement central shell accepts commands", ready)
+    } else {
+        report.check("the replacement central shell accepts commands", false)
+    }
+    let count = (try? String(contentsOf: launches, encoding: .utf8))?.split(separator: "\n").count
+    report.check("the configured command was run only once", count == 1, "launches=\(count ?? 0)")
 
     report.section = "inspector-terminal/last-tab-move"
-    let source = controller.newWorkspace()
-    let destination = controller.newWorkspace(select: false)
+    let source = controller.newWorkspace(program: "/bin/sh")
+    let destination = controller.newWorkspace(select: false, program: "/bin/sh")
     guard let movingTab = source.focusedPane,
           let movingInspector = await startLastTabInspector(in: source, controller, report) else {
         report.check("the source workspace is ready to move its central tab", false)

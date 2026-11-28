@@ -308,28 +308,10 @@ func runLiquidGlass() async -> Int32 {
         let dblEv = NSEvent.mouseEvent(with: .leftMouseDown, location: headerPt, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 77, clickCount: 2, pressure: 1)!
         c.root.header.mouseDown(with: dblEv)
         let countAfterHeaderDbl = renamePromptCount
-        let chipWinPt = c.root.centerChipHost.convert(NSPoint(x: c.root.centerChipHost.bounds.midX, y: c.root.centerChipHost.bounds.midY), to: nil)
-        for clickCnt in [1, 2] {
-            for evType in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let chipEv = NSEvent.mouseEvent(
-                    with: evType,
-                    location: chipWinPt,
-                    modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: w.windowNumber,
-                    context: nil,
-                    eventNumber: 78 + clickCnt,
-                    clickCount: clickCnt,
-                    pressure: evType == .leftMouseUp ? 0 : 1
-                )!
-                if let delivered = SyntheticEvents.roundTrip(chipEv, mask: [.leftMouseDown, .leftMouseUp], drop: MouseQueue.simulateDrop) {
-                    w.sendEvent(delivered)
-                } else {
-                    w.sendEvent(chipEv)
-                }
-                await sleepMs(20)
-            }
-        }
+        let host = c.root.centerChipHost
+        await click(host, at: NSPoint(x: host.bounds.midX, y: host.bounds.midY), clickCount: 2, settleMs: 0)
+        _ = await waitFor(1) { renamePromptCount > countAfterHeaderDbl }
+        // Leave time for any delayed duplicate before checking that the gesture fired once.
         await sleepMs(80)
         if w.isZoomed != zoomBeforeHeaderDbl && (dblAction == "Maximize" || dblAction == "Fill") {
             w.performZoom(nil)

@@ -1059,7 +1059,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     /// A workspace with a live Inspector shell still needs a central pane for its split tree.
     func replaceLastPaneForInspector(in workspace: Workspace) -> Bool {
         guard workspace.inspectorTerminal?.surface != nil else { return false }
-        let pane = makePane(cwd: workspace.startingDirectory ?? LmuxConfig.workingDirectory())
+        // This pane is created implicitly. A configured command that exits would otherwise
+        // close the replacement and repeatedly launch itself while the Inspector stays open.
+        let pane = makePane(cwd: workspace.startingDirectory ?? LmuxConfig.workingDirectory(), command: "/bin/sh")
         pane.startedPlain = true
         pane.surface?.setOcclusion(visible: false)
         workspace.root = SplitNode(pane: pane)
@@ -1574,8 +1576,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             return nil
         case GHOSTTY_ACTION_UNDO:
             // ⌘Z is Ghostty's `undo` by default: while the undo-send toast is up it means Undo Send.
-            guard pendingUndo != nil else { return false }
-            onMain { _ = self.undoSend() }
+            guard pendingUndo != nil, target.tag != GHOSTTY_TARGET_SURFACE || pane != nil else { return false }
+            onMain {
+                guard !self.inspectorTerminalHasFocus else { return }
+                _ = self.undoSend()
+            }
             return true
         case GHOSTTY_ACTION_OPEN_URL:
             // ⌘-click 的連結（beat: open-menu.feature）。這裡是在 renderer 的鎖還拿著時被呼叫：先複製字串，
@@ -1630,6 +1635,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     """
 
     func paneDidChangeDirectory(_ pane: Pane, _ dir: String) {
+        if pane.surface != nil { pane.reportedWorkingDirectory = dir }
         guard pane.cwd != dir else { return }
         pane.cwd = dir
         pane.branch = GitBranch.read(cwd: dir)

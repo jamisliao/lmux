@@ -38,6 +38,19 @@ func runInspectorTerminalWindow() async -> Int32 {
     report.check("ending a sheet preserves the active Inspector responder",
                  controller.window.firstResponder === right && right.focused)
 
+    if let centralPane = workspace.focusedPane, let menuItem = controller.undoSendMenuItem {
+        controller.pendingUndo = PendingUndo(paneID: centralPane.id, prompt: "central prompt",
+                                             deadline: Date().addingTimeInterval(10), sinceOffset: 0)
+        report.check("Edit disables Undo Send while the Inspector is focused",
+                     !controller.validateMenuItem(menuItem))
+        await cmd("z", window: controller.window)
+        report.check("Command-Z in the Inspector leaves the central Undo Send available",
+                     controller.pendingUndo?.paneID == centralPane.id && !centralPane.busy)
+        controller.clearPendingUndo()
+    } else {
+        report.check("the central pane and Undo Send menu exist", false)
+    }
+
     controller.window.makeFirstResponder(right)
     controller.windowShownOverride = false
     controller.windowDidMiniaturize(Notification(name: NSWindow.didMiniaturizeNotification, object: controller.window))
@@ -102,6 +115,20 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
         report.check("Escape cancels the card and returns focus to the Inspector job",
                      pane.view.overlay.card == nil && workspace.inspectorTerminal === right &&
                      controller.window.firstResponder === right)
+        let originalInput = central.onUserInput
+        var centralInputs = 0
+        central.onUserInput = {
+            centralInputs += 1
+            originalInput?()
+        }
+        controller.requestCloseWorkspaces([workspace])
+        report.check("a new workspace close card is ready for keyboard cancellation",
+                     pane.view.overlay.card != nil && controller.window.firstResponder === central)
+        await type("x", window: controller.window)
+        report.check("a typing key cancels the card without reaching the central shell",
+                     centralInputs == 0 && pane.view.overlay.card == nil &&
+                     controller.window.firstResponder === right)
+        central.onUserInput = originalInput
     }
     if workspace.inspectorTerminal === right {
         do {

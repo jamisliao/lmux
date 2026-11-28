@@ -592,8 +592,11 @@ extension LmuxController {
             case 0x35: card.cancel.performClick(); return true
             default:
                 if event.modifierFlags.contains(.command) { return false }
+                let window = card.window
+                let responder = window?.firstResponder
                 card.cancel.performClick()
-                return false
+                // If dismissal moved focus, the view handling this event is no longer its destination.
+                return window?.firstResponder !== responder
             }
         }
         if let surface = pane.surface {
@@ -846,7 +849,13 @@ extension LmuxController {
     }
 
     @objc func menuUndoSend(_ sender: Any?) {
+        guard !inspectorTerminalHasFocus else { return }
         if !undoSend() { NSSound.beep() }
+    }
+
+    var inspectorTerminalHasFocus: Bool {
+        guard let terminal = visibleInspectorTerminal else { return false }
+        return window.firstResponder === terminal
     }
 
     // MARK: - ⌘W safety
