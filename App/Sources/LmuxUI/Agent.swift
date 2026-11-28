@@ -596,14 +596,16 @@ extension LmuxController {
         let fg = pane.foregroundPID
         let argv = foregroundArgv(pane, fg)
         if let argv, ProgramReporter.namesItself(app, argv: argv) {
-            if pane.programGroup != fg { watchReporterExit(pane, fg) }
-            pane.programGroup = fg
+            if pane.programGroup != fg || pane.programExitWatch == nil {
+                pane.programGroup = fg
+                watchReporterExit(pane, group: fg, pid: ClaudeProcess.liveMember(ofGroup: fg) ?? fg)
+            }
             return true
         }
         let reporter: (app: String, group: pid_t)? = pane.programApp.map { ($0, pane.programGroup) } ?? pane.lastWords
         if let (rApp, rGroup) = reporter, app == rApp, rGroup > 0, fg != rGroup,
            [.done, .error, .idle, .clear].contains(state), argv.map(ProgramReporter.isShell) == true,
-           !ClaudeProcess.groupAlive(rGroup) {
+           ClaudeProcess.liveMember(ofGroup: rGroup) == nil {
             pane.programGroup = -1  // (its last words: nothing after them counts)
             pane.lastWords = nil
             return true
@@ -639,38 +641,49 @@ extension LmuxController {
 
     /// The reporter's exit, from the kernel (no polling): its row doesn't stay running or waiting
     /// until the next title change. A moment later, so its last words (still in the pty) come first.
-    private func watchReporterExit(_ pane: Pane, _ pid: pid_t) {
+    private func watchReporterExit(_ pane: Pane, group: pid_t, pid: pid_t) {
         pane.programExitWatch?.cancel()
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
         let exited: () -> Void = { [weak self, weak pane, weak src] in
             guard let src, !src.isCancelled else { return }  // (once: a dead pid can also get the event)
             src.cancel()
-            DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane, weak src] in
                 MainActor.assumeIsolated {
-                    guard let self, let pane, self.pane(id: pane.id) === pane else { return }  // (closed meanwhile)
-                    self.reporterExited(pane)
+                    guard let self, let pane, let src, self.pane(id: pane.id) === pane,
+                          pane.programGroup == group, pane.programExitWatch === src else { return }
+                    self.reporterExited(pane, group: group, pid: pid)
                 }
             }
         }
         src.setEventHandler(handler: exited)
-        src.resume()
+        // Registration is asynchronous. Check for a process that exited before the kernel watch.
+        src.setRegistrationHandler {
+            if !ClaudeProcess.isLiveMember(pid, ofGroup: group) { exited() }
+        }
         pane.programExitWatch = src
-        if !ClaudeProcess.alive(pid) { exited() }  // (gone before the watch began: no event comes)
+        src.resume()
     }
 
     /// The reporter exited (a moment ago): gone as below, but its last words still count once
     /// until the next title change (a big burst of output can still be in the pty).
-    func reporterExited(_ pane: Pane) {
-        guard let app = pane.programApp, pane.programGroup > 0, !ClaudeProcess.groupAlive(pane.programGroup) else { return }
-        let group = pane.programGroup
-        programMayBeGone(pane)
+    private func reporterExited(_ pane: Pane, group: pid_t, pid: pid_t) {
+        guard let app = pane.programApp else { return }
+        if let next = ClaudeProcess.liveMember(ofGroup: group, excluding: pid) {
+            watchReporterExit(pane, group: group, pid: next)
+            return
+        }
+        clearExitedProgram(pane)
         pane.lastWords = (app, group)
     }
 
     /// The reporter is gone without a clear: a done or failed turn stays (as Claude's does), a
     /// running or waiting one ends.
     func programMayBeGone(_ pane: Pane) {
-        guard pane.programApp != nil, !ClaudeProcess.groupAlive(pane.programGroup) else { return }
+        guard pane.programApp != nil, ClaudeProcess.liveMember(ofGroup: pane.programGroup) == nil else { return }
+        clearExitedProgram(pane)
+    }
+
+    private func clearExitedProgram(_ pane: Pane) {
         log("program gone without a clear: pane=\(pane.id.prefix(8))")
         forgetProgramReport(pane)
         if pane.agent.state != .done { pane.agent = PaneAgent() }

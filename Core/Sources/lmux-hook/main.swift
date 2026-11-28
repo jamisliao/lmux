@@ -90,7 +90,8 @@ let dryRun = args.contains("--dry-run")
 
 func runClaudeCommand(_ sub: String) throws -> Never {
     let shell = ShellStartupInstaller.loginShell(environment: environment)
-    let pristine = HookInstaller.defaultPristineDirectory(environment: environment)
+    let legacyPristine = HookInstaller.defaultPristineDirectory(environment: environment)
+    let shellPristine = ShellStartupInstaller.pristineDirectory(home: claudeHome)
     if sub == "status" {
         let status = try ShellStartupInstaller.status(home: claudeHome, loginShell: shell, settingsPath: settings)
         for file in status.startupFiles {
@@ -103,8 +104,9 @@ func runClaudeCommand(_ sub: String) throws -> Never {
 
     let changes = sub == "install"
         ? try ShellStartupInstaller.planMigration(home: claudeHome, loginShell: shell, settingsPath: settings,
-                                                   pristineDirectory: pristine)
-        : try ShellStartupInstaller.planUninstall(home: claudeHome, pristineDirectory: pristine)
+                                                   pristineDirectory: legacyPristine)
+        : try ShellStartupInstaller.planUninstall(home: claudeHome, pristineDirectory: shellPristine,
+                                                   fallbackPristineDirectory: legacyPristine)
     if changes.isEmpty {
         print(sub == "install" ? "Claude Code hooks already installed" : "No lmux startup blocks to remove")
     }
@@ -115,7 +117,8 @@ func runClaudeCommand(_ sub: String) throws -> Never {
             do {
                 let requiredStartup = sub == "install" && change.path == settings
                     ? ShellStartupInstaller.loginStartupPath(home: claudeHome, loginShell: shell) : nil
-                try ShellStartupInstaller.apply(change, pristineDirectory: pristine, requiredStartupPath: requiredStartup)
+                try ShellStartupInstaller.apply(change, pristineDirectory: shellPristine, requiredStartupPath: requiredStartup,
+                                                 legacyPristineDirectory: legacyPristine)
                 print("\(change.path): updated")
             } catch {
                 let reason = (error as? HookInstaller.InstallError)?.description ?? error.localizedDescription

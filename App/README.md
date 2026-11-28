@@ -94,10 +94,9 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   alert, notification or unread. A hook arriving first cancels the look; an Esc that stopped nothing leaves the pane
   running; nothing runs without the key (no polling). Codex panes are skipped: Codex sends its own `Interrupt` hook.
   **Hooks hint**: a pane whose `claude` has run ~10 s with no hook ever heard (armed by a title change or Return,
-  one deferred check) gets one passive card. Which one is decided from where the hooks are and the config dir this
-  claude uses (every running Claude Code keeps `<config dir>/sessions/<pid>.json`; `~/.claude*` and
-  `~/.config/claude*` are the candidates): not installed (Install Hooks…), another `CLAUDE_CONFIG_DIR` (Install
-  There… / Choose Folder…), or started before the install (restart it). OSC 9/777 desktop notifications only update the row text.
+  one deferred check) gets one passive card. It can open the Claude hook installation preview or prompt the user
+  to open a new terminal tab so the shell loads the installed startup block. OSC 9/777 desktop notifications only
+  update the row text.
   **Known limitation: a wrapped claude** (`script -q log claude`, or claude inside tmux/screen running in a pane)
   gets every hook ignored, so that pane shows no agent state. The wrapper is the pane's foreground process and claude
   runs in its own session on the wrapper's pty, which looks the same to lmux as a claude that isn't the pane's.
@@ -169,6 +168,9 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
 - **Pane environment**: lmux drops what it inherited from the process that launched it (CLAUDECODE,
   CLAUDE_CODE_* session markers, CMUX_*, other terminals' TERM_PROGRAM / ITERM_* / KITTY_* / WEZTERM_*, TMUX, a
   foreign GHOSTTY_RESOURCES_DIR) before libghostty starts; libghostty sets TERM / TERM_PROGRAM / COLORTERM as in Ghostty.
+  Each terminal tab receives `LMUX_CLAUDE_SETTINGS` with the path to its lmux instance's
+  `<state>/claude-hooks.json`. The installed zsh or Bash function prepends that path as `--settings` when the file
+  is readable. Later user-supplied `--settings` flags keep their position and take precedence in Claude Code.
 - **Korean IME**: the surface's input context doesn't advertise TSM document access, so the first syllable after
   an idle key composes (하이, not ㅎㅏ이; ghostty-org/ghostty#13235), and a key the IME hasn't answered yet never
   sends its own jamo.
@@ -199,16 +201,16 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   Claude transcripts (only read, never archived); Copy original uses Stop's `last_assistant_message` or the rollout.
   ×, ✎ and ⌘Z undo are refused for Codex panes. If `codex` starts and no hook arrives within 8 s, one note in that
   pane (trust the hooks, or check that hooks are on in Codex), once per launch.
-- **Hooks (R17)**: first launch (not headless) shows a sheet (three sample rows, one paragraph, the exact
-  `settings.json` diff behind "Show the exact change"); the
-  app menu has Install / Uninstall Claude Code Hooks. Install splices lmux's entries into the text (first in each
-  event's array, in the file's indentation and line endings), so the diff only adds lines; the original bytes are kept
-  in `<state>/hooks-pristine/` (0600) and an uninstall of an untouched file restores them exactly (empty file, `{}`,
-  CRLF, `\u` escapes, compact JSON); after Claude rewrote the file, lmux's entries are cut out of the new text.
-  Codex's `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) gets the same treatment, offered after Claude's
-  when Codex is on the Mac, except lmux's group is **appended**: Codex keys trust by position, so the user's own
-  hooks stay trusted. Codex asks once to trust the new ones ("Trust all and continue"); Settings reads that state
-  from `config.toml` and never writes it.
+- **Hooks (R17)**: the app menu offers Install / Uninstall Claude Code Hooks. On first launch, or when a copy of
+  lmux first detects a legacy install, the app offers a preview. "Show file changes" expands the diffs for the zsh
+  or Bash startup files and, during migration, the removal of lmux's old entries from Claude's global settings.
+  Personal hooks are preserved. A custom `claude` definition found in the login startup files or a statically
+  identifiable source file in the home directory stops legacy hook removal. Uninstall uses per-user restoration records to
+  restore untouched files exactly, including from a different lmux state directory, and preserves later shell edits.
+  Codex onboarding follows Claude's when Codex is on the Mac. Its separate installer edits
+  `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), appending lmux's group to preserve the position-based
+  trust of existing hooks. Codex asks once to trust the new hooks ("Trust all and continue"). Settings reads the
+  trust state from `config.toml`.
 - **Drag & drop, image paste (R18)**: dropped files are inserted as shell-escaped paths (like Ghostty), as a paste;
   an image on the clipboard or dropped (a screenshot) is saved as a temp PNG (0600, pruned after a day) and its path
   pasted, which Claude Code attaches as an image.

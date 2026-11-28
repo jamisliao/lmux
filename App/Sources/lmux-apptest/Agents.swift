@@ -205,6 +205,41 @@ func runAgents() async -> Int32 {
     c.closeWorkspace(dws)
     if let prevWS { c.select(prevWS) }
 
+    // A foreground job can outlive the process watched first. Preserve the report until the
+    // remaining member exits, even after the shell has already taken back the terminal.
+    let childPIDFile = dir.appendingPathComponent("reporter-child.pid")
+    let groupedAgent = script("grouped-agent", "sleep 60 &\necho $! > '\(childPIDFile.path)'\nwait\n")
+    let groupLaunch = dir.appendingPathComponent("launch-group.sh")
+    try? "#!/bin/bash\nset -m\n'\(groupedAgent.path)'\nwhile :; do read -r x; done\n".write(to: groupLaunch, atomically: true, encoding: .utf8)
+    chmod(groupLaunch.path, 0o755)
+    let groupWS = c.newWorkspace(program: groupLaunch.path)
+    let groupPane = groupWS.panes[0]
+    let groupReady = await waitFor(5) {
+        fm.fileExists(atPath: childPIDFile.path) && c.foregroundIs(groupPane, app: "grouped-agent")
+    }
+    let childPID = (try? String(contentsOf: childPIDFile, encoding: .utf8))
+        .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+    let group = groupPane.foregroundPID
+    let isolatedGroup = groupReady && childPID > 0 && group > 0 && group != childPID && getpgid(childPID) == group
+    r.check("(setup) the reporter and its child share a foreground group", isolatedGroup)
+    if isolatedGroup {
+        c.programStatus(groupPane, report(.working, app: "grouped-agent"))
+        c.flushPaneChrome()
+        let originalLabel = groupPane.view.header.label.stringValue
+        let originalWatch = groupPane.programExitWatch
+        kill(group, SIGKILL)
+        let rearmed = await waitFor(3) { groupPane.programExitWatch !== originalWatch }
+        r.check("the leader exited, its child is watched and the report stays running",
+                rearmed && groupPane.programApp == "grouped-agent" && groupPane.agent.state == .running)
+        kill(childPID, SIGKILL)
+        let cleaned = await waitFor(3) { groupPane.programApp == nil && groupPane.agent.state == .idle }
+        c.flushPaneChrome()
+        r.check("the last member's exit clears the report and header",
+                cleaned && originalLabel == "grouped-agent" && groupPane.view.header.label.stringValue != "grouped-agent")
+    }
+    c.closeWorkspace(groupWS)
+    if let prevWS { c.select(prevWS) }
+
     // A job's leader that execs in place (same group): its argv is looked at again, from the kernel's
     // exec event (a shell that forked the next job, then exec'd it).
     // (exec-job.sh runs as a job of its own, so it leads its group, as a shell's forked child does.)

@@ -141,7 +141,150 @@ import Testing
             try HookInstaller.apply(change, pristineDirectory: pristine)
         }
         #expect(try Data(contentsOf: zsh) == original)
-        #expect(try String(contentsOf: bash, encoding: .utf8) == "before\n# bash\n\nafter\n")
+        #expect(try String(contentsOf: bash, encoding: .utf8) == "before\n# bash\nafter\n")
+    }
+
+    @Test func refusesToWriteWhenPreviewedSymlinkTargetsAnotherFile() throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(".zshrc")
+        let first = home.appendingPathComponent("first")
+        let second = home.appendingPathComponent("second")
+        let original = Data("# identical startup text\n".utf8)
+        try original.write(to: first)
+        try original.write(to: second)
+        try FileManager.default.createSymbolicLink(at: rc, withDestinationURL: first)
+        let change = try #require(ShellStartupInstaller.planInstall(home: home, loginShell: "/bin/zsh").first)
+        try FileManager.default.removeItem(at: rc)
+        try FileManager.default.createSymbolicLink(at: rc, withDestinationURL: second)
+        #expect(throws: HookInstaller.InstallError.changedSincePlanned(rc.path)) {
+            try ShellStartupInstaller.apply(change, pristineDirectory: nil)
+        }
+        #expect(try Data(contentsOf: first) == original)
+        #expect(try Data(contentsOf: second) == original)
+    }
+
+    @Test(arguments: [false, true])
+    func restoresSymlinkedStartupAndClearsItsRecord(useLegacyRecord: Bool) throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(".zshrc")
+        let target = home.appendingPathComponent("actual-zshrc")
+        let shared = ShellStartupInstaller.pristineDirectory(home: home)
+        let legacy = home.appendingPathComponent("legacy")
+        let original = "# original without a newline"
+        try Data(original.utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: rc, withDestinationURL: target)
+        let install = try #require(ShellStartupInstaller.planInstall(home: home, loginShell: "/bin/zsh").first)
+        if useLegacyRecord {
+            try Data(install.after.utf8).write(to: target)
+            try HookInstaller.Pristine.save(legacy, rc.path, original: original,
+                                            installed: HookInstaller.Pristine.digest(install.after))
+        } else {
+            try ShellStartupInstaller.apply(install, pristineDirectory: shared)
+        }
+        let uninstall = try #require(ShellStartupInstaller.planUninstall(home: home, pristineDirectory: shared,
+                                                                        fallbackPristineDirectory: legacy).first)
+        try ShellStartupInstaller.apply(uninstall, pristineDirectory: shared, legacyPristineDirectory: legacy)
+        #expect(try String(contentsOf: target, encoding: .utf8) == original)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: rc.path) == target.path)
+        #expect(HookInstaller.Pristine.load(shared, target.resolvingSymlinksInPath().path) == nil)
+        #expect(HookInstaller.Pristine.load(legacy, rc.path) == nil)
+    }
+
+    @Test(arguments: ["", "\n", "\r\n", "\r"])
+    func uninstallRemovesOnlyTheInstallerSeparator(lineEnding: String) throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(".zshrc")
+        let pristine = ShellStartupInstaller.pristineDirectory(home: home)
+        let original = "# original" + lineEnding
+        try Data(original.utf8).write(to: rc)
+        let install = try #require(ShellStartupInstaller.planInstall(home: home, loginShell: "/bin/zsh").first)
+        try ShellStartupInstaller.apply(install, pristineDirectory: pristine)
+        try Data(("# user before\n" + install.after + "# user after\n").utf8).write(to: rc)
+        let uninstall = try #require(ShellStartupInstaller.planUninstall(home: home, pristineDirectory: pristine).first)
+        try ShellStartupInstaller.apply(uninstall, pristineDirectory: pristine)
+        let survivingSeparator = lineEnding.utf8.last == 10 ? "" : "\n"
+        #expect(try Data(contentsOf: rc) == Data(("# user before\n" + original + survivingSeparator + "# user after\n").utf8))
+    }
+
+    @Test(arguments: [("/bin/zsh", ".zshrc", "function claude { printf user; }\n"),
+                      ("/bin/zsh", ".zshrc", "function another_name claude { printf user; }\n"),
+                      ("/bin/bash", ".bash_profile", "claude () { printf user; }\n")])
+    func migrationPreservesTheLegacyHookWhenUserClaudeFunctionWins(shell: String, file: String, definition: String) throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(file)
+        let settings = home.appendingPathComponent("legacy.json")
+        let legacy = Data(try HookInstaller.install(into: "{}", hookPath: "/old/lmux-hook").utf8)
+        try legacy.write(to: settings)
+        try Data(definition.utf8).write(to: rc)
+        let shellProcess = Process()
+        shellProcess.executableURL = URL(fileURLWithPath: shell)
+        shellProcess.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "LMUX_TEST_RC": rc.path]
+        shellProcess.arguments = ["-c", #". "$LMUX_TEST_RC"; claude"#]
+        let output = Pipe()
+        shellProcess.standardOutput = output
+        try shellProcess.run()
+        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        shellProcess.waitUntilExit()
+        #expect(shellProcess.terminationStatus == 0 && bytes == Data("user".utf8))
+        #expect(throws: ShellStartupInstaller.StartupError.self) {
+            _ = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
+                                                        settingsPath: settings.path, pristineDirectory: nil)
+        }
+        #expect(try ShellStartupInstaller.status(home: home, loginShell: shell, settingsPath: settings.path).loginIssue != nil)
+        #expect(try Data(contentsOf: settings) == legacy)
+        #expect(try Data(contentsOf: rc) == Data(definition.utf8))
+    }
+
+    @Test(arguments: [("/bin/zsh", ".zshrc", ".claude-functions", true),
+                      ("/bin/bash", ".bash_profile", ".bashrc", true),
+                      ("/bin/bash", ".bash_profile", ".bashrc", false)])
+    func migrationInspectsSourcesThatCanLoadAClaudeFunction(shell: String, startup: String, source: String, isSourced: Bool) throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(startup)
+        let file = home.appendingPathComponent(source)
+        let settings = home.appendingPathComponent("legacy.json")
+        let legacy = Data(try HookInstaller.install(into: "{}", hookPath: "/old/lmux-hook").utf8)
+        try legacy.write(to: settings)
+        try Data("claude() { printf user; }\n".utf8).write(to: file)
+        let startupText = isSourced ? "source \"$HOME/\(source)\"\n" : "# unrelated login startup\n"
+        try Data(startupText.utf8).write(to: rc)
+        let status = try ShellStartupInstaller.status(home: home, loginShell: shell, settingsPath: settings.path)
+        if isSourced {
+            #expect(status.loginIssue?.contains(file.path) == true)
+            #expect(throws: ShellStartupInstaller.StartupError.self) {
+                _ = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
+                                                            settingsPath: settings.path, pristineDirectory: nil)
+            }
+        } else {
+            #expect(status.loginIssue == nil)
+            let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
+                                                                  settingsPath: settings.path, pristineDirectory: nil)
+            #expect(changes.last?.path == settings.path)
+        }
+    }
+
+    @Test func refusesLegacyRemovalWhenItsSettingsLinkChangesAfterPreview() throws {
+        let home = try home()
+        let settings = home.appendingPathComponent("settings.json")
+        let first = home.appendingPathComponent("first.json")
+        let second = home.appendingPathComponent("second.json")
+        let legacy = Data(try HookInstaller.install(into: "{}", hookPath: "/old/lmux-hook").utf8)
+        try legacy.write(to: first)
+        try legacy.write(to: second)
+        let fm = FileManager.default
+        try fm.createSymbolicLink(at: settings, withDestinationURL: first)
+        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: "/bin/zsh",
+                                                              settingsPath: settings.path, pristineDirectory: nil)
+        let removal = try #require(changes.last)
+        for change in changes.dropLast() { try ShellStartupInstaller.apply(change, pristineDirectory: nil) }
+        try fm.removeItem(at: settings)
+        try fm.createSymbolicLink(at: settings, withDestinationURL: second)
+        let startup = ShellStartupInstaller.loginStartupPath(home: home, loginShell: "/bin/zsh")
+        #expect(throws: HookInstaller.InstallError.changedSincePlanned(settings.path)) {
+            try ShellStartupInstaller.apply(removal, pristineDirectory: nil, requiredStartupPath: startup)
+        }
+        #expect(try Data(contentsOf: first) == legacy)
+        #expect(try Data(contentsOf: second) == legacy)
     }
 
     @Test func uninstallRemovesOnlyUneditedCreatedFiles() throws {
@@ -305,7 +448,7 @@ import Testing
         let home = TestTemp.dir("session-cli")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let rc = home.appendingPathComponent(".zshrc")
-        let original = Data("# existing rc\n".utf8)
+        let original = Data("# existing rc".utf8)
         try original.write(to: rc)
         let settings = home.appendingPathComponent("alternate.json")
         let otherSettings = home.appendingPathComponent(".claude/settings.json")
@@ -315,11 +458,11 @@ import Testing
         try legacy.write(to: settings)
         try legacy.write(to: otherSettings)
 
-        func run(_ args: String..., explicitSettings: Bool = true) throws -> (Int32, String) {
+        func run(_ args: String..., explicitSettings: Bool = true, state: String = "state-a") throws -> (Int32, String) {
             let p = Process()
             p.executableURL = bin
             p.arguments = explicitSettings ? args + ["--settings", settings.path] : args
-            p.environment = ["HOME": home.path, "SHELL": "/bin/zsh", "LMUX_STATE_DIR": home.path,
+            p.environment = ["HOME": home.path, "SHELL": "/bin/zsh", "LMUX_STATE_DIR": home.appendingPathComponent(state).path,
                              "PATH": "/usr/bin:/bin"]
             let out = Pipe()
             p.standardOutput = out
@@ -352,8 +495,12 @@ import Testing
         #expect(try Data(contentsOf: otherSettings) == legacy)
         #expect(try run("uninstall", "--dry-run").0 == 0)
         #expect(try Data(contentsOf: rc) == installed)
-        #expect(try run("uninstall").0 == 0)
+        #expect(try run("uninstall", state: "state-b").0 == 0)
         #expect(try Data(contentsOf: rc) == original)
         #expect(try HookInstaller.read(settings.path) == migrated)
+        try FileManager.default.removeItem(at: rc)
+        #expect(try run("install").0 == 0)
+        #expect(try run("uninstall", state: "state-b").0 == 0)
+        #expect(!FileManager.default.fileExists(atPath: rc.path))
     }
 }

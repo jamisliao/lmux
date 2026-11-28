@@ -26,6 +26,11 @@ lmux_isolated_shell "$TMPDIR/shell"
 # Fonts are normally registered from lmux.app/Contents/Resources/Fonts.
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts"
 export LMUX_HEADLESS=1
+# Use lmux defaults and the checklist's simulated overrides. The empty XDG directory
+# also prevents a user theme named Nord from shadowing the bundled theme.
+export LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$TMPDIR/lmux-config"
+export XDG_CONFIG_HOME="$TMPDIR/xdg"
+mkdir -p "$XDG_CONFIG_HOME"
 # Theme files as bundled in lmux.app (Contents/Resources/ghostty/themes).
 RES="$APP_DIR/build/test-resources/ghostty"
 mkdir -p "$RES/themes" && cp "$APP_DIR/Resources/themes/"* "$RES/themes/"

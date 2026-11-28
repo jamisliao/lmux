@@ -10,6 +10,7 @@
 #   App/scripts/apptest.sh --rewind         only ✎ × ⌘Z on the fake rewind menu (part of the main pass too)
 #   App/scripts/apptest.sh --preview        only the preview suite (preview-check, preview-webkit-check, --preview, --preview-restore)
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
+#   App/scripts/apptest.sh --agents         only the OSC 7501 agent status, wait and list suite
 #   App/scripts/apptest.sh --session-hooks  only the Claude session settings startup tests
 #   App/scripts/apptest.sh --screenshots D  also write D/p1-dark.png and D/p1-light.png
 #   App/scripts/apptest.sh --real-window [SHOTS_DIR]
@@ -164,6 +165,17 @@ if [ "${1:-}" = "--sidebar-tabs" ]; then
   run_sidebar_tabs_suite
   exit $status
 fi
+run_agents_suite() {
+  mkdir -p "$T/agents"
+  LMUX_STATE_DIR="$T/agents" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --agents 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--agents" ]; then
+  run_agents_suite
+  leftovers || status=1
+  history_unchanged || status=1
+  windows_unseen || status=1
+  exit $status
+fi
 run_session_hooks_suite() {
   local fixture="$T/session-hooks"
   mkdir -p "$fixture/fakebin" "$fixture/outer" "$fixture/inner" "$fixture/blocked/claude-hooks.json"
@@ -242,8 +254,7 @@ LMUX_STATE_DIR="$T/bell" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --be
 mkdir -p "$T/escidle"
 LMUX_STATE_DIR="$T/escidle" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --esc-idle 2>/dev/null | filter || phase_failed $?
 # Any agent's own status (OSC 7501 app=), lmux wait, lmux list --json.
-mkdir -p "$T/agents"
-LMUX_STATE_DIR="$T/agents" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --agents 2>/dev/null | filter || phase_failed $?
+run_agents_suite
 # Codex CLI: a fake codex in a pane (real payloads, real lmux-hook), then the restore of that pane.
 mkdir -p "$T/codex-state"
 LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex 2>/dev/null | filter || phase_failed $?

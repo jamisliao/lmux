@@ -97,14 +97,16 @@ public enum HooksSetup {
 struct ClaudeHooksPreview {
     let install: Bool
     let changes: [HookInstaller.Change]
+    let shellPristine: URL
     let legacyRemoval: (settings: String, startup: String)?
     let diff: String
     var paths: [String] { changes.map(\.path) }
     var menuItem: String { install ? "Install Claude Code Hooks…" : "Uninstall Claude Code Hooks…" }
 
-    init(install: Bool, changes: [HookInstaller.Change], legacyRemoval: (settings: String, startup: String)?) {
+    init(install: Bool, changes: [HookInstaller.Change], shellPristine: URL, legacyRemoval: (settings: String, startup: String)?) {
         self.install = install
         self.changes = changes
+        self.shellPristine = shellPristine
         self.legacyRemoval = legacyRemoval
         diff = changes.map(HooksSetup.diff).joined(separator: "\n")
     }
@@ -113,26 +115,31 @@ struct ClaudeHooksPreview {
 extension LmuxController {
     /// Offer to migrate legacy Claude hooks once per installation path.
     public func offerHooksOnboardingIfNeeded() {
-        guard !headless, let hook = paths.hookBinary, FileManager.default.isExecutableFile(atPath: hook) else { return }
+        guard !headless else { return }
+        offerClaudeHooksOnboarding { $0.offerCodexHooksIfNeeded() }
+    }
+
+    func offerClaudeHooksOnboarding(continueWithCodex: @escaping (LmuxController) -> Void) {
+        guard let hook = paths.hookBinary, FileManager.default.isExecutableFile(atPath: hook) else { return }
         let settings = HooksSetup.settingsPath()
         if HooksSetup.legacyClaudeHooksPresent(settingsPath: settings) {
-            guard HooksSetup.shouldOfferClaudeMigration(settingsPath: settings, hookBinary: hook, defaults: .standard) else {
-                return offerCodexHooksIfNeeded()
+            guard HooksSetup.shouldOfferClaudeMigration(settingsPath: settings, hookBinary: hook, defaults: defaults) else {
+                return continueWithCodex(self)
             }
             presentWhenWindowIsUp { c in
-                HooksSetup.recordClaudeMigrationOffer(hookBinary: hook, defaults: .standard)
-                c.presentHooksSheet(install: true, update: true)
+                HooksSetup.recordClaudeMigrationOffer(hookBinary: hook, defaults: c.defaults)
+                c.presentClaudeHooksPreview(install: true, update: true, afterOnboarding: continueWithCodex)
             }
             return
         }
-        guard !UserDefaults.standard.bool(forKey: HooksSetup.onboardingDoneKey) else { return offerCodexHooksIfNeeded() }
+        guard !defaults.bool(forKey: HooksSetup.onboardingDoneKey) else { return continueWithCodex(self) }
         let status = try? HooksSetup.claudeStatus(settingsPath: settings)
-        if status?.loginIssue != nil { return offerCodexHooksIfNeeded() }
+        if status?.loginIssue != nil { return continueWithCodex(self) }
         if status?.isInstalled == true {
-            UserDefaults.standard.set(true, forKey: HooksSetup.onboardingDoneKey)
-            return offerCodexHooksIfNeeded()
+            defaults.set(true, forKey: HooksSetup.onboardingDoneKey)
+            return continueWithCodex(self)
         }
-        presentWhenWindowIsUp { $0.presentHooksSheet(install: true, firstRun: true) }
+        presentWhenWindowIsUp { $0.presentClaudeHooksPreview(install: true, afterOnboarding: continueWithCodex) }
     }
 
     /// A sheet on a window that isn't on screen yet (lmux launched in the background, from a
@@ -163,7 +170,7 @@ extension LmuxController {
                            settingsPath: String? = nil) {
         guard !headless else { return }
         guard agent == .codex else {
-            presentClaudeHooksPreview(install: install, firstRun: firstRun, update: update, settingsPath: settingsPath)
+            presentClaudeHooksPreview(install: install, update: update, settingsPath: settingsPath)
             return
         }
         if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) { presentMoveToApplications(); return }
@@ -216,13 +223,15 @@ extension LmuxController {
     func planClaudeHooksPreview(install: Bool, settingsPath: String? = nil) throws -> ClaudeHooksPreview {
         let shell = try HooksSetup.claudeShellContext()
         let settings = settingsPath ?? HooksSetup.settingsPath()
-        let pristine = paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true)
+        let legacyPristine = paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true)
+        let shellPristine = ShellStartupInstaller.pristineDirectory(home: shell.home)
         let changes = try install
             ? ShellStartupInstaller.planMigration(home: shell.home, loginShell: shell.loginShell,
-                                                  settingsPath: settings, pristineDirectory: pristine)
-            : ShellStartupInstaller.planUninstall(home: shell.home, pristineDirectory: pristine)
+                                                  settingsPath: settings, pristineDirectory: legacyPristine)
+            : ShellStartupInstaller.planUninstall(home: shell.home, pristineDirectory: shellPristine,
+                                                   fallbackPristineDirectory: legacyPristine)
         if let root = shell.testRunRoot {
-            let destinations = changes.map { URL(fileURLWithPath: $0.path) } + [pristine]
+            let destinations = changes.map { URL(fileURLWithPath: $0.path) } + [legacyPristine, shellPristine]
             guard destinations.allSatisfy({ $0.resolvingSymlinksInPath().path.hasPrefix(root.path + "/") }) else {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
@@ -230,38 +239,49 @@ extension LmuxController {
         let legacyRemoval = install && changes.last?.path == settings
             ? ShellStartupInstaller.loginStartupPath(home: shell.home, loginShell: shell.loginShell).map { (settings, $0) }
             : nil
-        return ClaudeHooksPreview(install: install, changes: changes, legacyRemoval: legacyRemoval)
+        return ClaudeHooksPreview(install: install, changes: changes, shellPristine: shellPristine, legacyRemoval: legacyRemoval)
     }
 
     /// Show the same Claude preview on the app window or on the harness's off-screen window.
-    func presentClaudeHooksPreview(install: Bool, firstRun: Bool = false, update: Bool = false,
-                                   settingsPath: String? = nil) {
+    func presentClaudeHooksPreview(install: Bool, update: Bool = false, settingsPath: String? = nil,
+                                   afterOnboarding: ((LmuxController) -> Void)? = nil) {
+        let onDismiss = afterOnboarding.map { continuation in
+            { [weak self] in
+                guard let self else { return }
+                if !update { self.defaults.set(true, forKey: HooksSetup.onboardingDoneKey) }
+                continuation(self)
+            }
+        }
         do {
             let preview = try planClaudeHooksPreview(install: install, settingsPath: settingsPath)
             guard !preview.changes.isEmpty else {
                 let alert = NSAlert()
                 alert.messageText = install ? "Claude Code hooks are already installed" : "No Claude Code startup blocks to uninstall"
-                presentClaudeHooksAlert(alert)
+                presentClaudeHooksAlert(alert, onDismiss: onDismiss)
                 return
             }
-            beginClaudeHooksPreview(preview, firstRun: firstRun, update: update)
+            beginClaudeHooksPreview(preview, update: update, onDismiss: onDismiss)
         } catch {
             let alert = NSAlert()
             alert.messageText = "Can’t prepare the Claude Code hooks preview"
             alert.informativeText = (error as? HookInstaller.InstallError)?.description ?? error.localizedDescription
-            presentClaudeHooksAlert(alert)
+            presentClaudeHooksAlert(alert, onDismiss: onDismiss)
         }
     }
 
-    func beginClaudeHooksPreview(_ preview: ClaudeHooksPreview, firstRun: Bool = false, update: Bool = false) {
+    func beginClaudeHooksPreview(_ preview: ClaudeHooksPreview, update: Bool = false,
+                                 onDismiss: (() -> Void)? = nil) {
         let install = preview.install
         let complete: (Bool) -> Void = { [weak self] confirmed in
             guard let self else { return }
-            if firstRun { UserDefaults.standard.set(true, forKey: HooksSetup.onboardingDoneKey) }
-            let failed = confirmed && !self.applyClaudeHooksPreview(preview)
+            let failure = confirmed ? self.applyClaudeHooksPreview(preview) : nil
             self.settingsModel?.refreshHooks()
             self.focusCurrent()
-            if firstRun && !failed { DispatchQueue.main.async { self.offerCodexHooksIfNeeded() } }
+            if let failure {
+                DispatchQueue.main.async { self.presentClaudeHooksAlert(failure, onDismiss: onDismiss) }
+            } else if let onDismiss {
+                DispatchQueue.main.async { onDismiss() }
+            }
         }
         let sheet = HooksSheet.window(install: install, update: update, diff: preview.diff,
                                       settingsPath: "", cancelTitle: install ? "Not Now" : "Cancel",
@@ -283,29 +303,45 @@ extension LmuxController {
         }
     }
 
-    private func presentClaudeHooksAlert(_ alert: NSAlert) {
+    private func presentClaudeHooksAlert(_ alert: NSAlert, onDismiss: (() -> Void)? = nil) {
         if headless {
+            let ok = alert.addButton(withTitle: "OK")
+            ok.target = self
+            ok.action = #selector(dismissClaudeHooksTestAlert(_:))
+            ok.cell?.representedObject = onDismiss
             alert.layout()
             mountClaudeHooksTestWindow(alert.window)
         } else {
-            alert.beginSheetModal(for: window)
+            alert.beginSheetModal(for: window) { _ in DispatchQueue.main.async { onDismiss?() } }
         }
+    }
+
+    @objc private func dismissClaudeHooksTestAlert(_ sender: NSButton) {
+        guard let child = sender.window else { return }
+        window.removeChildWindow(child)
+        child.orderOut(nil)
+        let onDismiss = sender.cell?.representedObject as? () -> Void
+        sender.cell?.representedObject = nil
+        onDismiss?()
     }
 
     /// AppKit repositions native modal sheets onto a display. The harness mounts the actual
     /// view and decision callbacks as a child window at the off-screen test window's origin.
     private func mountClaudeHooksTestWindow(_ child: NSWindow) {
-        child.setFrameOrigin(window.frame.origin)
+        let origin = NSPoint(x: -10000, y: -10000)
+        (child as? HooksSheetWindow)?.testOrigin = origin
+        child.setFrameOrigin(origin)
         window.addChildWindow(child, ordered: .above)
     }
 
-    private func applyClaudeHooksPreview(_ preview: ClaudeHooksPreview) -> Bool {
-        let pristine = paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true)
+    private func applyClaudeHooksPreview(_ preview: ClaudeHooksPreview) -> NSAlert? {
+        let legacyPristine = paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true)
         var completed: [String] = []
         for change in preview.changes {
             do {
                 let requiredStartup = preview.legacyRemoval?.settings == change.path ? preview.legacyRemoval?.startup : nil
-                try ShellStartupInstaller.apply(change, pristineDirectory: pristine, requiredStartupPath: requiredStartup)
+                try ShellStartupInstaller.apply(change, pristineDirectory: preview.shellPristine, requiredStartupPath: requiredStartup,
+                                                 legacyPristineDirectory: legacyPristine)
                 completed.append(change.path)
             } catch {
                 let reason: String
@@ -319,11 +355,10 @@ extension LmuxController {
                 let applied = completed.isEmpty ? "" : "\n\nAlready updated:\n" + completed.joined(separator: "\n")
                 alert.informativeText = "\(change.path)\n\(reason)\(applied)\n\nChoose lmux → \(preview.menuItem) to open a fresh preview."
                 alert.alertStyle = .warning
-                DispatchQueue.main.async { self.presentClaudeHooksAlert(alert) }
-                return false
+                return alert
             }
         }
-        return true
+        return nil
     }
 
     /// Codex keeps its single-file confirmation and re-plans edits made while the sheet was open.
@@ -378,6 +413,17 @@ enum HooksSheet {
 
 final class HooksSheetWindow: NSWindow {
     var choose: ((Bool) -> Void)?
+    var testOrigin: NSPoint?
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        if let testOrigin { return NSRect(origin: testOrigin, size: frameRect.size) }
+        return super.constrainFrameRect(frameRect, to: screen)
+    }
+
+    override func setFrame(_ frameRect: NSRect, display: Bool, animate: Bool) {
+        let frame = testOrigin.map { NSRect(origin: $0, size: frameRect.size) } ?? frameRect
+        super.setFrame(frame, display: display, animate: animate)
+    }
 }
 
 struct HooksSheetView: View {
@@ -443,37 +489,45 @@ struct HooksSheetView: View {
                 }
                 .padding(.bottom, 12)
             }
-            Button {
-                withAnimation(T.Motion.reduceMotion ? nil : .easeOut(duration: 0.16)) { showDiff.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .rotationEffect(.degrees(showDiff ? 90 : 0))
-                    Text(agent == .codex
-                         ? (showDiff ? "Hide the exact change" : "Show the exact change")
-                         : (showDiff ? "Hide file changes" : "Show file changes"))
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(T.Colors.textTertiary.color)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if showDiff {
-                ScrollView([.vertical, .horizontal]) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(diff.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) { _, line in
-                            Text(line.isEmpty ? " " : String(line))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(T.Colors.textPrimary.color)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(tint(line))
-                        }
+            if agent == .codex {
+                Button(action: toggleDiff) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .rotationEffect(.degrees(showDiff ? 90 : 0))
+                        Text(showDiff ? "Hide the exact change" : "Show the exact change")
                     }
-                    .padding(8)
+                    .font(.system(size: 12))
+                    .foregroundStyle(T.Colors.textTertiary.color)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxHeight: 200)
-                .fixedSize(horizontal: false, vertical: true)
+                .buttonStyle(.plain)
+            } else {
+                ClaudeHooksDisclosure(expanded: showDiff, toggle: toggleDiff)
+                    .fixedSize()
+            }
+            if showDiff {
+                Group {
+                    if agent == .codex {
+                        ScrollView([.vertical, .horizontal]) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(diff.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) { _, line in
+                                    Text(line.isEmpty ? " " : String(line))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(T.Colors.textPrimary.color)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(tint(line))
+                                }
+                            }
+                            .padding(8)
+                        }
+                        .frame(maxHeight: 200)
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ClaudeHooksDiff(text: diff)
+                            .frame(height: min(200, 16 + CGFloat(diff.components(separatedBy: "\n").count) * 14))
+                    }
+                }
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(T.Colors.windowBackground.color))
                 .padding(.top, 8)
             }
@@ -491,6 +545,10 @@ struct HooksSheetView: View {
         .padding(.bottom, 20)
         .frame(width: T.Layout.sheetWidth)
         .background(T.Colors.elevatedBackground.color)
+    }
+
+    private func toggleDiff() {
+        withAnimation(T.Motion.reduceMotion ? nil : .easeOut(duration: 0.16)) { showDiff.toggle() }
     }
 
     private var bodyText: Text {
@@ -540,6 +598,80 @@ struct HooksSheetView: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(T.Colors.windowBackground.color))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(T.Colors.separator.color, lineWidth: 1))
         .accessibilityHidden(true)
+    }
+}
+
+private struct ClaudeHooksDisclosure: NSViewRepresentable {
+    let expanded: Bool
+    let toggle: () -> Void
+
+    final class Coordinator: NSObject {
+        var toggle: () -> Void
+
+        init(toggle: @escaping () -> Void) { self.toggle = toggle }
+
+        @objc func click() { toggle() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(toggle: toggle) }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: "", target: context.coordinator, action: #selector(Coordinator.click))
+        button.isBordered = false
+        button.imagePosition = .imageLeading
+        button.font = .systemFont(ofSize: 12)
+        button.contentTintColor = T.Colors.textTertiary.nsColor
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.toggle = toggle
+        button.title = expanded ? "Hide file changes" : "Show file changes"
+        let symbol = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
+        button.image = symbol?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+    }
+}
+
+private struct ClaudeHooksDiff: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        guard let document = scroll.documentView as? NSTextView else { return scroll }
+        document.drawsBackground = false
+        document.isEditable = false
+        document.isHorizontallyResizable = true
+        document.maxSize.width = .greatestFiniteMagnitude
+        document.autoresizingMask = []
+        document.textContainerInset = NSSize(width: 8, height: 8)
+        document.textContainer?.widthTracksTextView = false
+        document.textContainer?.containerSize.width = .greatestFiniteMagnitude
+        document.setAccessibilityLabel("File changes")
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let document = scroll.documentView as? NSTextView, document.string != text else { return }
+        let styled = NSMutableAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: T.Colors.textPrimary.nsColor
+        ])
+        var location = 0
+        for line in text.components(separatedBy: "\n") {
+            let length = line.utf16.count
+            if line.hasPrefix("+"), !line.hasPrefix("+++") {
+                styled.addAttribute(.backgroundColor, value: T.Colors.stateDone.nsColor.withAlphaComponent(0.12),
+                                    range: NSRange(location: location, length: length))
+            } else if line.hasPrefix("-"), !line.hasPrefix("---") {
+                styled.addAttribute(.backgroundColor, value: T.Colors.stateFailed.nsColor.withAlphaComponent(0.12),
+                                    range: NSRange(location: location, length: length))
+            }
+            location += length + 1
+        }
+        document.textStorage?.setAttributedString(styled)
     }
 }
 

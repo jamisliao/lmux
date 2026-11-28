@@ -12,6 +12,7 @@
 import AppKit
 import LmuxHooks
 import LmuxTerminal
+import SwiftUI
 @testable import LmuxUI
 
 private let moreKeys: [Character: UInt16] = ["5": 23, "6": 22, "7": 26, "8": 28, "9": 25, ",": 43]
@@ -85,6 +86,7 @@ private func runSessionHooks(_ mode: String, env: [String: String]) async -> Int
     if mode == "startup" {
         await checkClaudeHooksPreview(r, c, env: env)
         checkClaudeMigrationState(r, c, env: env)
+        await checkClaudeHooksOnboarding(r, c)
         r.section = "session hooks"
     }
     guard let p = c.model.workspaces.first?.panes.first, let surface = p.surface else {
@@ -165,8 +167,17 @@ private func runScopedClaudeE2E(_ env: [String: String]) async -> Int32 {
         let text = (try? String(contentsOf: fixture.appendingPathComponent(file), encoding: .utf8)) ?? ""
         return text.split(separator: "\n").count
     }
+    func launches(_ paneID: String) -> [[String]] {
+        let dir = fixture.appendingPathComponent("argv")
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.lastPathComponent.hasPrefix(paneID + ".") }.compactMap { file in
+            try? String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+        }
+    }
+    let external = launches("external")
     r.check("outside lmux, the personal hook ran once and no lmux hook ran",
-            count("personal.log") == 1 && count("scoped.log") == 0 && count("legacy.log") == 0)
+            count("personal.log") == 1 && count("legacy.log") == 0 && external.count == 1
+                && external[0].contains("-p") && !external[0].contains { $0 == "--settings" || $0.hasPrefix("--settings=") })
     let c = makeController(openingDirectories: [cwd])
     var sessionStarts = 0
     c.hookTap = { event in
@@ -198,25 +209,82 @@ private func runScopedClaudeE2E(_ env: [String: String]) async -> Int32 {
     }
     r.check("the sidebar row shows the Claude tab running during the local API request", running, "\(ws.rowState)")
     _ = await waitReply(r, c, pane, turn: 1, "the streamed response completed", timeout: 30)
-    return finish(r, c)
+
+    let scoped = c.paths.claudeHooksSettings
+    let user = fixture.appendingPathComponent("user settings.json")
+    let userLog = fixture.appendingPathComponent("user-settings.log")
+    do {
+        // Claude reads the last --settings. Keep signal delivery possible in this
+        // fixture by including the normal hooks alongside a user-only marker.
+        let data = try Data(contentsOf: scoped)
+        guard var settings = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var hooks = settings["hooks"] as? [String: [[String: Any]]] else { throw CocoaError(.fileReadCorruptFile) }
+        hooks["SessionStart", default: []].append(["hooks": [["type": "command",
+            "command": "echo user-settings >> " + ClaudeCommand.shellQuote(userLog.path)]]])
+        settings["hooks"] = hooks
+        try JSONSerialization.data(withJSONObject: settings).write(to: user)
+    } catch {
+        r.check("create a separate user settings fixture", false, "\(error)")
+        return finish(r, c)
+    }
+
+    func settingsArguments(_ argv: [String]) -> [String] {
+        argv.indices.dropLast().filter { argv[$0] == "--settings" }.map { argv[$0 + 1] }
+    }
+    let command = "claude --model claude-e2e-mock --permission-mode acceptEdits --settings " + ClaudeCommand.shellQuote(user.path)
+    let customWindow = c.newWorkspace(cwd: cwd)
+    guard let custom = customWindow.panes.first, await shellReady(custom) else {
+        r.check("open a second real shell with explicit user settings", false)
+        return finish(r, c)
+    }
+    custom.surface?.sendText(command + "\n")
+    let customReady = await waitFor(40) { custom.claudeSessionID != nil && inputText(custom) != nil && count("user-settings.log") == 1 }
+    let expectedSettings = [scoped.path, user.path]
+    let captured = custom.resumeCommand ?? ""
+    r.check("the user settings run last and are retained exactly once in the saved command",
+            customReady && launches(custom.id).map(settingsArguments) == [expectedSettings]
+                && ClaudeCommand.shellWords(captured).map(settingsArguments) == [user.path], captured)
+    guard customReady, let originalSession = custom.claudeSessionID else { return finish(r, c) }
+    await submit(c, custom, "Remember MANGO for the settings replay")
+    _ = await waitReply(r, c, custom, turn: 1, "the session with user settings recorded a turn", timeout: 30)
+    let customID = custom.id
+    c.shutdown()
+
+    let restored = makeController()
+    guard let resumed = restored.pane(id: customID) else {
+        r.check("the startup restore reopens the tab with user settings", false)
+        return finish(r, restored)
+    }
+    let resumeReady = await waitFor(40) {
+        resumed.claudeSessionID == originalSession && inputText(resumed) != nil && count("user-settings.log") == 2
+    }
+    let restoredArgs = launches(customID).filter { $0.contains("--resume") }
+    r.check("Restore delivers both settings in order and reopens the original session",
+            resumeReady && restoredArgs.map(settingsArguments) == [expectedSettings], "\(restoredArgs)")
+    guard resumeReady, let fork = restored.forkSession(resumed) else {
+        r.check("the restored Claude session can be forked", false)
+        return finish(r, restored)
+    }
+    let forkReady = await waitFor(40) {
+        fork.claudeSessionID != nil && inputText(fork) != nil && count("user-settings.log") == 3
+    }
+    let forkArgs = launches(fork.id)
+    r.check("Fork delivers both settings in order and starts a distinct session",
+            forkReady && fork.claudeSessionID != originalSession && forkArgs.map(settingsArguments) == [expectedSettings]
+                && forkArgs.first?.contains("--fork-session") == true, "\(forkArgs)")
+    return finish(r, restored)
 }
 
-// @feature: session-scoped-hooks.feature
-// @scenario: 升級後發現全域 settings 還有舊的 Claude hook，提議改成新的安裝方式
 @MainActor
 private func checkClaudeMigrationState(_ r: Report, _ c: LmuxController, env: [String: String]) {
-    r.section = "Claude hooks migration"
-    let suite = "dev.lmux.apptest.hooks.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suite),
-          let homePath = env["LMUX_APPTEST_HOOKS_HOME"] else {
-        r.check("the migration fixture supplies isolated defaults and home", false)
+    r.section = "Claude hooks in Settings"
+    guard let homePath = env["LMUX_APPTEST_HOOKS_HOME"] else {
+        r.check("the migration fixture supplies an isolated home", false)
         return
     }
-    defer { defaults.removePersistentDomain(forName: suite) }
     let rc = URL(fileURLWithPath: homePath).appendingPathComponent(".zshrc")
     let settings = c.paths.stateDir.appendingPathComponent("migration-status.json")
     let first = "/Applications/lmux.app/lmux-hook"
-    let second = "/another/lmux-hook"
     do {
         let before = try Data(contentsOf: rc)
         defer { try? before.write(to: rc, options: .atomic) }
@@ -226,15 +294,6 @@ private func checkClaudeMigrationState(_ r: Report, _ c: LmuxController, env: [S
         settingsModel.refreshHooks(claudeSettingsPath: settings.path)
         r.check("Settings offers migration when only legacy hooks are installed",
                 !settingsModel.hooksInstalled && settingsModel.claudeHooksDetail.contains("Migrate"))
-        defaults.set(first, forKey: HooksSetup.updateOfferedKey)
-        r.check("a legacy install is offered migration even if the old path update was declined",
-                HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: first, defaults: defaults))
-        HooksSetup.recordClaudeMigrationOffer(hookBinary: first, defaults: defaults)
-        let declined = !HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: first, defaults: defaults)
-        let nextCopy = HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: second, defaults: defaults)
-        HooksSetup.recordClaudeMigrationOffer(hookBinary: second, defaults: defaults)
-        r.check("Not Now sticks across subsequent launches at both paths",
-                declined && nextCopy && !HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: first, defaults: defaults))
         let changes = try ShellStartupInstaller.planMigration(home: rc.deletingLastPathComponent(), loginShell: "/bin/zsh",
                                                                settingsPath: settings.path, pristineDirectory: nil)
         if let change = changes.first, change.path == rc.path {
@@ -249,10 +308,138 @@ private func checkClaudeMigrationState(_ r: Report, _ c: LmuxController, env: [S
         settingsModel.refreshHooks(claudeSettingsPath: settings.path)
         r.check("Settings recognizes an installed startup block after legacy hook removal",
                 settingsModel.hooksInstalled && settingsModel.claudeHooksDetail.contains("new terminal tab"))
-        r.check("a completed migration is never reoffered",
-                !HooksSetup.shouldOfferClaudeMigration(settingsPath: settings.path, hookBinary: "/another-copy", defaults: defaults))
     } catch {
         r.check("make migration status fixture", false, "\(error)")
+    }
+}
+
+// @feature: session-scoped-hooks.feature
+// @scenario: 升級後發現全域 settings 還有舊的 Claude hook，提議改成新的安裝方式
+@MainActor
+private func checkClaudeHooksOnboarding(_ r: Report, _ fixture: LmuxController) async {
+    r.section = "Claude hooks onboarding"
+    let suite = "dev.lmux.apptest.hooks.\(UUID().uuidString)"
+    let settings = URL(fileURLWithPath: HooksSetup.settingsPath())
+    guard let defaults = UserDefaults(suiteName: suite), let bin = fixture.paths.binDir,
+          let shell = try? HooksSetup.claudeShellContext(), let testRoot = shell.testRunRoot,
+          settings.resolvingSymlinksInPath().path.hasPrefix(testRoot.path + "/") else {
+        r.check("onboarding uses isolated preferences and settings", false)
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let fm = FileManager.default
+    let rc = shell.home.appendingPathComponent(".zshrc")
+    let otherBin = fixture.paths.stateDir.appendingPathComponent("other-bin", isDirectory: true)
+    let originalSettings = try? Data(contentsOf: settings)
+    var launch = 0
+
+    func start(_ binDir: URL) -> LmuxController? {
+        guard let runtime = GhosttyRuntime(fontProfile: .korean), let prefs = UserDefaults(suiteName: suite) else { return nil }
+        launch += 1
+        var paths = fixture.paths
+        paths.stateDir = fixture.paths.stateDir.appendingPathComponent("onboarding-\(launch)", isDirectory: true)
+        paths.binDir = binDir
+        let c = LmuxController(runtime: runtime, paths: paths, headless: true)
+        c.defaults = prefs
+        c.start()
+        return c
+    }
+
+    func notifyKeyWindow(_ c: LmuxController) {
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: c.window)
+    }
+
+    func currentSheet(_ c: LmuxController) -> HooksSheetWindow? {
+        c.window.childWindows?.last as? HooksSheetWindow
+    }
+
+    func okButton(in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.title == "OK" { return button }
+        return view.subviews.lazy.compactMap(okButton(in:)).first
+    }
+
+    func checkMigration(_ binDir: URL, _ expected: Bool, _ label: String, _ legacy: Data) async {
+        guard let c = start(binDir) else { r.check(label, false); return }
+        defer { c.shutdown(); c.window.orderOut(nil) }
+        var codexOffers = 0
+        c.offerClaudeHooksOnboarding { _ in codexOffers += 1 }
+        let deferred = currentSheet(c) == nil
+        notifyKeyWindow(c)
+        let sheet = currentSheet(c)
+        let view = (sheet?.contentViewController as? NSHostingController<HooksSheetView>)?.rootView
+        if expected {
+            r.check(label, deferred && view?.update == true && view?.cancelTitle == "Not Now" && codexOffers == 0)
+            sheet?.choose?(false)
+            r.check("Not Now dismisses the migration without editing legacy settings",
+                    currentSheet(c) == nil && (try? Data(contentsOf: settings)) == legacy)
+            r.check("Not Now continues to Codex without recording a fresh Claude install offer",
+                    await waitFor(1) { codexOffers == 1 } && !c.defaults.bool(forKey: HooksSetup.onboardingDoneKey))
+        } else {
+            r.check(label, sheet == nil)
+            sheet?.choose?(false)
+        }
+    }
+
+    do {
+        let originalRC = try Data(contentsOf: rc)
+        defer {
+            try? originalRC.write(to: rc, options: .atomic)
+            if let originalSettings { try? originalSettings.write(to: settings, options: .atomic) }
+            else { try? fm.removeItem(at: settings) }
+        }
+        try fm.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: otherBin, withIntermediateDirectories: true)
+        try fm.copyItem(at: bin.appendingPathComponent("lmux-hook"), to: otherBin.appendingPathComponent("lmux-hook"))
+        let legacy = Data(try HookInstaller.install(into: "{}", hookPath: "/old/lmux-hook").utf8)
+        try legacy.write(to: settings, options: .atomic)
+        defaults.set(bin.appendingPathComponent("lmux-hook").path, forKey: HooksSetup.updateOfferedKey)
+        await checkMigration(bin, true, "a CLI legacy install offers migration at startup even after an old update was declined", legacy)
+        await checkMigration(bin, false, "relaunch at the same installation remembers Not Now", legacy)
+        await checkMigration(otherBin, true, "launching a different installation offers migration once", legacy)
+        await checkMigration(bin, false, "returning to the original installation still remembers Not Now", legacy)
+        await checkMigration(otherBin, false, "relaunch at the second installation also remembers Not Now", legacy)
+
+        try Data("{}".utf8).write(to: settings, options: .atomic)
+        guard let c = start(bin) else { r.check("start first-run onboarding", false); return }
+        defer { c.shutdown(); c.window.orderOut(nil) }
+        var codexOffers = 0
+        c.offerClaudeHooksOnboarding { _ in codexOffers += 1 }
+        notifyKeyWindow(c)
+        guard let sheet = currentSheet(c) else { r.check("first launch opens the install sheet", false); return }
+        let firstRun = (sheet.contentViewController as? NSHostingController<HooksSheetView>)?.rootView
+        r.check("a launch without legacy hooks opens first-run installation", firstRun?.update == false)
+        let edit = originalRC + Data("# edited while first-run preview was open\n".utf8)
+        try edit.write(to: rc, options: .atomic)
+        sheet.choose?(true)
+        let showedAlert = await waitFor(2) { c.window.childWindows?.last is NSPanel }
+        let alert = c.window.childWindows?.last as? NSPanel
+        r.check("a first-run write failure opens the error alert and preserves the edit before offering Codex",
+                showedAlert && codexOffers == 0 && (try? Data(contentsOf: rc)) == edit)
+        let ok = alert?.contentView.flatMap { okButton(in: $0) }
+        ok?.performClick(nil)
+        r.check("dismissing the first-run error continues to Codex onboarding once",
+                await waitFor(2) { codexOffers == 1 } && ok != nil
+                && c.window.childWindows?.contains(where: { $0 === alert }) != true
+                && c.defaults.bool(forKey: HooksSetup.onboardingDoneKey))
+
+        defaults.removeObject(forKey: HooksSetup.onboardingDoneKey)
+        let malformed = Data("# >>> lmux: Claude Code hooks in lmux tabs >>>\n".utf8)
+        try malformed.write(to: rc, options: .atomic)
+        guard let fresh = start(bin) else { r.check("start with malformed shell startup", false); return }
+        defer { fresh.shutdown(); fresh.window.orderOut(nil) }
+        var offersAfterMalformedStartup = 0
+        fresh.offerClaudeHooksOnboarding { _ in offersAfterMalformedStartup += 1 }
+        notifyKeyWindow(fresh)
+        let errorAlert = fresh.window.childWindows?.last as? NSPanel
+        r.check("malformed startup opens a preparation alert before offering Codex",
+                errorAlert != nil && offersAfterMalformedStartup == 0 && currentSheet(fresh) == nil)
+        let dismiss = errorAlert?.contentView.flatMap { okButton(in: $0) }
+        dismiss?.performClick(nil)
+        r.check("dismissing the preparation alert continues to Codex and preserves malformed startup bytes",
+                await waitFor(2) { offersAfterMalformedStartup == 1 } && dismiss != nil
+                && fresh.defaults.bool(forKey: HooksSetup.onboardingDoneKey) && (try? Data(contentsOf: rc)) == malformed)
+    } catch {
+        r.check("exercise hook onboarding with isolated fixtures", false, "\(error)")
     }
 }
 
@@ -287,6 +474,10 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
         if let field = view as? NSTextField { return [field.stringValue] }
         return view.subviews.flatMap(alertText)
     }
+    func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        let current = (view as? T).map { [$0] } ?? []
+        return current + view.subviews.flatMap { descendants(type, in: $0) }
+    }
 
     do {
         let originalRC = try Data(contentsOf: rc)
@@ -301,13 +492,6 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
                                 pristineDirectory: nil)
         let legacy = try Data(contentsOf: settings)
         let preview = try c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
-        let rcHeader = preview.diff.range(of: "--- \(rc.path)\n")
-        let settingsHeader = preview.diff.range(of: "--- \(settings.path)\n")
-        r.check("one install preview shows both file diffs in order",
-                preview.paths == [rc.path, settings.path]
-                && rcHeader.map { $0.lowerBound < (settingsHeader?.lowerBound ?? preview.diff.startIndex) } == true
-                && preview.diff.contains(startMarker) && preview.diff.contains(HookInstaller.marker))
-
         c.beginClaudeHooksPreview(preview)
         guard let cancelled = c.window.childWindows?.last as? HooksSheetWindow else {
             r.check("the Claude preview opens the app's hook sheet", false)
@@ -322,6 +506,53 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
         c.beginClaudeHooksPreview(try c.planClaudeHooksPreview(install: true, settingsPath: settings.path))
         guard let confirmed = c.window.childWindows?.last as? HooksSheetWindow else {
             r.check("open the install preview again", false)
+            return
+        }
+        guard let sheetContent = confirmed.contentView else {
+            r.check("the install sheet mounts its content", false)
+            return
+        }
+        func diffDocument() -> NSTextView? {
+            sheetContent.layoutSubtreeIfNeeded()
+            return descendants(NSScrollView.self, in: sheetContent)
+                .compactMap { $0.documentView as? NSTextView }
+                .first
+        }
+        func diffRows() -> [String] { diffDocument()?.string.components(separatedBy: "\n") ?? [] }
+        var viewportDetails: [String] = []
+        func reveal(_ text: String, in document: NSTextView) -> Bool {
+            let range = (document.string as NSString).range(of: text)
+            guard range.location != NSNotFound, let scroll = document.enclosingScrollView,
+                  let layout = document.layoutManager, let container = document.textContainer else { return false }
+            let marker = NSRange(location: range.location, length: 3)
+            document.scrollRangeToVisible(marker)
+            let glyphs = layout.glyphRange(forCharacterRange: marker, actualCharacterRange: nil)
+            let origin = document.textContainerOrigin
+            let rect = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: origin.x, dy: origin.y)
+            viewportDetails.append("text \(rect), scroll viewport \(scroll.documentVisibleRect)")
+            return scroll.documentVisibleRect.intersects(rect)
+        }
+        let rcHeader = "--- \(rc.path)"
+        let settingsHeader = "--- \(settings.path)"
+        r.check("the file diffs are initially collapsed", !diffRows().contains(rcHeader) && !diffRows().contains(settingsHeader))
+        let disclosure = descendants(NSButton.self, in: sheetContent).first { $0.title == "Show file changes" }
+        disclosure?.performClick(nil)
+        let diffsVisible = await waitFor(2) {
+            let rows = diffRows()
+            guard let rcIndex = rows.firstIndex(of: rcHeader),
+                  let settingsIndex = rows.firstIndex(of: settingsHeader), rcIndex < settingsIndex else { return false }
+            return rows[rcIndex..<settingsIndex].contains("+\(startMarker)")
+                && rows[settingsIndex...].contains { $0.hasPrefix("-") && $0.contains(HookInstaller.marker) }
+        }
+        let canScrollToBothFiles = diffDocument().map {
+            reveal(rcHeader, in: $0) && reveal(settingsHeader, in: $0) && reveal(HookInstaller.marker, in: $0)
+        } == true
+        let verifiedPreview = diffsVisible && disclosure?.title == "Hide file changes" && canScrollToBothFiles
+        r.check("expanding the actual sheet shows the startup addition and legacy removal in order",
+                verifiedPreview, verifiedPreview ? "" : viewportDetails.joined(separator: "\n"))
+        r.check("expanding the diff leaves both files unchanged", data(rc) == originalRC && data(settings) == legacy)
+        guard verifiedPreview else {
+            confirmed.choose?(false)
             return
         }
         confirmed.choose?(true)

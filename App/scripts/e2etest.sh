@@ -21,6 +21,9 @@ APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
 source "$APP_DIR/scripts/swift-sdk.sh"
 cd "$APP_DIR"
+if [ "$#" -eq 0 ]; then
+  "$APP_DIR/scripts/e2etest.sh" --session-hooks
+fi
 
 # The claude binary itself (a version manager's shim would need the real HOME).
 CLAUDE_BIN="${LMUX_E2E_CLAUDE:-}"
@@ -38,7 +41,7 @@ BIN="$(swift build --show-bin-path)"
 # Short temp path: Unix socket paths are limited to ~104 bytes.
 T="$(mktemp -d /tmp/lmux-e2e.XXXXXX)"
 T="$(cd "$T" && pwd -P)"
-mkdir -p "$T/tmp" "$T/bin" "$T/real" "$T/state" "$T/home/.claude" "$T/work"
+mkdir -p "$T/tmp" "$T/bin" "$T/real" "$T/state" "$T/home/.claude" "$T/work" "$T/argv"
 WORK="$T/work"
 CFG="$T/home/.claude"
 cp "$(cd ../Core && swift build --show-bin-path)/lmux-hook" "$T/bin/lmux-hook"
@@ -72,6 +75,9 @@ cat > "$T/bin/claude" <<SH
 #!/bin/sh
 export HOME='$T/home' CLAUDE_CONFIG_DIR='$CFG' ANTHROPIC_API_KEY='$KEY' ANTHROPIC_BASE_URL='http://127.0.0.1:$PORT'
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 TMPDIR='$T/tmp'
+if [ -n "\${LMUX_E2E_CAPTURE_ARGS:-}" ]; then
+  printf '%s\n' "\$@" > '$T/argv/'"\${LMUX_PANE_ID:-external}.\$\$"
+fi
 exec '$T/real/claude' "\$@"
 SH
 chmod +x "$T/bin/claude"
@@ -125,6 +131,7 @@ MODE=--e2e
 if [ "$#" -gt 0 ] && [ "$1" = "--session-hooks" ]; then
   MODE=--newuser
   export LMUX_APPTEST_SESSION_HOOKS=real-claude
+  export LMUX_E2E_CAPTURE_ARGS=1
   # A separate interactive shell with no lmux variables still runs the personal hook.
   (
     unset LMUX_CLAUDE_SETTINGS LMUX_PANE_ID LMUX_PANE_NONCE LMUX_PANE_TOKEN LMUX_SOCKET
