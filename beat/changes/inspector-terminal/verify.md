@@ -77,3 +77,5 @@ F1–F8 原先記錄的情況已處理。範圍包括退出與關閉前的忙碌
 - **F15** Liquid Glass 測試改用共用 AppKit 滑鼠事件驅動，在送出雙擊前等候版面提交，並等待已掛載標題元件的 Rename 回呼。最終建置在正常佇列、模擬遺失事件、模擬延遲副本三種情況下各 86/86。原始失敗見第 2 輪完整回歸，六次隔離基線測試均通過，根因仍無法獨立重現。
 
 以獨立 `TMPDIR` 跑完整 `App/scripts/apptest.sh`，Inspector Terminal 134/134、Liquid Glass 86/86、GPU 25/25、相容性 93/93 均通過。F15 在完整回歸的事件計數為 `headerCount=0 chipCount=1`。視窗、暫存目錄與 shell 歷史檢查均通過。完整 App 退出碼為 1，唯一失敗是 `--esc-idle` 測得閒置 CPU 1.09%，高於原有的 1% 門檻。CPU 超標的原因尚未定位。
+
+在 `d7201ca` 以獨立 `TMPDIR` 重跑完整 `App/scripts/apptest.sh`，退出碼為 0。`--esc-idle` 測得閒置 CPU 0.29%，該組 20/20 通過。Inspector Terminal 134/134、Liquid Glass 86/86、GPU 25/25、相容性 93/93，以及視窗隔離、暫存目錄與 shell 歷史檢查均通過。此次重跑未重現 CPU 超標。
