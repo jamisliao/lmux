@@ -13,7 +13,7 @@ extension LmuxController {
     func openInspectorTerminal(in workspace: Workspace, command: String? = nil) {
         guard model.workspaces.contains(where: { $0 === workspace }),
               workspace.inspectorTerminal == nil, let app = runtime.app else { return }
-        let centralDirectory = workspace.focusedPane.flatMap { $0.surface == nil ? nil : $0.cwd }
+        let centralDirectory = workspace.focusedPane?.reportedWorkingDirectory
         let workspaceDirectories = workspace.startingDirectory.map { [$0] }
             ?? workspace.panes.compactMap { $0.surface == nil ? nil : $0.cwd }
         let cwd = ([centralDirectory].compactMap { $0 } + workspaceDirectories + [LmuxConfig.workingDirectory()])

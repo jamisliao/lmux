@@ -90,8 +90,10 @@ public final class Pane: Identifiable {
 
     /// Terminal title (OSC 0/2).
     public var title: String = ""
-    /// Working directory (OSC 7 via Ghostty's pwd action).
+    /// Working directory seeded at launch and updated by terminal or preview activity.
     public var cwd: String?
+    /// Latest working directory reported by the terminal through OSC 7.
+    @ObservationIgnored var reportedWorkingDirectory: String?
     public var branch: String?
 
     // Sidebar rows read the presentation separately from the trace's live tool history.

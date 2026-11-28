@@ -16,11 +16,11 @@ findings:
   - { id: F8, severity: WARNING, dimension: 1C, scenario: "收合後可點擊中央已印出的折行路徑並在右側預覽", file: "App/Sources/lmux-apptest/InspectorTerminalPreviewTests.swift:75", fix: "Capture the original Inspector surface before collapse and fail explicitly if that session disappears or is replaced.", status: fixed, reach: reachable }
   - { id: F9, severity: SUGGESTION, dimension: 5A, scenario: "", file: "GLOSSARY.md:121", fix: "Include the Terminal tab in the Right Inspector tab list in GLOSSARY.md and beat/CONTEXT.md.", status: open, reach: reachable }
   - { id: F10, severity: SUGGESTION, dimension: 5C, scenario: "", file: "App/README.md:3", fix: "Include the Terminal tab and its focus behavior in the App overview and module description.", status: open, reach: reachable }
-  - { id: F11, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:1529", fix: "Keep Inspector undo bindings and menu actions from invoking Undo Send on a central session.", status: open }
-  - { id: F12, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/SidebarSelection.swift:135", fix: "Consume the key that dismisses the workspace close card or explicitly deliver it to the restored Inspector responder.", status: open, reach: reachable }
-  - { id: F13, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:1017", fix: "Preserve the Inspector session without repeatedly launching a finite configured command when the replacement central pane exits.", status: open, reach: reachable }
-  - { id: F14, severity: WARNING, dimension: 2, scenario: "中央終端機未回報目錄時從 workspace 的工作目錄開始", file: "App/Sources/LmuxUI/InspectorTerminal.swift:16", fix: "Use a terminal-reported working directory before falling back to the workspace and test a central pane whose launch directory differs.", status: open, reach: reachable }
-  - { id: F15, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/LiquidGlass.swift:339", fix: "Diagnose and fix the missed titlebar double-click so the mounted chip triggers Rename in the full App regression.", status: open }
+  - { id: F11, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:1529", fix: "Keep Inspector undo bindings and menu actions from invoking Undo Send on a central session.", status: fixed }
+  - { id: F12, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/SidebarSelection.swift:135", fix: "Consume the key that dismisses the workspace close card or explicitly deliver it to the restored Inspector responder.", status: fixed, reach: reachable }
+  - { id: F13, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:1017", fix: "Preserve the Inspector session without repeatedly launching a finite configured command when the replacement central pane exits.", status: fixed, reach: reachable }
+  - { id: F14, severity: WARNING, dimension: 2, scenario: "中央終端機未回報目錄時從 workspace 的工作目錄開始", file: "App/Sources/LmuxUI/InspectorTerminal.swift:16", fix: "Use a terminal-reported working directory before falling back to the workspace and test a central pane whose launch directory differs.", status: fixed, reach: reachable }
+  - { id: F15, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/LiquidGlass.swift:339", fix: "Diagnose and fix the missed titlebar double-click so the mounted chip triggers Rename in the full App regression.", status: fixed }
 ---
 
 # inspector-terminal 第 2 輪驗證
@@ -68,3 +68,12 @@ F1–F8 原先記錄的情況已處理。範圍包括退出與關閉前的忙碌
 本輪有 2 項開啟的 Critical、3 項可觸發的 Warning 與 2 項文件 Suggestion。驗證狀態為 `issues-found`。共用視窗控制器、tab 生命週期與測試工具均在本輪差異內。如需重新逐項查核其餘規格，可另跑 `/beat:verify inspector-terminal full`。
 
 開啟項目由 2 項增加至 7 項。下一輪修正前，建議先人工複查 `69031e1` 的關閉確認、中央窗格補位和目錄備援。F11 是右側接收鍵盤事件後可觸發的既有路徑，F15 則是本輪重現的 App 測試失敗。
+
+## 第 2 輪修正與回歸
+
+- **F11–F12** 右側有焦點時，Ghostty 快捷鍵與 Edit 選單都不會對中央執行 Undo Send。若按鍵取消關閉卡片並讓焦點回到右側，該事件會被消耗。修正前兩組案例皆重現問題。修正後視窗焦點 8/8、關閉確認 11/11。
+- **F13** 自動補位的中央窗格使用 `/bin/sh`，讓右側工作階段可繼續，同時避免重新執行已結束的設定命令。重現時命令啟動四次，修正後只啟動一次，新窗格可執行指令。最後一個中央 tab 的退出與移動案例共 12/12。
+- **F14** 以 OSC 7 回報的目錄作為中央終端機的目錄來源。中央 tab 從子目錄啟動但尚未回報時，右側改用 workspace 目錄。launch 15/15、directory 16/16。
+- **F15** Liquid Glass 測試改用共用 AppKit 滑鼠事件驅動，在送出雙擊前等候版面提交，並等待已掛載標題元件的 Rename 回呼。最終建置在正常佇列、模擬遺失事件、模擬延遲副本三種情況下各 86/86。原始失敗見第 2 輪完整回歸，六次隔離基線測試均通過，根因仍無法獨立重現。
+
+以獨立 `TMPDIR` 跑完整 `App/scripts/apptest.sh`，Inspector Terminal 134/134、Liquid Glass 86/86、GPU 25/25、相容性 93/93 均通過。F15 在完整回歸的事件計數為 `headerCount=0 chipCount=1`。視窗、暫存目錄與 shell 歷史檢查均通過。完整 App 退出碼為 1，唯一失敗是 `--esc-idle` 測得閒置 CPU 1.09%，高於原有的 1% 門檻。CPU 超標的原因尚未定位。
