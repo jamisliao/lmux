@@ -70,3 +70,5 @@ findings:
 離屏視窗專項新增設定斷言。修正前該斷言失敗，整組 8/9。修正後 9/9。以獨立 `TMPDIR` 跑完整 App 回歸，Inspector 135/135、Liquid Glass 86/86、GPU 25/25、相容性 93/93，視窗隔離、暫存目錄與 shell 歷史檢查均通過。
 
 完整 App 回歸退出碼為 1。唯一失敗為 `big-transcript` 的滑鼠移動延遲檢查，最大 19.81 ms 超過一個 60 Hz 畫格（約 16.67 ms），中位數為 0.71 ms。此輪流程暫停於該回歸結果。
+
+在 `8ad797f` 以獨立 `TMPDIR` 重跑完整 `App/scripts/apptest.sh`，退出碼為 0。`big-transcript` 的滑鼠移動中位數為 0.27 ms，最大 5.74 ms，低於原有 16.67 ms 門檻。`--esc-idle` 測得 0.39%。Inspector Terminal 135/135、Liquid Glass 86/86、GPU 25/25、相容性 93/93，視窗隔離與暫存目錄檢查均通過。測試期間 shell 歷史有變動，腳本列為非阻擋提示，來源尚未確認。
