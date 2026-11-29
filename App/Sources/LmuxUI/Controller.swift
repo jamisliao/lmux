@@ -1329,14 +1329,14 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     }
 
     func refreshPaneChrome() {
-        let active = isAppActive
+        let canReadCentralPane = canReadCentralPaneAlerts
         let sel = model.selected
         if let sel { refreshHeaders(sel) }
         for ws in model.workspaces {
             for p in ws.panes {
                 let focused = ws === sel && ws.focusedPane === p
                 if p.isFocused != focused { p.isFocused = focused }
-                if focused && active && p.unread > 0 { p.unread = 0 }
+                if focused && canReadCentralPane && p.unread > 0 { p.unread = 0 }
                 if ws === sel {
                     p.view.isFocused = focused
                     p.view.ring.setShown(p.showsRing && settings.unreadRing, animated: !model.reduceMotion)
@@ -1716,9 +1716,10 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                                                    kind: "cli", read: focused))
     }
 
+    var canReadCentralPaneAlerts: Bool { isAppActive && !inspectorTerminalHasFocus }
+
     func isPaneFocused(_ pane: Pane) -> Bool {
-        isAppActive && pane.workspace === model.selected && pane.workspace?.focusedPane === pane
-            && !inspectorTerminalHasFocus
+        canReadCentralPaneAlerts && pane.workspace === model.selected && pane.workspace?.focusedPane === pane
     }
 
     /// Intercepts `⌘↩` (and keypad Enter) while the native Ask tab is visible and active so it never leaks to the PTY.

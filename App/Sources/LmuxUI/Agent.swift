@@ -299,14 +299,14 @@ extension LmuxController {
         chromeScheduled = false
         let ids = chromePending
         chromePending = []
-        let active = isAppActive
+        let canReadCentralPane = canReadCentralPaneAlerts
         let sel = model.selected
         var shown = false
         for id in ids {
             guard let p = pane(id: id), let ws = p.workspace else { continue }
             let focused = ws === sel && ws.focusedPane === p
             if p.isFocused != focused { p.isFocused = focused }
-            if focused && active && p.unread > 0 { p.unread = 0 }
+            if focused && canReadCentralPane && p.unread > 0 { p.unread = 0 }
             if ws === sel {
                 shown = true
                 p.view.ring.setShown(p.showsRing && settings.unreadRing, animated: !model.reduceMotion)
