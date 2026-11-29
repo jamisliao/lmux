@@ -695,13 +695,8 @@ extension LmuxController {
         let exited: () -> Void = { [weak self, weak pane, weak src] in
             guard let src, !src.isCancelled else { return }  // (once: a dead pid can also get the event)
             src.cancel()
-            DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane, weak src] in
-                MainActor.assumeIsolated {
-                    guard let self, let pane, let src, self.pane(id: pane.id) === pane,
-                          pane.programGroup == group, pane.programExitWatch === src else { return }
-                    self.reporterExited(pane, group: group)
-                }
-            }
+            guard let self, let pane else { return }
+            self.reconcileReporterExit(pane, group: group, source: src, after: self.reporterExitGrace)
         }
         src.setEventHandler(handler: exited)
         // Registration is asynchronous. The member might have gone before the kernel watch was installed.
@@ -718,16 +713,22 @@ extension LmuxController {
 
     /// The reporter exited (a moment ago): gone as below, but its last words still count once
     /// until the next title change (a big burst of output can still be in the pty).
-    private func reporterExited(_ pane: Pane, group: pid_t) {
-        guard let app = pane.programApp else { return }
-        switch ClaudeProcess.groupStatus(group) {
-        case .live(let member):
-            watchReporterExit(pane, group: group, member: member)
-        case .gone:
-            clearExitedProgramReport(pane)
-            pane.lastWords = (app, group)
-        case .unknown:
-            break
+    private func reconcileReporterExit(_ pane: Pane, group: pid_t, source: DispatchSourceProcess,
+                                       after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak pane, weak source] in
+            guard let self, let pane, let source, self.pane(id: pane.id) === pane,
+                  pane.programGroup == group, pane.programExitWatch === source,
+                  let app = pane.programApp else { return }
+            switch ClaudeProcess.groupStatus(group) {
+            case .live(let member):
+                self.watchReporterExit(pane, group: group, member: member)
+            case .gone:
+                self.clearExitedProgramReport(pane)
+                pane.lastWords = (app, group)
+            case .unknown:
+                // Retry only after an inconclusive snapshot, backing off to avoid busy polling.
+                self.reconcileReporterExit(pane, group: group, source: source, after: min(max(delay * 2, 0.25), 2))
+            }
         }
     }
 

@@ -246,7 +246,7 @@ func runAgents() async -> Int32 {
     let memberFile = watchDir.appendingPathComponent("member")
     let watchedAgent = script("watch/my-agent", """
     /bin/sleep 30 &
-    printf '%s\\n' "$!" > '\(memberFile.path)'
+    printf '%s\\n' "$!" > '\(memberFile.path).tmp' && mv '\(memberFile.path).tmp' '\(memberFile.path)'
     wait
     """)
     let watchedLaunch = watchDir.appendingPathComponent("launch.sh")

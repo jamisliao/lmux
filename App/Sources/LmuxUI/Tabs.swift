@@ -135,6 +135,7 @@ extension LmuxController {
     func closeTab(_ tab: Pane, in leaf: SplitNode) {
         guard let ws = tab.workspace, let i = leaf.tabs.firstIndex(where: { $0 === tab }) else { return }
         let prevFocused = ws.focusedPane
+        let focusedInspector = focusedInspectorTerminal
         leaf.tabs.remove(at: i)
         if leaf.shownTab === tab {
             let next = leaf.tabs[min(i, leaf.tabs.count - 1)]
@@ -148,7 +149,7 @@ extension LmuxController {
         ws.structureChanged()
         if ws === model.selected {
             rebuildContent()
-            focusCurrent()
+            restoreFocusAfterCentralClose(focusedInspector)
             if ws.focusedPane !== prevFocused { activePaneDidChange(to: ws.focusedPane, in: ws) }
         }
         scheduleSave()

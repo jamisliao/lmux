@@ -10,6 +10,11 @@ extension LmuxController {
         return terminal
     }
 
+    var focusedInspectorTerminal: SurfaceView? {
+        guard let terminal = visibleInspectorTerminal, window.firstResponder === terminal else { return nil }
+        return terminal
+    }
+
     func openInspectorTerminal(in workspace: Workspace, command: String? = nil) {
         guard model.workspaces.contains(where: { $0 === workspace }),
               workspace.inspectorTerminal == nil, let app = runtime.app else { return }
@@ -23,6 +28,7 @@ extension LmuxController {
                     && directory.boolValue
             }
         let terminal = SurfaceView(app: app, options: SurfaceOptions(command: command, workingDirectory: cwd))
+        guard terminal.surface != nil else { return }
         terminal.focusDidChange(false)
         terminal.setOcclusion(visible: false)
         workspace.inspectorTerminal = terminal

@@ -866,8 +866,7 @@ extension LmuxController {
     }
 
     var inspectorTerminalHasFocus: Bool {
-        guard let terminal = visibleInspectorTerminal else { return false }
-        return window.firstResponder === terminal
+        focusedInspectorTerminal != nil
     }
 
     // MARK: - ⌘W safety

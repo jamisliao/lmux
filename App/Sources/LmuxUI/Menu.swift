@@ -233,8 +233,9 @@ extension LmuxController {
     @objc func menuGhosttyBinding(_ s: Any?) {
         guard let action = (s as? NSMenuItem)?.representedObject as? String else { return }
         // Font size or Clear Screen would redraw a pane lmux is reading to drive Claude's rewind.
-        guard focusedPane?.surface?.inputHeld != true else { NSSound.beep(); return }
-        _ = focusedPane?.surface?.performBindingAction(action)
+        let surface = focusedInspectorTerminal ?? focusedPane?.surface
+        guard surface?.inputHeld != true else { NSSound.beep(); return }
+        _ = surface?.performBindingAction(action)
     }
 
     @objc func menuNewWorkspace(_ s: Any?) {
@@ -258,7 +259,7 @@ extension LmuxController {
     @objc func menuSplitDown(_ s: Any?) { if let p = focusedPane { split(p, .down) } }
     @objc func menuForkSession(_ s: Any?) { if let p = focusedPane { forkSession(p) } }
     @objc func menuClosePane(_ s: Any?) {
-        if let terminal = visibleInspectorTerminal, window.firstResponder === terminal {
+        if let terminal = focusedInspectorTerminal {
             requestCloseInspectorTerminal(terminal)
             return
         }
