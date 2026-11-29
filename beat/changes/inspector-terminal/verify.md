@@ -24,7 +24,7 @@ findings:
   - { id: F16, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:66", fix: "Trace and prevent the headless lmux-apptest window from entering a display, keeping the window watcher and full regression gate active.", status: fixed }
   - { id: F17, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/ZoomClearReorder.swift:290", fix: "Trace the extra idle CPU after a sidebar drag and restore the existing CPU budget check in the full App run.", status: fixed }
   - { id: F18, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:142", fix: "Trace the post-exit OSC 7501 completion and ensure it produces exactly one notification and preserves the expected cleanup state.", status: fixed }
-  - { id: F19, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:256", fix: "Trace the OSC 7501 exit watch and make killed reporters return to idle and clear the header without waiting for a title change or polling.", status: open }
+  - { id: F19, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:256", fix: "Trace the OSC 7501 exit watch and make killed reporters return to idle and clear the header without waiting for a title change or polling.", status: fixed }
 ---
 
 # inspector-terminal 第 5 輪驗證
@@ -62,3 +62,11 @@ findings:
 ## 結果
 
 第 5 輪結果為 `issues-found`，F19 需要修正。含文件建議在內的開啟項目由上一輪的 4 項降至 3 項。程序群組判斷是共用程式碼，需要逐項重讀全部規格時可另跑 `/beat:verify inspector-terminal full`。F19 完成後，建議將共用的 App 測試穩定性工作拆成獨立變更。
+
+## F19 修正與回歸
+
+新增測試讓 OSC 7501 回報程序的群組首領先退出，另一個成員繼續存活。舊版未接續監測該成員，最後一個成員退出後，窗格仍為 running 且保留原標題，重現清理失敗。修正後，退出監測會在同一群組轉移到存活成員。安裝監測時也會檢查成員是否已退出，延遲回呼則核對群組與監測來源，避免處理已替換的監測。
+
+OSC 7501 專項由 83/86 提升至 86/86。首領退出後仍顯示 running，最後一個成員退出後自動回到 idle 並更新標題，無須更改標題或輪詢。緩衝的 `done` 仍只處理一次，已暫停的成員仍視為存活。
+
+以獨立 `TMPDIR` 執行完整 `App/scripts/apptest.sh`，退出碼為 0。OSC 7501 86/86、Inspector Terminal 135/135、GPU 25/25、相容性 93/93。視窗隔離、暫存目錄及 shell 歷史檢查均通過。舊版可透過群組首領先退出的案例重現症狀，上一輪間歇失敗的實際事件順序未留有紀錄。
