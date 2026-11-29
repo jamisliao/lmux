@@ -100,12 +100,12 @@ func runInspectorTerminalWindow() async -> Int32 {
         let posted = controller.notifier.postedCount
         controller.notify(text: "Central pane alert", title: nil, paneID: pane.id)
         report.check("Inspector focus leaves a central pane notification unread",
-                     pane.unread == 1 && controller.notifier.postedCount == posted + 1 &&
+                     !pane.isFocused && pane.unread == 1 && controller.notifier.postedCount == posted + 1 &&
                      controller.model.notifications.first?.read == false)
         controller.schedulePaneChrome(pane)
         controller.flushPaneChrome()
         report.check("a deferred central chrome refresh preserves the unread notification",
-                     pane.unread == 1 && controller.model.notifications.first?.read == false)
+                     !pane.isFocused && pane.unread == 1 && controller.model.notifications.first?.read == false)
         controller.focusCurrent()
         report.check("returning to the central terminal marks its notification read",
                      pane.unread == 0 && controller.model.notifications.first?.read == true)
@@ -137,6 +137,11 @@ func runInspectorTerminalWindow() async -> Int32 {
 func runInspectorTerminalCloseConfirmation() async -> Int32 {
     let report = Report()
     report.section = "inspector-terminal/close-confirmation"
+    let config = paths.stateDir.appendingPathComponent("lmux-config")
+    guard LmuxConfig.configFile == config else {
+        report.check("the close-confirmation config is in the isolated state directory", false)
+        return 1
+    }
     let controller = makeController()
     let workspace = controller.newWorkspace(program: "/bin/sh")
     guard let pane = workspace.focusedPane, let central = pane.surface else {
@@ -151,8 +156,8 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
     let ready = await inspectorTerminalWait { central.foregroundPID > 0 && right.foregroundPID > 0 }
     report.check("both shells are ready", ready)
     let shellGroup = right.foregroundPID
-    report.check("the Inspector group needs cross-pane opt-in independently of external send",
-                 shellGroup > 0 && controller.sendDenial(to: pane, tokenPane: nil, terminalGroup: shellGroup,
+    report.check("the Inspector peer needs cross-pane opt-in independently of external send",
+                 shellGroup > 0 && controller.sendDenial(to: pane, tokenPane: nil, peerPID: Int(shellGroup),
                                                          allowExternal: true, allowCrossPane: false) == .crossPaneDenied)
     right.sendText("/bin/sh -c '/bin/sleep 60; echo finished'\n")
     let nested = await inspectorTerminalWait {
@@ -205,7 +210,6 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
     let busyGroup = right.foregroundPID
     if workspace.inspectorTerminal === right {
         do {
-            let config = LmuxConfig.configFile
             let original = try String(contentsOf: config, encoding: .utf8)
             try (original + "\nconfirm-close-surface = false\n").write(to: config, atomically: true, encoding: .utf8)
             controller.reloadTerminalConfig()

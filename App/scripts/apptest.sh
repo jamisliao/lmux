@@ -7,6 +7,7 @@
 #   App/scripts/apptest.sh                  run the checks (panes that run a shell get an isolated zsh:
 #                                           temp ZDOTDIR / HISTFILE, see isolated-shell.sh)
 #   App/scripts/apptest.sh --quick          only the main pass (no restore / 50MB transcript / latency runs)
+#   App/scripts/apptest.sh --inspector-terminal [CASE ...]   all Inspector cases, or the named subset
 #   App/scripts/apptest.sh --rewind         only ✎ × ⌘Z on the fake rewind menu (part of the main pass too)
 #   App/scripts/apptest.sh --preview        only the preview suite (preview-check, preview-webkit-check, --preview, --preview-restore)
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
@@ -427,7 +428,7 @@ run_inspector_ask_suite() {
 }
 run_inspector_terminal_suite() {
   local case_name state pane_command
-  if [ "$#" -eq 0 ]; then set -- reflow ownership directory launch workspace lifecycle collapse launch-focus preview last-tab window close-confirmation; fi
+  if [ "$#" -eq 0 ]; then set -- reflow ownership directory launch workspace lifecycle collapse launch-focus preview last-tab window close-confirmation cmux; fi
   for case_name in "$@"; do
     state="$(mktemp -d "$T/inspector-terminal.XXXXXX")"
     # Use a predictable shell for the actual Inspector Open button.
