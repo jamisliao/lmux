@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Vision
 import LmuxHooks
 import LmuxTerminal
 import LmuxSessions
@@ -312,7 +313,22 @@ private func mountAgyView<Content: View>(_ content: Content, in c: LmuxControlle
 }
 
 @MainActor
-private func pressAgyButton(_ title: String, in host: NSView) async -> Bool {
+private func agyRenderedText(_ host: NSView) -> [(text: String, box: CGRect)] {
+    host.layoutSubtreeIfNeeded()
+    guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return [] }
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    guard let image = bitmap.cgImage else { return [] }
+    let request = VNRecognizeTextRequest()
+    request.usesLanguageCorrection = false
+    guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return [] }
+    return (request.results ?? []).compactMap { observation in
+        observation.topCandidates(1).first.map { ($0.string, observation.boundingBox) }
+    }
+}
+
+@MainActor
+private func pressAgyButton(_ title: String, in host: NSView,
+                            renderedTitle: String? = nil, beside rowTitle: String? = nil) async -> Bool {
     var button: AnyObject?
     let found = await waitFor(2) {
         host.layoutSubtreeIfNeeded()
@@ -321,7 +337,24 @@ private func pressAgyButton(_ title: String, in host: NSView) async -> Bool {
         }
         return button != nil
     }
-    guard found, let button else { return false }
+    guard found, let button else {
+        // SwiftUI can render an offscreen view without exposing its AX tree.
+        // Click the rendered label through the same event path in that case.
+        let labels = agyRenderedText(host)
+        let row = rowTitle.flatMap { title in labels.first { $0.text.contains(title) } }
+        if rowTitle != nil, row == nil { return false }
+        guard let label = labels.first(where: { label in
+            let matches = renderedTitle.map { label.text == $0 } ?? label.text.contains(title)
+            guard matches else { return false }
+            guard let row else { return true }
+            return label.box.midX > row.box.midX && abs(label.box.midY - row.box.midY) * host.bounds.height < 24
+        }) else { return false }
+        let bounds = host.bounds
+        let y = host.isFlipped ? 1 - label.box.midY : label.box.midY
+        await click(host, at: NSPoint(x: bounds.minX + label.box.midX * bounds.width,
+                                     y: bounds.minY + y * bounds.height))
+        return true
+    }
     if let accessibleButton = button as? NSAccessibilityButton, accessibleButton.accessibilityPerformPress() {
         return true
     }
@@ -393,8 +426,23 @@ private func agyHooksControlChecks(_ r: Report, c: LmuxController, appMenu: NSMe
        await pressAgyButton("Show the exact change", in: preview) {
         showsDiff = await waitFor(2) { diffIsVisible() }
     }
+    let renderedDiff = showsDiff ? [] : agyRenderedText(preview)
+    let diffLabels = showsDiff ? agyAXNodes(preview).flatMap(agyAXText) : renderedDiff.map(\.text)
+    if !showsDiff {
+        let renderedGroup = diffLabels.contains { line in
+            guard let colon = line.firstIndex(of: ":") else { return false }
+            let key = line[..<colon].trimmingCharacters(in: CharacterSet(charactersIn: "+\"“” \t"))
+            return ["lmux", "Imux", "1mux"].contains(key)
+        }
+        // The gutter may be recognized separately from the key. Verify the
+        // operation against the mounted view's diff and the key on the bitmap.
+        let addedGroup = preview.rootView.diff.split(separator: "\n").contains { line in
+            line.hasPrefix("+") && line.dropFirst().trimmingCharacters(in: .whitespaces).hasPrefix("\"lmux\":")
+        }
+        showsDiff = diffLabels.contains { $0.contains("Hide the exact change") } && renderedGroup && addedGroup
+    }
     r.check("Install sheet renders the added lmux group in the diff", showsDiff,
-            agyAXNodes(preview).flatMap(agyAXText).joined(separator: " | "))
+            diffLabels.joined(separator: " | "))
     r.check("Dismissing the install sheet leaves existing hooks untouched",
             await pressAgyButton("Not Now", in: preview) && sheetHost == nil && unchanged())
 
@@ -407,8 +455,11 @@ private func agyHooksControlChecks(_ r: Report, c: LmuxController, appMenu: NSMe
             await pressAgyButton("Install Hooks", in: confirmation) && sheetHost == nil && settings.agyHooksInstalled)
     let settingsHost = mountAgyView(SettingsTabView(tab: .general, model: settings), in: c)
     defer { settingsHost.removeFromSuperview() }
-    r.check("Settings Antigravity Uninstall control opens confirmation",
-            await pressAgyButton("Uninstall Antigravity hooks", in: settingsHost) && sheetHost != nil)
+    let opensUninstall = await pressAgyButton("Uninstall Antigravity hooks", in: settingsHost,
+                                             renderedTitle: "Uninstall", beside: "Antigravity hooks")
+        && sheetHost != nil
+    r.check("Settings Antigravity Uninstall control opens confirmation", opensUninstall,
+            opensUninstall ? "" : agyRenderedText(settingsHost).map(\.text).joined(separator: " | "))
     guard let uninstall = sheetHost, uninstall !== confirmation else { return }
     r.check("Confirming uninstall restores original hooks and refreshes Settings",
             await pressAgyButton("Uninstall Hooks", in: uninstall) && sheetHost == nil
@@ -550,8 +601,10 @@ func agyE2EChecks(_ r: Report, c: LmuxController) async {
         let labels = agyAXNodes(traceHost).flatMap(agyAXText)
         return labels.contains("gemini-3.8-flash-high") && labels.contains("ask_question")
     }
+    let traceLabels = showsTrace ? agyAXNodes(traceHost).flatMap(agyAXText) : agyRenderedText(traceHost).map(\.text)
     r.check("Rendered InspectorTraceView displays active Antigravity model and tool",
-            showsTrace, agyAXNodes(traceHost).flatMap(agyAXText).joined(separator: " | "))
+            showsTrace || (traceLabels.contains { $0.contains("gemini-3.8-flash-high") }
+                && traceLabels.contains { $0.contains("ask_question") }), traceLabels.joined(separator: " | "))
     traceHost.removeFromSuperview()
     let waitingFooter = WindowFooterView.presentation(telemetry: waitingTelem, git: nil)
     r.check("WindowFooterView.presentation reflects waiting (needsInput) state from selected pane",

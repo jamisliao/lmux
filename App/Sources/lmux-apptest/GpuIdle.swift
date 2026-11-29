@@ -274,7 +274,8 @@ func runGpuIdle() async -> Int32 {
     // ------------------------------------------------------------ open / close: no leak
     r.section = "gpu idle: open-close"
     var openClose: [Double] = []
-    for _ in 0..<6 {
+    var openCloseSamples: [[Double]] = []
+    func drawAndCloseWorkspace() async {
         let w = c.newWorkspace(program: prog)
         let q0 = w.panes[0]
         let qs = [q0] + [c.split(q0, .right, program: prog), c.split(q0, .down, program: prog)].compactMap { $0 }
@@ -282,15 +283,30 @@ func runGpuIdle() async -> Int32 {
         unfocusAll()
         _ = await waitFor(3) { qs.allSatisfy { (stats($0)?.red ?? 0) > 0 } }
         c.closeWorkspace(w)
+    }
+    for _ in 0..<8 {
+        // Release the fixture's pane references before sampling post-close memory.
+        await drawAndCloseWorkspace()
         c.select(wsA)
         await sleepMs(300); unfocusAll()  // (focus can come back on the next turn)
         await sleepMs(idleRelease)
-        let first = mb(footprint())
-        await sleepMs(2000)
-        openClose.append(min(first, mb(footprint())))
+        // Sample the same two-second settling window each round. A single
+        // transient low reading must not set the baseline for all later closes.
+        var samples = [mb(footprint())]
+        for _ in 0..<4 {
+            await sleepMs(500)
+            samples.append(mb(footprint()))
+        }
+        openClose.append(samples.sorted()[2])
+        openCloseSamples.append(samples)
     }
-    r.check("a workspace of 3 drawing panes opened and closed 6 times: memory flat after the 2nd (within 8MB)",
-            (openClose.last ?? 0) - openClose[1] < 8, openClose.map { String(format: "%.0f", $0) }.joined(separator: " ") + " MB")
+    let sampleDetails = openCloseSamples.map { samples in
+        "[" + samples.map { String(format: "%.1f", $0) }.joined(separator: ", ") + "]"
+    }.joined(separator: " ")
+    r.check("a workspace of 3 drawing panes opened and closed 8 times: memory flat after the 2nd (within 8MB)",
+            openClose[7] - openClose[1] < 8,
+            "round medians: " + openClose.map { String(format: "%.1f", $0) }.joined(separator: " ")
+                + " MB; samples: " + sampleDetails)
 
     // ------------------------------------------------------------ hundreds of cycles: no leak
     r.section = "gpu idle: cycles"

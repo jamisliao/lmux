@@ -40,8 +40,22 @@ func runScrollback() async -> Int32 {
     _ = await shellReady(b)
     b.surface!.sendText("echo AGENT-OUTPUT\r")
     _ = await waitFor(5) { b.surface!.readText().contains("AGENT-OUTPUT\n") }
-    b.claudeSessionID = agentSession
-    b.resumeCommand = "claude --resume \(agentSession)"
+    let agentExecutable = c.paths.stateDir.appendingPathComponent("claude")
+    do {
+        try """
+        #!/bin/sh
+        [ "$#" -eq 2 ] && [ "$1" = "--resume" ] && [ "$2" = "\(agentSession)" ] || exit 2
+        printf 'SCROLLBACK-AGENT-RESUMED\\n'
+        exec /bin/sleep 600
+        """.write(to: agentExecutable, atomically: true, encoding: .utf8)
+        guard chmod(agentExecutable.path, 0o700) == 0 else {
+            r.check("make the fake resume executable runnable", false)
+            return finish(r, c)
+        }
+    } catch {
+        r.check("write the fake resume executable", false, "\(error)")
+        return finish(r, c)
+    }
 
     // A full-screen program on the alternate screen (vim / less / a TUI): saves nothing.
     let alt = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-alt-\(getpid()).sh")
@@ -106,6 +120,11 @@ func runScrollback() async -> Int32 {
     r.check("turned off (Settings > General): quitting writes nothing", !FileManager.default.fileExists(atPath: dir.path))
     c.settings.restoreScrollback = true
 
+    // The staged pane uses a real idle shell. Bind the synthetic session after
+    // all async setup so a prompt/title update cannot clear it before saving.
+    let agentWouldSave = c.savesScrollback(b)
+    b.claudeSessionID = agentSession
+    b.resumeCommand = "\(ClaudeCommand.shellQuote(agentExecutable.path)) --resume \(agentSession)"
     // What ⌘Q does: timed.
     let t0 = CACurrentMediaTime()
     c.saveScrollback()
@@ -125,7 +144,7 @@ func runScrollback() async -> Int32 {
             "\(lines.count) lines, \(saved.utf8.count) bytes")
     r.check("…as plain text (no escapes)", saved.contains("RED-MARK\n") && !saved.contains("\u{1b}"),
             String(saved.suffix(120)).debugDescription)
-    r.check("the agent pane lmux resumes saved nothing", !files.contains(b.id))
+    r.check("the agent pane lmux resumes saved nothing", agentWouldSave && !files.contains(b.id))
     r.check("the pane in a full-screen program (alternate screen) saved nothing", !files.contains(cp.id))
     r.check("a shell left on the alternate screen saved nothing", !files.contains(dp.id))
     func savedText(_ p: Pane) -> String { (try? String(contentsOf: dir.appendingPathComponent(p.id), encoding: .utf8)) ?? "" }
@@ -188,8 +207,11 @@ func runScrollbackRestore() async -> Int32 {
     r.check("…and the new shell works as usual below it", await waitFor(5) { all(a).contains("AFTER-42\n") }, String(all(a).suffix(200)).debugDescription)
     r.check("…the old output isn't in the shell's history (printed, never typed)",
             !(((try? String(contentsOfFile: env["HISTFILE"] ?? "/nonexistent", encoding: .utf8)) ?? "").contains("line-2499")))
-    await sleepMs(300)
-    r.check("the agent pane shows no old output (it resumes its session instead)", !all(b).contains("AGENT-OUTPUT") && !all(b).contains(divider))
+    c.focus(b)
+    let resumed = await waitFor(5) { all(b).contains("SCROLLBACK-AGENT-RESUMED") }
+    r.check("the agent pane shows no old output (it resumes its session instead)",
+            resumed && !all(b).contains("AGENT-OUTPUT") && !all(b).contains(divider),
+            String(all(b).suffix(300)).debugDescription)
     r.check("the full-screen program's pane shows no old output", !all(cp).contains("ALT-SCREEN-TEXT") && !all(cp).contains(divider))
     r.check("a file that isn't UTF-8 is ignored (no crash, nothing printed)", !all(e).contains(divider) && !all(e).contains("E-OUTPUT"))
     let fs = all(f)

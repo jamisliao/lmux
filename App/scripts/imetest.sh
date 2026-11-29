@@ -33,7 +33,9 @@ export GHOSTTY_RESOURCES_DIR="$RES"
 set +e
 ERRLOG="$TMPDIR/stderr.log"
 touch "$ERRLOG.start"
-"$BIN" "$@" 2>"$ERRLOG" | grep -v '^\(info\|debug\|warning\)('
+# Start from lmux's defaults and let the harness supply its per-case configuration.
+LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$TMPDIR/lmux-config" \
+  "$BIN" "$@" 2>"$ERRLOG" | grep -v '^\(info\|debug\|warning\)('
 st=${PIPESTATUS[0]}
 set -e
 # 0 = passed, 1 = a check failed; anything else is the harness dying mid-run: show what it said last.
