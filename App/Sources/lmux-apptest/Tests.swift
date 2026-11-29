@@ -36,11 +36,25 @@ func makeController(openingDirectories: [String] = []) -> LmuxController {
     c.reduceMotionOverride = false
     c.updatePulseMotion()
     liveController = c
+    traceHeadlessWindow("ordered")
     return c
 }
 
 /// The controller `sendHook` takes pane tokens from (lmux-hook sends the pane's LMUX_PANE_NONCE).
 @MainActor var liveController: LmuxController?
+
+/// Pair the AppKit window with the independent WindowServer watchdog when investigating a leak.
+@MainActor
+func traceHeadlessWindow(_ event: String) {
+    guard env["LMUX_APPTEST_WINDOW_TRACE"] == "1", let w = liveController?.window else { return }
+    var process = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    let pid = getpid()
+    let started = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &process, size) == size
+        ? String(format: "%llu.%06llu", process.pbi_start_tvsec, process.pbi_start_tvusec) : "unknown"
+    let time = String(format: "%.3f", Date().timeIntervalSince1970)
+    print("WINDOW-STATE \(time) \(event) pid=\(pid) started=\(started) #\(w.windowNumber) frame=\(w.frame) visible=\(w.isVisible) occlusion=\(w.occlusionState.rawValue) collection=\(w.collectionBehavior.rawValue)")
+}
 
 /// Send one hook payload through the real socket, as lmux-hook does (`from`: the claude
 /// process that ran the hook and its process group, as lmux-hook reports them).

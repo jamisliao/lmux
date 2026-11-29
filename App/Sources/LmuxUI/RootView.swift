@@ -83,7 +83,11 @@ final class RootView: FlippedView {
         workspaceFilterHeaderHost = SidebarHostingView(rootView: WorkspaceFilterHeader(model: model, controller: controller))
         cluster = SidebarHostingView(rootView: TitlebarCluster(model: model, controller: controller))
         centerChipHost = CenterChipHostingView(rootView: TitlebarCenterChip(state: chipState, onDoubleClickTitle: { [weak controller] in
-            if let ws = controller?.model.selected { controller?.promptRename(ws) }
+            // AppKit can move a full-screen titlebar into a separate window. Only
+            // there does the gesture handle the rename instead of LmuxWindow.
+            guard let controller, let workspace = controller.model.selected,
+                  let holder = controller.root?.centerChipHost.window, holder !== controller.window else { return }
+            controller.promptRename(workspace)
         }))
         centerChipHost.chipState = chipState
         rightClusterHost = SidebarHostingView(rootView: TitlebarRightCluster(model: model, controller: controller))

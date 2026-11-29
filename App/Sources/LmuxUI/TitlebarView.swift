@@ -216,7 +216,7 @@ public struct TitlebarRightCluster: View {
             // Inspector toggle button
             IconButton(
                 symbol: "sidebar.right",
-                help: "Toggle Inspector (⇧⌘B)",
+                help: "Toggle Inspector (⌥⌘B)",
                 active: model.inspectorVisible
             ) {
                 Self.actionToggleInspector(controller: controller)

@@ -7,9 +7,9 @@
   可調寬 **右側 Inspector**（即時預覽／變更 Diff／執行記錄）與全寬 **底部狀態列**；並透過 `Core` 層補齊真實的
   **Agent 遙測** 與背景 Git Diff 串流，同時在拖曳調整與視窗縮放期間啟動 **拖曳降級** 維持流暢體驗。
 
-  身為 同時協作多個 Claude Code 與 Codex **workspace** 的開發者
+  作為 同時協作多個 Claude Code 與 Codex **workspace** 的開發者
   我想要 在正式 lmux App 擁有 1:1 通透的 Apple Liquid Glass 三欄工作台、即時預覽／Diff／工具執行 Inspector 與底部 Token／Git 監控
-  以便 在不離開終端工作流的前提下即時掌握檔案變更、預覽成果與上下文耗量
+  這樣就能在不離開終端工作流的前提下即時掌握檔案變更、預覽成果與上下文耗量
 
   架構流程:
     ┌──────────────────────── Unified Glass Titlebar ────────────────────────┐

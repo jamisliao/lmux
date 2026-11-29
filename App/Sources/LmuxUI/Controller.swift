@@ -360,6 +360,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         window = w
         previewCoordinator.window = w
         if headless {
+            // Keep the render surface ordered without offering it to Mission Control or window cycling.
+            w.collectionBehavior = [.transient, .ignoresCycle]
             // Off screen before it is ever ordered in (LmuxWindow keeps AppKit from pulling a titled
             // window onto a display), so no display shows it even for a frame.
             w.setFrameOrigin(NSPoint(x: -10000, y: -10000))
@@ -1667,7 +1669,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     }
 
     func isPaneFocused(_ pane: Pane) -> Bool {
-        isAppActive && pane.workspace === model.selected && pane.workspace?.focusedPane === pane
+        pane.workspace === model.selected && pane.workspace?.focusedPane === pane && isAppActive
     }
 
     /// Intercepts `⌘↩` (and keypad Enter) while the native Ask tab is visible and active so it never leaks to the PTY.
@@ -1747,7 +1749,7 @@ public final class LmuxWindow: NSWindow {
                 return true
             }
         }
-        if flags == [.command, .shift] && (chars == "b" || asciiChars == "b"),
+        if flags == [.command, .option] && (chars == "b" || asciiChars == "b"),
            controller?.settings.shortcuts["toggleInspector"] == nil {
             controller?.toggleInspector()
             return true
@@ -1815,6 +1817,15 @@ public final class LmuxWindow: NSWindow {
         if event.type == .leftMouseDown || event.type == .leftMouseUp {
             Self.clickModifiers = event.modifierFlags
             Self.lastClickCount = event.clickCount
+        }
+        if event.type == .leftMouseDown, event.clickCount == 2,
+           let controller, let workspace = controller.model.selected,
+           let chip = controller.root?.centerChipHost, chip.window === self, !chip.isHiddenOrHasHiddenAncestor,
+           let parent = chip.superview, chip.hitTest(parent.convert(event.locationInWindow, from: nil)) != nil {
+            // Use AppKit's click count at dispatch. SwiftUI may discard the
+            // second press when layout updates the hosted titlebar between clicks.
+            controller.promptRename(workspace)
+            return
         }
         if event.type == .keyDown, controller?.handleSidebarKey(event) == true { return }
         if event.type == .leftMouseDown { controller?.sidebarDragCancelled = false; controller?.handleMouseDown(event) }

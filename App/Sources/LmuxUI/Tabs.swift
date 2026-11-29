@@ -521,7 +521,7 @@ public final class TabStripView: NSView {
     private(set) var selected = 0
     private var hovered: Int?
     private var hoveredButton: Int?
-    /// The pane is focused (the accent line has its color).
+    /// Whether the shown tab has keyboard focus.
     private(set) var focused = false
     /// The leaf's pane is zoomed (the shown tab gets the exit-zoom button).
     private(set) var zoomed = false
@@ -668,6 +668,8 @@ public final class TabStripView: NSView {
 
     private func showsClose(_ i: Int) -> Bool { !items[i].pinned && (i == selected || i == hovered) }
 
+    func showsFocus(at index: Int) -> Bool { focused && index == selected }
+
     // MARK: Drawing
 
     private func symbol(_ name: String, _ size: CGFloat, _ color: NSColor, in r: NSRect, weight: NSFont.Weight = .semibold) {
@@ -689,6 +691,7 @@ public final class TabStripView: NSView {
             let r = tabRect(i)
             guard r.maxX > 0, r.minX < tabsClipWidth, r.intersects(dirtyRect) else { continue }
             let sel = i == selected
+            let hasFocus = showsFocus(at: i)
             let pillRect = r.insetBy(dx: 2, dy: 4)
             let path = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
             if sel {
@@ -704,12 +707,12 @@ public final class TabStripView: NSView {
                 path.lineWidth = 0.5
                 path.stroke()
             }
-            let color = sel ? active : inactive
+            let color = hasFocus ? active : inactive
 
             // Status dot with subtle focus halo
             let dotRect = NSRect(x: pillRect.minX + 7, y: pillRect.midY - 2.5, width: 5, height: 5)
-            let dotColor: NSColor = sel ? T.Colors.activePaneRing.nsColor : (item.badge ? T.Colors.stateNeedsInput.nsColor : T.Colors.textTertiary.nsColor)
-            if sel {
+            let dotColor: NSColor = hasFocus ? T.Colors.activePaneRing.nsColor : (item.badge ? T.Colors.stateNeedsInput.nsColor : T.Colors.textTertiary.nsColor)
+            if hasFocus {
                 dotColor.withAlphaComponent(0.28).setFill()
                 NSBezierPath(ovalIn: dotRect.insetBy(dx: -2, dy: -2)).fill()
             }

@@ -369,7 +369,7 @@ public struct WindowFooterView: View {
                         Image(systemName: "sidebar.right")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(model.inspectorVisible ? T.Colors.statusRunningText.color : T.Colors.textTertiary.color)
-                        Text("⇧⌘B")
+                        Text("⌥⌘B")
                             .font(.system(size: 9, weight: .medium, design: .monospaced))
                             .foregroundColor(T.Colors.textTertiary.color)
                             .padding(.horizontal, 4)
@@ -388,7 +388,7 @@ public struct WindowFooterView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(FooterHoverButtonStyle())
-                .accessibilityLabel("切換右側欄 (⇧⌘B)")
+                .accessibilityLabel("切換右側欄 (⌥⌘B)")
             }
         }
         .padding(.horizontal, 12)

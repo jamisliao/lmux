@@ -177,8 +177,34 @@ enum ClaudeProcess {
         return String(cString: buf)
     }
 
-    /// The pty's foreground process group still has members.
-    static func groupAlive(_ pgid: pid_t) -> Bool { pgid > 0 && (kill(-pgid, 0) == 0 || errno == EPERM) }
+    enum GroupStatus {
+        case gone
+        case live(pid_t)
+        case unknown
+    }
+
+    /// A job stays live while it has running or stopped members. An exited member can
+    /// remain in the group until its parent reaps it, and cannot report or resume work.
+    static func groupStatus(_ pgid: pid_t) -> GroupStatus {
+        guard pgid > 0, kill(-pgid, 0) == 0 || errno == EPERM else { return .gone }
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pgid]
+        var size = 0
+        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0 else { return .unknown }
+        if size == 0 { return .gone }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var members = [kinfo_proc](repeating: kinfo_proc(), count: size / stride)
+        guard sysctl(&mib, u_int(mib.count), &members, &size, nil, 0) == 0 else { return .unknown }
+        if let member = members.prefix(size / stride).first(where: { Int32($0.kp_proc.p_stat) != SZOMB }) {
+            return .live(member.kp_proc.p_pid)
+        }
+        return .gone
+    }
+
+    static func groupAlive(_ pgid: pid_t) -> Bool {
+        // Without a readable kernel snapshot, preserve the reporter.
+        if case .gone = groupStatus(pgid) { return false }
+        return true
+    }
 
     /// The process exists (a zombie counts until it is reaped).
     static func alive(_ pid: pid_t) -> Bool { pid > 0 && (kill(pid, 0) == 0 || errno == EPERM) }

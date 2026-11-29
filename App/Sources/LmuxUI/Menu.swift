@@ -93,7 +93,7 @@ extension LmuxController {
         let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let view = NSMenu(title: "View")
         add(view, "Toggle Sidebar", #selector(menuToggleSidebar(_:)), fallback: ("s", [.command, .control]), id: "toggleSidebar")
-        add(view, "Toggle Inspector", #selector(menuToggleInspector(_:)), fallback: ("b", [.command, .shift]), id: "toggleInspector")
+        add(view, "Toggle Inspector", #selector(menuToggleInspector(_:)), fallback: ("b", [.command, .option]), id: "toggleInspector")
         add(view, "Search History", #selector(menuSearchHistory(_:)), fallback: ("h", [.command, .shift]))
         view.addItem(.separator())
         splitZoomMenuItem = add(view, "Zoom Split", #selector(menuToggleSplitZoom(_:)), ghostty: "toggle_split_zoom",

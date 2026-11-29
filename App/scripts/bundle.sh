@@ -55,9 +55,6 @@ cp -R "$GHOSTTY/zig-out/share/terminfo" "$OUT/Contents/Resources/terminfo"
 cp -R "$GHOSTTY/zig-out/share/ghostty/shell-integration" "$OUT/Contents/Resources/ghostty/"
 # Only the default theme pair is bundled (the full set is ~3.2 MB / 800+ files).
 cp "$APP_DIR/Resources/themes/"* "$OUT/Contents/Resources/ghostty/themes/"
-if [ -f "$APP_DIR/Resources/mermaid.min.js" ]; then
-  cp "$APP_DIR/Resources/mermaid.min.js" "$OUT/Contents/Resources/mermaid.min.js"
-fi
 # Fonts as TTF (CoreText maps a TTF; a WOFF is inflated into the heap, ~33 MB for the two faces).
 for f in "$APP_DIR/Resources/Fonts/"*; do
   case "$f" in

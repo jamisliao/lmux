@@ -4,6 +4,30 @@ import XCTest
 @testable import LmuxHooks
 
 final class ToolCallStreamTests: XCTestCase {
+    func testStopWithBackgroundSubagentsKeepsTheirToolsRunning() {
+        var agent = PaneAgent()
+        var running = HookEvent(paneID: "p1", name: HookEvent.Kind.preToolUse.rawValue)
+        running.agentID = "background"
+        running.toolName = "Read"
+        running.toolUseID = "background-tool"
+        running.sentAtNanos = 1_000_000_000
+        agent.handle(running, focused: true)
+
+        var stop = HookEvent(paneID: "p1", name: HookEvent.Kind.stop.rawValue)
+        stop.backgroundSubagentIDs = ["background"]
+        stop.sentAtNanos = 1_100_000_000
+        agent.handle(stop, focused: true)
+        XCTAssertEqual(agent.toolStream.entries.last?.status, .running)
+
+        var completion = HookEvent(paneID: "p1", name: HookEvent.Kind.postToolUse.rawValue)
+        completion.agentID = running.agentID
+        completion.toolUseID = running.toolUseID
+        completion.sentAtNanos = 1_500_000_000
+        agent.handle(completion, focused: true)
+        XCTAssertEqual(agent.toolStream.entries.last?.status, .succeeded)
+        XCTAssertEqual(agent.toolStream.entries.last?.durationMs, 500)
+    }
+
     func testToolCallStreamTracksCategoriesDurationsFallbackIDFailureInterruptAndCap() {
         var agent = PaneAgent()
         let prompt = HookEvent(paneID: "p1", name: HookEvent.Kind.userPromptSubmit.rawValue)

@@ -190,6 +190,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             } else {
                 code = await runMain()
             }
+            traceHeadlessWindow("exit")
             fflush(stdout)
             _exit(code)
         }

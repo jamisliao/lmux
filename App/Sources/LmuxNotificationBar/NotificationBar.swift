@@ -29,7 +29,11 @@ public enum NotificationBarPlugin {
     /// 在 `controller.start()` 之後呼叫。
     @discardableResult
     public static func install(on controller: LmuxController, defaults: UserDefaults = .standard) -> BarLayout {
-        let host = makeHost(controller)
+        install(on: controller, defaults: defaults, host: makeHost(controller))
+    }
+
+    @discardableResult
+    static func install(on controller: LmuxController, defaults: UserDefaults, host: PluginHost?) -> BarLayout {
         let layout = BarLayout(defaults: defaults)
         let view = BarHostingView(rootView: NotificationBar(model: controller.model, controller: controller,
                                                             host: host, layout: layout))

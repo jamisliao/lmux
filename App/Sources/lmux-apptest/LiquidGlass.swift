@@ -125,9 +125,8 @@ func runLiquidGlass() async -> Int32 {
     r.check("BarLayout clamps extra to maxExtra (200)", barLayout.extra == 200 && !barLayout.isCollapsed)
     barLayout.endDrag(on: c)
 
-    // Downward drag to total height <= 42 triggers auto-collapse
-    barLayout.updateDrag(translationHeight: 300, maxExtra: 200, on: c)
-    r.check("BarLayout dragging down past threshold triggers auto-collapse", barLayout.isCollapsed)
+    barLayout.updateDrag(translationHeight: (baseBarH + barLayout.extra) - 42, maxExtra: 200, on: c)
+    r.check("BarLayout totalHeight == 42 triggers auto-collapse", barLayout.isCollapsed)
     barLayout.endDrag(on: c)
     r.check("BarLayout endDrag preserves collapsed state in defaults",
             testDefaults.bool(forKey: BarLayout.collapsedDefaultsKey))
@@ -190,7 +189,7 @@ func runLiquidGlass() async -> Int32 {
     bd.matchColor = savedMatch
     bd.forceOpaque = savedForceOpaque
 
-    // 5. Shortcuts ⌘B / ⌃⌘S / ⇧⌘B and toggleInspector()
+    // 5. Shortcuts ⌘B / ⌃⌘S / ⌥⌘B and toggleInspector()
     let initInspectorVisible = c.model.inspectorVisible
 
     // toggleInspector()
@@ -206,9 +205,9 @@ func runLiquidGlass() async -> Int32 {
     r.check("View menu has Toggle Sidebar with ⌃⌘S",
             toggleSidebarItem != nil && toggleSidebarItem?.keyEquivalent == "s" &&
             toggleSidebarItem?.keyEquivalentModifierMask == [.command, .control])
-    r.check("View menu has Toggle Inspector with ⇧⌘B",
-            toggleInspectorItem != nil && toggleInspectorItem?.keyEquivalent == "B" &&
-            toggleInspectorItem?.keyEquivalentModifierMask == [.command, .shift])
+    r.check("View menu has Toggle Inspector with ⌥⌘B",
+            toggleInspectorItem?.keyEquivalent == "b" &&
+            toggleInspectorItem?.keyEquivalentModifierMask == [.command, .option])
 
     // Key equivalents via window.performKeyEquivalent (distinct timestamp per event so SurfaceView.lastPerformKeyEvent doesn't intercept a repeat of the same NSEvent)
     var keySeqTime = ProcessInfo.processInfo.systemUptime
@@ -220,13 +219,13 @@ func runLiquidGlass() async -> Int32 {
                                 isARepeat: false, keyCode: keyCode)!
     }
 
-    // ⇧⌘B toggles inspector
+    // ⌥⌘B toggles inspector, even when Option changes the generated character.
     let prevInsp = c.model.inspectorVisible
-    let shiftCmdBHandled = w.performKeyEquivalent(with: makeKeyEvent(key: "B", chars: "B", mods: [.command, .shift], keyCode: 11))
+    let optionCmdBHandled = w.performKeyEquivalent(with: makeKeyEvent(key: "b", chars: "∫", mods: [.command, .option]))
     let inspAfterToggle = c.model.inspectorVisible
-    _ = w.performKeyEquivalent(with: makeKeyEvent(key: "B", chars: "B", mods: [.command, .shift], keyCode: 11)) // restore
-    r.check("⇧⌘B via performKeyEquivalent toggles inspectorVisible and restores",
-            shiftCmdBHandled && inspAfterToggle == !prevInsp && c.model.inspectorVisible == prevInsp)
+    _ = w.performKeyEquivalent(with: makeKeyEvent(key: "b", chars: "∫", mods: [.command, .option]))
+    r.check("⌥⌘B via performKeyEquivalent toggles inspectorVisible and restores",
+            optionCmdBHandled && inspAfterToggle == !prevInsp && c.model.inspectorVisible == prevInsp)
 
     // ⌃⌘S toggles sidebar
     let prevSide = c.model.sidebarVisible
@@ -297,18 +296,23 @@ func runLiquidGlass() async -> Int32 {
                 && !c.root.rightClusterHost.frame.isEmpty
                 && c.root.chipState.workspace?.title == "lmux-app")
 
-        // F4 regression: empty ContentHeaderView double-click routes to TitlebarDragView zoom instead of promptRename,
-        // while double-clicking mounted TitlebarCenterChip triggers promptRename.
-        var renamePromptCount = 0
-        c.renamePromptTap = { _ in renamePromptCount += 1 }
+        // A blank titlebar double-click performs the system titlebar action. Only the mounted
+        // capsule double-click should request a rename, and it must target the current workspace.
+        var renamedWorkspaces: [String] = []
+        c.renamePromptTap = { renamedWorkspaces.append($0.id) }
         defer { c.renamePromptTap = nil }
         let zoomBeforeHeaderDbl = w.isZoomed
         let dblAction = TitlebarDragView.titlebarDoubleClickAction(.standard)
         let headerPt = c.root.header.convert(NSPoint(x: c.root.header.title.frame.midX, y: c.root.header.bounds.midY), to: nil)
         let dblEv = NSEvent.mouseEvent(with: .leftMouseDown, location: headerPt, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 77, clickCount: 2, pressure: 1)!
         c.root.header.mouseDown(with: dblEv)
-        let countAfterHeaderDbl = renamePromptCount
-        let chipWinPt = c.root.centerChipHost.convert(NSPoint(x: c.root.centerChipHost.bounds.midX, y: c.root.centerChipHost.bounds.midY), to: nil)
+        let countAfterHeaderDbl = renamedWorkspaces.count
+        let chip = c.root.centerChipHost
+        let chipWinPt = chip.convert(NSPoint(x: chip.bounds.midX, y: chip.bounds.midY), to: nil)
+        let centerHitsMountedChip = chip.window === w && chip.superview.map {
+            chip.hitTest($0.convert(chipWinPt, from: nil)) != nil
+        } == true
+        var countAfterSingleClick = 0
         for clickCnt in [1, 2] {
             for evType in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let chipEv = NSEvent.mouseEvent(
@@ -329,6 +333,7 @@ func runLiquidGlass() async -> Int32 {
                 }
                 await sleepMs(20)
             }
+            if clickCnt == 1 { countAfterSingleClick = renamedWorkspaces.count }
         }
         await sleepMs(80)
         if w.isZoomed != zoomBeforeHeaderDbl && (dblAction == "Maximize" || dblAction == "Fill") {
@@ -336,9 +341,10 @@ func runLiquidGlass() async -> Int32 {
         } else if w.isMiniaturized {
             w.deminiaturize(nil)
         }
-        r.check("ContentHeaderView invisible title double-click no longer traps clicks and mounted TitlebarCenterChip double-click triggers rename",
-                countAfterHeaderDbl == 0 && renamePromptCount == 1,
-                "headerCount=\(countAfterHeaderDbl) chipCount=\(renamePromptCount)")
+        r.check("only a double-click on the mounted titlebar capsule requests one rename for its workspace",
+                centerHitsMountedChip && countAfterHeaderDbl == 0 && countAfterSingleClick == 0
+                    && renamedWorkspaces == [wsTitle.id],
+                "centerHit=\(centerHitsMountedChip) headerCount=\(countAfterHeaderDbl) singleCount=\(countAfterSingleClick) chipCount=\(renamedWorkspaces.count)")
 
         let savedTitleForChip = c.model.selected?.customTitle
         c.model.selected?.customTitle = "hi"
@@ -730,6 +736,15 @@ func runLiquidGlass() async -> Int32 {
                 && splitSecond.view.layer?.borderWidth == 0.5
                 && splitBase.view.layer?.borderWidth == 0.5
                 && splitSecond.isFocused && !splitBase.isFocused)
+        if let left = splitBase.view.tabStrip, let right = splitSecond.view.tabStrip {
+            let focusStartsOnRight = !left.showsFocus(at: left.selected) && right.showsFocus(at: right.selected)
+            c.focus(splitBase)
+            r.check("the shown tab's focus styling follows keyboard focus between splits",
+                    focusStartsOnRight && left.showsFocus(at: left.selected)
+                    && !right.showsFocus(at: right.selected))
+        } else {
+            r.check("the shown tab's focus styling follows keyboard focus between splits", false, "missing tab strip")
+        }
         c.closePane(splitSecond)
     }
     let testPane = wsIdle.panes[0]
@@ -839,5 +854,51 @@ func runLiquidGlass() async -> Int32 {
 
     c.closeWorkspace(wsRun)
 
+    await checkNotificationPlugin(r, controller: c)
     return finish(r, c)
+}
+
+@MainActor
+private func checkNotificationPlugin(_ r: Report, controller: LmuxController) async {
+    let directory = paths.stateDir.appendingPathComponent("notification-plugin-fixture", isDirectory: true)
+    let plugin = directory.appendingPathComponent("fixture", isDirectory: true)
+    let host = PluginHost(dir: directory, logDir: paths.stateDir, controlSocket: paths.controlSocket)
+    let suite = "dev.lmux.apptest.notification-plugin.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer {
+        try? FileManager.default.removeItem(at: directory)
+        host.reloadAll()
+        defaults.removePersistentDomain(forName: suite)
+    }
+    do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: plugin, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let executable = plugin.appendingPathComponent("run")
+        try """
+        #!/bin/sh
+        printf '%s\\n' '{"set":{"text":"fixture ready"}}'
+        IFS= read -r event || exit 0
+        printf '%s\\n' '{"clear":true}'
+        IFS= read -r event
+
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    } catch {
+        r.check("notification plugin fixture starts", false, String(describing: error))
+        return
+    }
+    controller.model.sidebarVisible = true
+    NotificationBarPlugin.install(on: controller, defaults: defaults, host: host)
+    let appeared = await waitFor(5) {
+        host.rows.first?.content?.text == "fixture ready"
+            && controller.root.sidebarAccessory?.height == NotificationBarPlugin.minHeight(pluginRows: 1)
+    }
+    host.click("fixture")
+    let cleared = await waitFor(5) {
+        host.rows.isEmpty && controller.root.sidebarAccessory?.height == NotificationBarPlugin.minHeight(pluginRows: 0)
+    }
+    r.check("plugin stdout set and clear update the mounted notification bar", appeared && cleared,
+            "appeared=\(appeared) cleared=\(cleared)")
 }

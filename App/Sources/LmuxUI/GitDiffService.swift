@@ -17,7 +17,9 @@ public final class GitDiffService {
     private var requestedIncludeHunks = true
     @ObservationIgnored private var requestedCwd: String?
     @ObservationIgnored private var watchedRoot: String?
-    @ObservationIgnored private var worktreeWatcher: PreviewWatcher?
+    @ObservationIgnored private var watchedGitDir: String?
+    @ObservationIgnored private var worktreeWatchers: [PreviewWatcher] = []
+    @ObservationIgnored private var directoryWatcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var worktreeRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var worktreeHunkMode: (() -> Bool)?
 
@@ -34,12 +36,16 @@ public final class GitDiffService {
         self.gitPath = gitPath
     }
 
+    deinit {
+        directoryWatcher?.cancel()
+    }
+
     public func needsHunksRefresh(for cwd: String?) -> Bool {
         guard let cwd, !cwd.isEmpty else { return false }
         return !snapshotHasHunks || !requestedIncludeHunks || !Self.sameDirectory(snapshot.cwd, cwd)
     }
 
-    static func sameDirectory(_ lhs: String?, _ rhs: String?) -> Bool {
+    nonisolated static func sameDirectory(_ lhs: String?, _ rhs: String?) -> Bool {
         func normalized(_ value: String) -> String {
             PreviewTarget.canonicalPath(URL(fileURLWithPath: value).standardizedFileURL.path)
         }
@@ -53,16 +59,21 @@ public final class GitDiffService {
     private func stopWorktreeObservation() {
         worktreeRefreshTask?.cancel()
         worktreeRefreshTask = nil
-        worktreeWatcher?.stop()
-        worktreeWatcher = nil
+        for watcher in worktreeWatchers { watcher.stop() }
+        worktreeWatchers.removeAll()
+        directoryWatcher?.cancel()
+        directoryWatcher = nil
         watchedRoot = nil
+        watchedGitDir = nil
     }
 
-    private func watchWorktree(root: String, cwd: String) {
-        guard worktreeHunkMode != nil, !Self.sameDirectory(watchedRoot, root) else { return }
+    private func watchWorktree(root: String, cwd: String, gitDir: String? = nil) {
+        guard worktreeHunkMode != nil,
+              !Self.sameDirectory(watchedRoot, root) || !Self.sameDirectory(watchedGitDir, gitDir) else { return }
         stopWorktreeObservation()
         watchedRoot = root
-        worktreeWatcher = PreviewWatcher(worktree: URL(fileURLWithPath: root)) { [weak self] in
+        watchedGitDir = gitDir
+        let onChange: @MainActor () -> Void = { [weak self] in
             guard let self, Self.sameDirectory(self.requestedCwd, cwd) else { return }
             self.worktreeRefreshTask?.cancel()
             self.worktreeRefreshTask = Task { @MainActor [weak self] in
@@ -75,6 +86,32 @@ public final class GitDiffService {
                       let includeHunks = self.worktreeHunkMode else { return }
                 self.worktreeRefreshTask = nil
                 self.refresh(cwd: cwd, immediate: true, includeHunks: includeHunks())
+            }
+        }
+        guard let gitDir else {
+            // Preview chips list only the current directory. A recursive stream would rescan on
+            // unrelated writes anywhere below it, including in a user's home directory.
+            let descriptor = Darwin.open(root, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
+            guard descriptor >= 0 else {
+                watchedRoot = nil
+                return
+            }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: descriptor,
+                eventMask: [.write, .rename, .delete, .revoke],
+                queue: .main
+            )
+            source.setEventHandler { MainActor.assumeIsolated { onChange() } }
+            source.setCancelHandler { Darwin.close(descriptor) }
+            directoryWatcher = source
+            source.activate()
+            return
+        }
+        worktreeWatchers.append(PreviewWatcher(worktree: URL(fileURLWithPath: root), onChange: onChange))
+        if !Self.sameDirectory(gitDir, (root as NSString).appendingPathComponent(".git")) {
+            let metadata = URL(fileURLWithPath: gitDir, isDirectory: true)
+            for name in ["HEAD", "index"] {
+                worktreeWatchers.append(PreviewWatcher(file: metadata.appendingPathComponent(name), onChange: onChange))
             }
         }
     }
@@ -151,7 +188,7 @@ public final class GitDiffService {
             case .ok(let isolated):
                 ctx = isolated
             case .notGitRepo:
-                self.stopWorktreeObservation()
+                self.watchWorktree(root: cwd, cwd: cwd)
                 let local = await Task.detached(priority: .utility) {
                     (PreviewRoot(URL(fileURLWithPath: cwd)), Self.scanPreviewCandidates(in: cwd))
                 }.value
@@ -164,6 +201,7 @@ public final class GitDiffService {
                 self.isLoading = false
                 return
             case .failedIsolation:
+                self.stopWorktreeObservation()
                 self.snapshot = GitDiffSnapshot(cwd: cwd, isGitRepo: false)
                 self.snapshotHasHunks = true
                 self.requestedIncludeHunks = true
@@ -172,7 +210,7 @@ public final class GitDiffService {
             }
             defer { ctx.cleanup() }
             let previewRoot = PreviewRoot(URL(fileURLWithPath: ctx.repoRoot))
-            self.watchWorktree(root: ctx.repoRoot, cwd: cwd)
+            self.watchWorktree(root: ctx.repoRoot, cwd: cwd, gitDir: ctx.gitDir)
 
             let branch = await self.resolveBranch(in: cwd, repoRoot: ctx.repoRoot, env: ctx.env, gen: gen)
             guard self.currentGeneration == gen else { return }
@@ -246,6 +284,25 @@ public final class GitDiffService {
         }
     }
 
+    private typealias ConfigQuery =
+        @Sendable ([String], String, Int) async -> (status: Int32, stdout: String, stdoutData: Data, truncated: Bool)
+
+    /// The closest checkout marker sets the file boundary independently of Git configuration.
+    nonisolated static func validatedCheckoutRoot(reported: String, cwd: String) -> String? {
+        guard reported.hasPrefix("/"), !PreviewTarget.hasUnsafeScalar(reported) else { return nil }
+        let reportedPath = URL(fileURLWithPath: reported).resolvingSymlinksInPath().standardizedFileURL.path
+        var directory = URL(fileURLWithPath: cwd).resolvingSymlinksInPath().standardizedFileURL
+        while true {
+            let marker = directory.appendingPathComponent(".git")
+            if FileManager.default.fileExists(atPath: marker.path) {
+                return sameDirectory(directory.path, reportedPath) ? directory.path : nil
+            }
+            let parent = directory.deletingLastPathComponent()
+            guard parent.path != directory.path, !parent.path.isEmpty else { return nil }
+            directory = parent
+        }
+    }
+
     private func createIsolatedGitContext(in cwd: String, gen: UInt64) async -> IsolatedGitSetupResult {
         let metaRes = await runGit(
             ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", "--show-object-format"],
@@ -255,11 +312,13 @@ public final class GitDiffService {
         guard currentGeneration == gen else { return .failedIsolation }
         let metaLines = metaRes.stdout
             .split(separator: "\n", omittingEmptySubsequences: true)
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map(String.init)
         guard metaRes.status == 0, metaLines.count == 4 else {
             return .notGitRepo
         }
-        let repoRoot = FileManager.default.fileExists(atPath: metaLines[0]) ? metaLines[0] : cwd
+        guard let repoRoot = Self.validatedCheckoutRoot(reported: metaLines[0], cwd: cwd) else {
+            return .failedIsolation
+        }
         let gitDir = metaLines[1]
         let commonDir = metaLines[2]
         let objectFormat = metaLines[3]
@@ -279,12 +338,15 @@ public final class GitDiffService {
         }
 
         return await Task.detached(priority: .utility) {
-            Self.assembleIsolatedGitContext(
+            await Self.assembleIsolatedGitContext(
                 repoRoot: repoRoot,
                 gitDir: gitDir,
                 commonDir: commonDir,
                 objectFormat: objectFormat,
-                emptyTreeHash: emptyTreeHash
+                emptyTreeHash: emptyTreeHash,
+                queryConfig: { args, directory, maxBytes in
+                    await self.runGit(args, cwd: directory, gen: gen, maxBytes: maxBytes)
+                }
             ).map(IsolatedGitSetupResult.ok) ?? .failedIsolation
         }.value
     }
@@ -301,11 +363,13 @@ public final class GitDiffService {
         )
         let metaLines = metaRes.stdout
             .split(separator: "\n", omittingEmptySubsequences: true)
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map(String.init)
         guard metaRes.status == 0, metaLines.count == 4 else {
             return .notGitRepo
         }
-        let repoRoot = FileManager.default.fileExists(atPath: metaLines[0]) ? metaLines[0] : cwd
+        guard let repoRoot = validatedCheckoutRoot(reported: metaLines[0], cwd: cwd) else {
+            return .failedIsolation
+        }
         let gitDir = metaLines[1]
         let commonDir = metaLines[2]
         let objectFormat = metaLines[3]
@@ -317,12 +381,15 @@ public final class GitDiffService {
         }
 
         return await Task.detached(priority: .utility) {
-            assembleIsolatedGitContext(
+            await assembleIsolatedGitContext(
                 repoRoot: repoRoot,
                 gitDir: gitDir,
                 commonDir: commonDir,
                 objectFormat: objectFormat,
-                emptyTreeHash: emptyTreeHash
+                emptyTreeHash: emptyTreeHash,
+                queryConfig: { args, directory, maxBytes in
+                    await runGitHardened(args, cwd: directory, gitPath: gitPath, maxBytes: maxBytes)
+                }
             ).map(IsolatedGitSetupResult.ok) ?? .failedIsolation
         }.value
     }
@@ -332,8 +399,9 @@ public final class GitDiffService {
         gitDir: String,
         commonDir: String,
         objectFormat: String,
-        emptyTreeHash: String
-    ) -> IsolatedGitContext? {
+        emptyTreeHash: String,
+        queryConfig: ConfigQuery
+    ) async -> IsolatedGitContext? {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard let gitRoot = PreviewRoot(URL(fileURLWithPath: gitDir)),
@@ -358,11 +426,18 @@ public final class GitDiffService {
         let formatVersion = (isSha256 || hasReftable) ? 1 : 0
         var coreConfig = GitCoreConfig()
         if case .ok(let configData, _, _) = PreviewTarget.readContainedData(relativePath: "config", inRoot: commonRoot, maxBytes: 512 * 1024) {
-            coreConfig = parseGitCoreConfig(from: configData)
+            guard let parsed = await parseGitCoreConfig(from: configData, in: tempDir, query: queryConfig) else {
+                cleanUpOnFailure()
+                return nil
+            }
+            coreConfig = parsed
         }
         if coreConfig.worktreeConfig == true,
            case .ok(let wtConfigData, _, _) = PreviewTarget.readContainedData(relativePath: "config.worktree", inRoot: gitRoot, maxBytes: 512 * 1024) {
-            let wtCore = parseGitCoreConfig(from: wtConfigData)
+            guard let wtCore = await parseGitCoreConfig(from: wtConfigData, in: tempDir, query: queryConfig) else {
+                cleanUpOnFailure()
+                return nil
+            }
             if let fmVal = wtCore.filemode { coreConfig.filemode = fmVal }
             if let icVal = wtCore.ignorecase { coreConfig.ignorecase = icVal }
         }
@@ -612,84 +687,73 @@ public final class GitDiffService {
         var worktreeConfig: Bool?
     }
 
-    /// Parses only validated boolean settings (`core.filemode`, `core.ignorecase`, `extensions.worktreeConfig`)
-    /// from a repository config without allowing arbitrary git config execution.
-    private nonisolated static func parseGitCoreConfig(from data: Data) -> GitCoreConfig {
-        guard let raw = String(data: data, encoding: .utf8) else { return GitCoreConfig() }
-        var out = GitCoreConfig()
-        var section = ""
-        for rawLine in raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            let line = stripGitConfigComment(String(rawLine)).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-            if line.hasPrefix("["), let close = line.firstIndex(of: "]") {
-                let header = line[line.index(after: line.startIndex)..<close].trimmingCharacters(in: .whitespacesAndNewlines)
-                if let space = header.firstIndex(where: \.isWhitespace) {
-                    // Subsections (e.g. `[core "sub"]`) do not set top-level `core.*`.
-                    section = ""
-                    _ = space
-                } else {
-                    section = header.lowercased()
-                }
-                continue
-            }
-            guard section == "core" || section == "extensions" else { continue }
-            let key: String
-            let val: Bool?
-            if let eq = line.firstIndex(of: "=") {
-                key = line[..<eq].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                var v = line[line.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
-                if v.count >= 2, v.hasPrefix("\""), v.hasSuffix("\"") {
-                    v = String(v.dropFirst().dropLast())
-                }
-                val = parseGitBoolean(v)
-            } else {
-                key = line.lowercased()
-                val = true
-            }
-            guard let val else { continue }
-            if section == "core" {
-                if key == "filemode" { out.filemode = val }
-                else if key == "ignorecase" { out.ignorecase = val }
-            } else if section == "extensions", key == "worktreeconfig" {
-                out.worktreeConfig = val
-            }
+    /// Use Git's own config syntax on a bounded, contained snapshot. The query
+    /// disables includes, and only validated booleans reach the isolated config.
+    private nonisolated static func parseGitCoreConfig(
+        from data: Data,
+        in directory: URL,
+        query: ConfigQuery
+    ) async -> GitCoreConfig? {
+        let input = directory.appendingPathComponent("config-source")
+        defer { try? FileManager.default.removeItem(at: input) }
+        do {
+            try data.write(to: input, options: .atomic)
+        } catch {
+            return nil
         }
-        return out
-    }
 
-    private nonisolated static func stripGitConfigComment(_ line: String) -> String {
-        var inQuotes = false
-        var escaped = false
-        var out = ""
-        for ch in line {
-            if escaped {
-                out.append(ch)
-                escaped = false
-                continue
+        let result = await query(
+            ["config", "--file", input.path, "--no-includes", "--null", "--get-regexp",
+             #"^(core\.(filemode|ignorecase)|extensions\.worktreeconfig)$"#],
+            directory.path,
+            1024 * 1024
+        )
+        if result.status == 1 && result.stdoutData.isEmpty { return GitCoreConfig() }
+        guard result.status == 0, !result.truncated else { return nil }
+
+        var config = GitCoreConfig()
+        for record in result.stdout.split(separator: "\0") {
+            // With --null, values follow a newline. A bare key has no value and means true.
+            let fields = record.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            let value = fields.count == 1 ? true : parseGitBoolean(String(fields[1]))
+            guard let value else { continue }
+            switch fields[0] {
+            case "core.filemode": config.filemode = value
+            case "core.ignorecase": config.ignorecase = value
+            case "extensions.worktreeconfig": config.worktreeConfig = value
+            default: break
             }
-            if ch == "\\" && inQuotes {
-                out.append(ch)
-                escaped = true
-                continue
-            }
-            if ch == "\"" {
-                inQuotes.toggle()
-                out.append(ch)
-                continue
-            }
-            if !inQuotes && (ch == "#" || ch == ";") {
-                break
-            }
-            out.append(ch)
         }
-        return out
+        return config
     }
 
     private nonisolated static func parseGitBoolean(_ value: String) -> Bool? {
         switch value.lowercased() {
-        case "true", "yes", "on", "1": return true
-        case "false", "no", "off", "0": return false
-        default: return nil
+        case "true", "yes", "on": return true
+        case "", "false", "no", "off": return false
+        default: break
+        }
+
+        // Git also accepts signed, base-prefixed integers with optional binary unit suffixes.
+        // Only the resulting boolean is written to the isolated config.
+        guard !value.utf8.contains(0) else { return nil }
+        return value.withCString { start in
+            var end: UnsafeMutablePointer<CChar>?
+            errno = 0
+            let number = strtol(start, &end, 0)
+            guard errno != ERANGE, let end, UnsafePointer(end) != start else { return nil }
+
+            let multiplier: Int
+            switch String(cString: end).lowercased() {
+            case "": multiplier = 1
+            case "k": multiplier = 1 << 10
+            case "m": multiplier = 1 << 20
+            case "g": multiplier = 1 << 30
+            default: return nil
+            }
+            let (scaled, overflow) = number.multipliedReportingOverflow(by: multiplier)
+            guard !overflow, Int32(exactly: scaled) != nil else { return nil }
+            return scaled != 0
         }
     }
 
@@ -712,13 +776,25 @@ public final class GitDiffService {
             return ([], 0, false, false)
         }
         let fh = opened.fileHandle
-        guard let data = try? fh.read(upToCount: maxUntrackedReadBytes),
-              !data.contains(0),
-              let content = String(data: data, encoding: .utf8),
-              !content.isEmpty else {
+        // Allow up to three lookahead bytes to identify a valid scalar crossing the cap.
+        guard let sample = try? fh.read(upToCount: maxUntrackedReadBytes + 3) else {
             return ([], 0, false, false)
         }
-        let hitByteCap = data.count == maxUntrackedReadBytes
+        let data = sample.prefix(maxUntrackedReadBytes)
+        guard !data.isEmpty, !data.contains(0) else { return ([], 0, false, false) }
+        let hitByteCap = sample.count > data.count || opened.fileSize > off_t(data.count)
+        let content: String
+        if let decoded = String(data: data, encoding: .utf8) {
+            content = decoded
+        } else if let boundary = (1...3).lazy.compactMap({ count -> String? in
+            guard sample.count >= data.count + count else { return nil }
+            return String(data: sample.prefix(data.count + count), encoding: .utf8)
+        }).first {
+            // Keep the scalar that starts within the cap so its line appears in both views.
+            content = boundary
+        } else {
+            return ([], 0, false, false)
+        }
         if !includeLines {
             var lineCount = data.reduce(0) { $0 + ($1 == UInt8(ascii: "\n") ? 1 : 0) }
             if data.last != UInt8(ascii: "\n") { lineCount += 1 }
@@ -770,7 +846,8 @@ public final class GitDiffService {
         maxBytes: Int = 256 * 1024,
         timeout: TimeInterval = 3.0
     ) async -> (status: Int32, stdout: String, stdoutData: Data, truncated: Bool) {
-        await Self.runGitHardened(
+        guard currentGeneration == gen else { return (-1, "", Data(), false) }
+        return await Self.runGitHardened(
             args,
             env: env,
             cwd: cwd,
@@ -861,22 +938,20 @@ public final class GitDiffService {
                 p.standardOutput = outPipe
                 p.standardError = FileHandle.nullDevice
 
-                let timer = DispatchSource.makeTimerSource(queue: .global())
-                timer.setEventHandler {
-                    if p.isRunning { p.terminate() }
-                }
-
                 do {
                     try p.run()
-                    timer.schedule(deadline: .now() + timeout)
-                    timer.resume()
                 } catch {
-                    timer.cancel()
                     try? outPipe.fileHandleForReading.close()
                     try? outPipe.fileHandleForWriting.close()
                     continuation.resume(returning: (-1, "", Data(), false))
                     return
                 }
+                let timer = DispatchSource.makeTimerSource(queue: .global())
+                timer.setEventHandler {
+                    if p.isRunning { p.terminate() }
+                }
+                timer.schedule(deadline: .now() + timeout)
+                timer.resume()
 
                 // Register only after p.run() succeeds so Process.terminate() is never called on an unlaunched task.
                 if let onProcessLaunch, !onProcessLaunch(p), p.isRunning {

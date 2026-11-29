@@ -431,18 +431,12 @@ public struct AskRefCardView: View {
     }
 }
 
-/// Renders Mermaid diagrams natively via `AskMermaidRenderer` (offscreen SVG -> NSImage, zero WebView in Inspector),
-/// with a zoom sheet, collapsible source view, and clipboard copy fallback.
+/// Collapsible monospace Mermaid source with clipboard copy.
 public struct AskMermaidCardView: View {
     public let code: String
     @State private var showSource = false
-    @State private var showZoomSheet = false
     @State private var copied = false
-    @State private var renderedImage: NSImage?
-    @State private var renderError: String?
-    @State private var isRendering = false
     @Environment(\.askFontDelta) private var fontDelta
-    @Environment(\.colorScheme) private var colorScheme
 
     private func fs(_ base: CGFloat) -> CGFloat { max(10, base + fontDelta) }
 
@@ -456,35 +450,18 @@ public struct AskMermaidCardView: View {
     }
 
     public var body: some View {
-        let isDark = colorScheme == .dark
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button { showSource.toggle() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: showSource ? "chevron.down" : "chevron.right").font(.system(size: fs(14)))
-                        Text(renderedImage != nil ? "Mermaid 圖表" : "Mermaid 圖表語法")
+                        Text("Mermaid 圖表語法")
                             .font(.system(size: fs(16), weight: .medium))
                     }
                     .foregroundColor(T.Colors.textSecondary.color)
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 0)
-                if renderedImage != nil {
-                    Button { showZoomSheet = true } label: {
-                        Text("放大")
-                            .font(.system(size: fs(14.5), weight: .medium))
-                            .foregroundColor(T.Colors.textSecondary.color)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button {
-                    showSource.toggle()
-                } label: {
-                    Text(showSource ? "隱藏語法" : "語法")
-                        .font(.system(size: fs(14.5), weight: .medium))
-                        .foregroundColor(T.Colors.textSecondary.color)
-                }
-                .buttonStyle(.plain)
                 Button {
                     Self.copyMermaid(code)
                     copied = true
@@ -496,35 +473,7 @@ public struct AskMermaidCardView: View {
                 .buttonStyle(.plain)
             }
 
-            if let image = renderedImage {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(
-                            minWidth: min(image.size.width, 320),
-                            maxWidth: max(image.size.width, 320),
-                            maxHeight: 420
-                        )
-                        .padding(6)
-                        .onTapGesture { showZoomSheet = true }
-                }
-                .background(RoundedRectangle(cornerRadius: 6).fill(T.Colors.glassCard.color.opacity(0.6)))
-            } else if isRendering {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("正在渲染 Mermaid 圖表…")
-                        .font(.system(size: fs(14.5)))
-                        .foregroundColor(T.Colors.textTertiary.color)
-                }
-            } else if let renderError {
-                Text("Mermaid 語法渲染失敗：\(renderError)")
-                    .font(.system(size: fs(14.5)))
-                    .foregroundColor(T.Colors.stateNeedsInput.color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if showSource || renderError != nil {
+            if showSource {
                 ScrollView(.horizontal, showsIndicators: true) {
                     Text(code)
                         .font(.system(size: fs(15.5), design: .monospaced))
@@ -537,48 +486,5 @@ public struct AskMermaidCardView: View {
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6).fill(T.Colors.glassSurfaceRecessed.color.opacity(0.6)))
-        .task(id: "\(code)|\(isDark)") {
-            guard AskMermaidRenderer.bundledMermaidJSURL() != nil else { return }
-            isRendering = true
-            let result = await AskMermaidRenderer.shared.render(code: code, isDark: isDark)
-            isRendering = false
-            switch result {
-            case .image(let img):
-                renderedImage = img
-                renderError = nil
-            case .error(let msg):
-                renderedImage = nil
-                renderError = msg
-            case .unavailable:
-                renderedImage = nil
-                renderError = nil
-            }
-        }
-        .sheet(isPresented: $showZoomSheet) {
-            if let image = renderedImage {
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("Mermaid 圖表檢視")
-                            .font(.system(size: 16, weight: .semibold))
-                        Spacer()
-                        Button("關閉") { showZoomSheet = false }
-                            .keyboardShortcut(.cancelAction)
-                    }
-                    .padding(12)
-                    Divider()
-                    ScrollView([.horizontal, .vertical], showsIndicators: true) {
-                        Image(nsImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(
-                                width: max(image.size.width * 1.25, 640),
-                                height: max(image.size.height * 1.25, 360)
-                            )
-                            .padding(20)
-                    }
-                }
-                .frame(minWidth: 720, minHeight: 480)
-            }
-        }
     }
 }

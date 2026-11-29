@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 import WebKit
@@ -73,18 +74,31 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
 
     /// 一般檔案、而且不超過 `limit` 才讀；區分不存在（含資料夾、裝置檔、symlink）與超過大小限制。
     static func readRegularFileResult(_ file: URL, maxBytes limit: Int = maxBytes, approvedRoot: PreviewRoot? = nil) -> FileReadResult {
+        guard limit >= 0, limit < Int.max else { return .tooLarge }
+        let handle: FileHandle
+        let size: off_t
         if let approvedRoot {
             guard let opened = PreviewTarget.openContainedFile(url: file, inRoot: approvedRoot) else {
                 return .missing
             }
-            guard opened.fileSize <= off_t(limit) else { return .tooLarge }
-            guard let data = try? opened.fileHandle.read(upToCount: limit + 1) else { return .unreadable }
-            return data.count <= limit ? .ok(data) : .tooLarge
+            handle = opened.fileHandle
+            size = opened.fileSize
+        } else {
+            let real = PreviewTarget.resolvingPath(file)
+            guard !PreviewTarget.hasUnsafeScalar(real.path) else { return .missing }
+            let fd = Darwin.open(real.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { return errno == EACCES || errno == EPERM ? .unreadable : .missing }
+            handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .missing }
+            size = info.st_size
         }
-        switch inspectRegularFile(file, maxBytes: limit) {
-        case .ok(let real): return (try? Data(contentsOf: real)).map { .ok($0) } ?? .unreadable  // 是一般檔案但讀不了（權限）
-        case .missing: return .missing
-        case .tooLarge: return .tooLarge
+        guard size <= off_t(limit) else { return .tooLarge }
+        do {
+            let data = try handle.read(upToCount: limit + 1) ?? Data()
+            return data.count <= limit ? .ok(data) : .tooLarge
+        } catch {
+            return .unreadable
         }
     }
 

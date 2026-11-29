@@ -236,6 +236,8 @@ func locatorChecks(_ r: Report) {
     r.check("without transcript order hints, the latest matching turn wins", noRule.promptHeads().map(\.turn) == [3])
     let unknown = L.locate(rows: ["❯ something never sent", "⏺ hm"], turns: turns)
     r.check("a marker row that matches no prompt is ignored", unknown.promptHeads().isEmpty)
+    let unordered = L.locate(rows: rows, turns: [turns[2], turns[0], turns[3], turns[1]])
+    r.check("prompt heads still choose the greatest matching turn index when callers pass unsorted turns", unordered == m)
     let short = L.locate(rows: ["❯ fix"], turns: turns)
     r.check("a short prefix never matches (needs >= 8 chars or the full line)", short.promptHeads().isEmpty)
     let mid = L.locate(rows: ["  …rest of reply 3", "❯ 부분환불할 때 금액 검증이 빠져 있어. refund.ts 보고 고쳐줘"],
@@ -1248,24 +1250,42 @@ func bigTranscriptChecks(_ r: Report, _ c: LmuxController, fx: URL, created: ino
     let afterFirst = c.transcriptReads[p.id]
     r.check("first read: every turn, the whole file parsed once", first.count == prompts.count
             && afterFirst?.bytes == size && afterFirst?.fullReads == 1, "\(first.count) turns, \(afterFirst.map { "\($0)" } ?? "nil")")
+    // Refreshing the screen map must stay inexpensive even with a long turn history.
+    // The terminal viewport only contains the latest turns, which should match first.
+    let denseTurns = (1...2_000).map {
+        TurnLocator.PromptTurn(index: $0, prompt: "big prompt number \($0): look at the refund logs", hasReply: true)
+    }
+    let denseRows = denseTurns.suffix(3).flatMap { ["❯ \($0.prompt)", "⏺ ok", ""] }
+    let mapStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    let denseMap = TurnLocator.locate(rows: denseRows, turns: denseTurns)
+    let mapMs = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - mapStart) / 1_000_000
+    r.check("mapping the latest rows of a long session takes less than one frame of main-thread CPU",
+            denseMap.promptHeads().map(\.turn) == [1_998, 1_999, 2_000] && mapMs < 16 * ciSlow,
+            String(format: "map CPU %.2fms", mapMs))
+
     // Hover over and over, and read Claude's title a few times.
-    var moves: [Double] = []
+    var moves: [(wall: Double, cpu: Double, remapped: Bool)] = []
     for i in 0..<40 {
         let y = p.surface!.bounds.height - CGFloat(10 + (i % 12) * 16)
-        let t0 = Date()
+        let locates = p.hover.locates
+        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         c.paneMouseMoved(p, NSPoint(x: 200, y: y))
-        moves.append(Date().timeIntervalSince(t0) * 1000)
+        let wallMs = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - wallStart) / 1_000_000
+        let cpuMs = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1_000_000
+        moves.append((wallMs, cpuMs, p.hover.locates != locates))
         await sleepMs(15)
         if i % 8 == 0 { c.refreshTitleFromClaude(p); p.titleState = TitleState() }
     }
-    moves.sort()
-    let slowest = moves.last ?? 0, median = moves[moves.count / 2]
+    moves.sort { $0.wall < $1.wall }
+    let slowest = moves[moves.count - 1], median = moves[moves.count / 2].wall
     _ = await c.loadTurns(p)
     r.check("repeated hover / titles parse nothing more (no new bytes)", c.transcriptReads[p.id]?.bytes == size
             && c.transcriptReads[p.id]?.fullReads == 1, "\(c.transcriptReads[p.id].map { "\($0)" } ?? "nil")")
     // (A parse of the 50MB file takes hundreds of ms: the CI allowance for a preempted main thread can't hide one.)
-    r.check("hover stays off the parse path on the main thread (every move < one 60Hz frame)", slowest < 16 * ciSlow,
-            String(format: "median %.2fms, max %.2fms", median, slowest))
+    r.check("hover stays off the parse path on the main thread (every move < one 60Hz frame)", slowest.wall < 16 * ciSlow,
+            String(format: "median %.2fms, max %.2fms (%.2fms CPU, %@)", median, slowest.wall, slowest.cpu,
+                   slowest.remapped ? "viewport remapped" : "cached viewport"))
     // Claude appends a turn: only those bytes are parsed.
     let extra = #"{"parentUuid":"big-1-a\#(prompts.count)","isSidechain":false,"type":"user","message":{"role":"user","content":"one more prompt"},"uuid":"big-1-uX","turnOrigin":"human"}"# + "\n"
     if let h = FileHandle(forWritingAtPath: url.path) { h.seekToEndOfFile(); h.write(Data(extra.utf8)); h.closeFile() }

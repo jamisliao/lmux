@@ -15,6 +15,7 @@
 #   App/scripts/apptest.sh --history-isolation  real pane with a disposable home
 #   App/scripts/apptest.sh --gpu-idle       GPU release/rebuild checks with memory diagnostics on failure
 #   App/scripts/apptest.sh --gpu-idle-control  same GPU setup, with no redraws in the sampling phase
+#   App/scripts/apptest.sh --parity         only the Ghostty scrollbar and link parity suite
 #   App/scripts/apptest.sh --screenshots D  also write D/p1-dark.png and D/p1-light.png
 #   App/scripts/apptest.sh --real-window [SHOTS_DIR]
 #                                           CI ONLY (refuses unless GITHUB_ACTIONS=true): a VISIBLE window
@@ -90,6 +91,7 @@ SINK
 chmod +x "$T/sink.sh"
 
 export LMUX_HEADLESS=1 LMUX_STATE_DIR="$T/state" LMUX_BIN_DIR="$T/bin" LMUX_SINK_DIR="$T/sink"
+unset LMUX_PLUGIN_DIR
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts" LMUX_SCRIPTS_DIR="$APP_DIR/scripts"
 export CLAUDE_CONFIG_DIR="$T/claude"   # never the real ~/.claude
 # The headless and RealWindow hook installers receive a dedicated home fixture.
@@ -373,6 +375,16 @@ if [ "${1:-}" = "--contrast" ]; then
   fi
   exit $status
 fi
+run_parity_suite() {
+  mkdir -p "$T/parity"
+  LMUX_STATE_DIR="$T/parity" LMUX_PANE_COMMAND="$T/sink.sh" \
+    LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/parity/lmux-config" \
+    "$BIN/lmux-apptest" --parity 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--parity" ]; then
+  run_parity_suite
+  exit $status
+fi
 run_compat_suite() {
   mkdir -p "$T/compat"
   LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_COMPAT_TERMINFO="$APP_DIR/../vendor/ghostty/zig-out/share/terminfo" \
@@ -495,8 +507,7 @@ LMUX_STATE_DIR="$T/contrast" LMUX_CONTRAST_DIR="$APP_DIR/scripts/contrast" LMUX_
   LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/contrast/lmux-config" \
   "$BIN/lmux-apptest" --contrast 2>/dev/null | filter || phase_failed $?
 # Ghostty parity: the scrollback's overlay scroller, link hover and ⌘-click (opening is captured).
-mkdir -p "$T/parity"
-LMUX_STATE_DIR="$T/parity" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --parity 2>/dev/null | filter || phase_failed $?
+run_parity_suite
 # 預覽 tab 與 ⌘-click 的開啟選單（beat: md-html-preview）。不讀使用者的 Ghostty 設定（⌘T 沿用目錄的檢查）。
 run_preview_suite
 # A new user's first days: the README's shortcut table on a real (isolated) zsh, a keybind in the

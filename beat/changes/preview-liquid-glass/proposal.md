@@ -17,8 +17,8 @@
 3. **實作 1:1 原生三欄玻璃工作台、置中 Titlebar 與雙軌即時預覽（`LmuxUI`、`LmuxNotificationBar`）**
    - **44pt 統一玻璃 Titlebar**：左側配置系統視窗按鈕、左側欄切換鈕（同時支援 `⌘B` 與既有 `⌃⌘S`）、鈴鐺未讀角標與 `+` 新增 **workspace**；中央配置置中玻璃資訊膠囊（狀態燈、名稱、Git 分支與目錄路徑）；右側配置向右分割（`⌘D`）、向下分割（`⇧⌘D`）與 **右側 Inspector** 切換鈕（`⌥⌘B`）。
    - **左側玻璃欄（預設 `260pt`，可調範圍 `180–400pt`）**：上方加入「工作區」標題與狀態篩選按鈕；**workspace** 列改為圓角玻璃卡片、左側 `3pt` 垂直彩色 Accent 條、狀態藥丸、摘要文字與相對時間，同時完整保留右鍵選單、`⌘`/`⇧` 多選、拖曳排序與 Tab 子樹；History 搜尋框移至 **通知 bar** 上方；**通知 bar** 保留拖曳調整手把膠囊、未讀藍點與玻璃通知卡片。
-   - **中央圓角終端畫布**：每個分割格採用圓角玻璃卡片與 **active-ring** 焦點光暈，並固定顯示整合式 **Pane Tab Strip**（分頁圓點、標題、關閉鈕、`+` 開分頁鈕與右側分割／關閉操作列），內部仍使用 `libghostty` Metal 原生終端渲染。
-   - **右側 Inspector（預設展開 `320pt`，可調範圍 `240–500pt`，`⌥⌘B` 切換）**：提供 Segmented Control 分頁（`即時預覽` / `變更 (Diff)` / `執行記錄`）。**雙軌預覽**：終端機點擊檔案的 **開啟選單** 新增「在右側欄即時預覽」作為首選預設項目，同時保留「在新 tab 預覽」與完整 Split **預覽 tab** 功能；`即時預覽` 分頁提供簡易瀏覽位址列（`‹` `›` `↻`、檔名與 `LIVE` 標記、外開 `↗`）、工作區常用檔案快速切換列與受控 `WKWebView`。
+   - **中央圓角終端畫布**：每個分割格採用圓角玻璃卡片。焦點由整合式 **Pane Tab Strip** 的圓點與標題標示。分頁列保留關閉鈕、`+` 開分頁鈕與右側分割／關閉操作列。終端使用 `libghostty` Metal 渲染。
+   - **右側 Inspector（預設展開 `320pt`，可調下限 `240pt`，上限由 `1600pt`、視窗寬度一半與終端最小可用寬度共同限制，`⌥⌘B` 切換）**：提供 `即時預覽`、`變更 (Diff)`、`執行記錄` 三個基礎分頁。待確認時依 ADR 0005 顯示 `詢問` 分頁。**雙軌預覽**：終端機點擊檔案的 **開啟選單** 新增「在右側欄即時預覽」作為首選預設項目，同時保留「在新 tab 預覽」與完整 Split **預覽 tab** 功能；`即時預覽` 分頁提供簡易瀏覽位址列（`‹` `›` `↻`、檔名與 `LIVE` 標記、外開 `↗`）、工作區常用檔案快速切換列與受控 `WKWebView`。
    - **32pt 全寬底部狀態列**：統一顯示 Agent 模型徽章、最近 Tool Call、Turn 數、Context Window Token 進度條、Git 分支 `+adds -dels` 與「即時預覽」/`⌥⌘B` 快捷鈕；點擊任一指標可展開並切換至 **右側 Inspector** 對應分頁。
 
 4. **全面板 `拖曳降級` 守護**
@@ -33,8 +33,9 @@
   - `App/Sources/LmuxNotificationBar/`（玻璃卡片、未讀點與外觀同步）
   - `App/Sources/lmux-apptest/` 與 `App/scripts/`（更新並擴充對照測試）
   - `beat/CONTEXT.md`、`beat/features/preview/open-menu.feature`（建立 `.orig` 備份後更新）
+  - 分支也包含背景窗格的效能修補，會清除遮擋期間送達的圖層內容並略過對應的畫面回呼。
 - **不變**：
-  - `App/Sources/LmuxTerminal/` 與 `vendor/ghostty` 終端機核心繪圖路徑完全不變。
+  - 終端使用既有 `libghostty` Metal 渲染。
   - 既有的鍵盤快捷鍵（含 `⌃⌘S`、`⇧⌘H`、`⌘T`、`⌘D`、`⇧⌘D`）、`MarkdownHTML` CSP 安全隔離、與舊版 `layout.json` 持久化皆維持向後相容。
 - **驗證方式**：
   - `swift test --package-path Core` 驗證 Telemetry 與 Transcript/Hook 解析單元測試。
