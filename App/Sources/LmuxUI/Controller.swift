@@ -511,7 +511,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         reopenWindowCalls += 1
         hideAfterFullScreen = false  // reopened while leaving full screen to close: it stays
         guard !headless else { return }
-        let focusedInspector = visibleInspectorTerminal.flatMap { window.firstResponder === $0 ? $0 : nil }
+        let focusedInspector = focusedInspectorTerminal
         if window.isMiniaturized { window.deminiaturize(nil) }
         if !window.isVisible { window.makeKeyAndOrderFront(nil) }
         NSApp.activate(ignoringOtherApps: true)
@@ -837,7 +837,6 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     @discardableResult
     func insertWorkspace(_ pane: Pane, select: Bool) -> Workspace {
         let ws = Workspace(id: UUID().uuidString, accent: nextAccent(), root: SplitNode(pane: pane))
-        ws.startingDirectory = pane.cwd
         if let i = model.workspaces.firstIndex(where: { $0.id == model.selectedID }) {
             model.workspaces.insert(ws, at: i + 1)
         } else {
@@ -1035,7 +1034,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         guard let ws = pane.workspace, let node = ws.root.find(pane) else { return }
         if node.tabs.count > 1 { closeTab(pane, in: node); return }
         let prevFocused = ws.focusedPane
-        let focusedInspector = visibleInspectorTerminal.flatMap { window.firstResponder === $0 ? $0 : nil }
+        let focusedInspector = focusedInspectorTerminal
         ws.zoomedPane = nil  // closing while zoomed unzooms first, then closes as normal
         guard removeLeaf(node, in: ws, leaving: pane) || replaceLastPaneForInspector(in: ws) else {
             closeWorkspace(ws)
@@ -1045,12 +1044,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         ws.structureChanged()
         if ws === model.selected {
             rebuildContent()
-            if let focusedInspector, focusedInspector === visibleInspectorTerminal {
-                window.makeFirstResponder(focusedInspector)
-                refreshPaneChrome()
-            } else {
-                focusCurrent()
-            }
+            restoreFocusAfterCentralClose(focusedInspector)
             if ws.focusedPane !== prevFocused { activePaneDidChange(to: ws.focusedPane, in: ws) }
         }
         scheduleSave()
@@ -1216,6 +1210,15 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         if let s = pane.surface { return fr === s }
         if let preview = pane.preview { return (fr as? NSView)?.isDescendant(of: preview.webView) == true }
         return false
+    }
+
+    func restoreFocusAfterCentralClose(_ inspector: SurfaceView?) {
+        if let inspector, inspector === visibleInspectorTerminal {
+            window.makeFirstResponder(inspector)
+            refreshPaneChrome()
+        } else {
+            focusCurrent()
+        }
     }
 
     /// Give keyboard focus to the selected workspace's focused pane.
@@ -1661,7 +1664,14 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public func send(text: String, toPane id: String, token: String? = nil, peerPID: Int? = nil) -> SendResult {
         guard let p = panesByID[id] else { return .noSuchPane }
         if pane(token: token) == nil, !allowExternalSend { return .externalDenied }
-        if let caller = callerPane(token: token, peerPID: peerPID), caller !== p, !allowCrossPaneSend { return .crossPaneDenied }
+        if !allowCrossPaneSend {
+            if let caller = callerPane(token: token, peerPID: peerPID) {
+                if caller !== p { return .crossPaneDenied }
+            } else if let peerPID, peerPID > 0, let group = Self.terminalForegroundGroup(pid_t(peerPID)),
+                      model.workspaces.contains(where: { $0.inspectorTerminal?.foregroundPID == group }) {
+                return .crossPaneDenied
+            }
+        }
         // 預覽 tab 沒有終端機，不能打字進去（beat: preview-tab.feature）。
         guard let surface = p.surface else { return .notTerminal }
         // lmux is driving Claude Code's rewind menu there: typed text would land in it.

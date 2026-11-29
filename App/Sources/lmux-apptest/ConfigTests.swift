@@ -85,7 +85,7 @@ func writeCmuxFixture(_ home: URL) -> (sid: String, files: [URL]) {
             ["workspaceId": "WS-1", "customTitle": "auth fix", "currentDirectory": "/tmp",
              "layout": ["type": "pane", "pane": ["panelIds": ["P1"], "selectedPanelId": "P1"]],
              "panels": [panel("P1", "/tmp", claude: true)]],
-            ["workspaceId": "WS-2", "currentDirectory": "/usr", "customTitle": "build",
+            ["workspaceId": "WS-2", "currentDirectory": "/var", "customTitle": "build",
              "layout": ["type": "split", "split": ["orientation": "horizontal", "dividerPosition": 0.3,
                                                    "first": ["type": "pane", "pane": ["panelIds": ["P2"]]],
                                                    "second": ["type": "split", "split": ["orientation": "vertical",
@@ -281,6 +281,8 @@ func runSettings() async -> Int32 {
     let imported = c.model.workspaces.filter { $0.id.hasPrefix("cmux-") }
     r.check("…3 workspaces opened with their names and layouts", c.model.workspaces.count == n0 + 3 && imported.map(\.title).prefix(2) == ["auth fix", "build"]
             && imported[1].panes.count == 3 && imported[1].panes.map(\.cwd) == ["/usr", "/usr/bin", "/tmp"], imported.map(\.title).joined(separator: ","))
+    r.check("…the imported workspace retains its own directory when its panes start elsewhere",
+            imported.first(where: { $0.id == "cmux-WS-2" })?.startingDirectory == "/var")
     let claudePane = imported[0].panes[0]
     let typed = await sinks.wait(claudePane.id, contains: "claude --permission-mode auto --resume \(sid)", timeout: 5)
     r.check("…the Claude pane resumes: claude --permission-mode auto --resume <id>", claudePane.claudeSessionID == sid && typed,

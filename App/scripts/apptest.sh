@@ -442,6 +442,7 @@ run_inspector_terminal_suite() {
 }
 if [ "${1:-}" = "--inspector-terminal" ]; then
   run_inspector_terminal_suite "${@:2}"
+  windows_unseen || status=1
   exit "$status"
 fi
 if [ "${1:-}" = "--inspector-ask" ]; then

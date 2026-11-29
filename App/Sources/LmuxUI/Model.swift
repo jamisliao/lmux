@@ -547,11 +547,16 @@ public final class Workspace: Identifiable {
     /// until toggled back. Saved in layout.json, so a relaunch comes back zoomed.
     public var zoomedPane: Pane?
 
-    init(id: String, accent: Int, root: SplitNode) {
+    init(id: String, accent: Int, root: SplitNode, startingDirectory: String? = nil) {
         self.id = id
         self.accent = accent
         self.root = root
         structureChanged()
+        self.startingDirectory = ([startingDirectory].compactMap { $0 } + panes.compactMap { $0.surface == nil ? nil : $0.cwd })
+            .first { path in
+                var directory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+            }
     }
 
     func structureChanged() {

@@ -53,6 +53,19 @@ func runInspectorTerminalWindow() async -> Int32 {
         report.check("the central pane and Undo Send menu exist", false)
     }
 
+    if let central = workspace.focusedPane, let tab = controller.newTab(central, select: false) {
+        controller.window.makeFirstResponder(right)
+        controller.closePane(tab)
+        report.check("closing a background central tab preserves Inspector keyboard focus",
+                     controller.window.firstResponder === right && right.focused)
+    } else {
+        report.check("created a background central tab", false)
+    }
+
+    let closeItem = NSMenuItem(title: "", action: #selector(LmuxController.menuClosePane(_:)), keyEquivalent: "")
+    report.check("the close menu names its focused Inspector target",
+                 controller.validateMenuItem(closeItem) && closeItem.title == "Close Inspector Terminal")
+
     controller.window.makeFirstResponder(right)
     controller.windowShownOverride = false
     controller.windowDidMiniaturize(Notification(name: NSWindow.didMiniaturizeNotification, object: controller.window))
@@ -132,6 +145,7 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
                      controller.window.firstResponder === right)
         central.onUserInput = originalInput
     }
+    let busyGroup = right.foregroundPID
     if workspace.inspectorTerminal === right {
         do {
             let config = LmuxConfig.configFile
@@ -145,5 +159,10 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
             report.check("configured the isolated Ghostty confirmation opt-out", false, error.localizedDescription)
         }
     }
+    controller.requestCloseWorkspaces([workspace])
+    pane.view.overlay.card?.confirm.performClick()
+    let stopped = await inspectorTerminalWait { !ClaudeProcess.groupAlive(busyGroup) }
+    report.check("confirmed workspace close terminates the Inspector foreground job",
+                 nested && stopped && !controller.model.workspaces.contains { $0 === workspace })
     return finish(report, controller)
 }

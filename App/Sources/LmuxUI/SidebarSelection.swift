@@ -186,6 +186,10 @@ extension LmuxController: NSMenuItemValidation {
             if n == 0 { return false }
         }
         if item.action == #selector(menuClosePane(_:)) {
+            if inspectorTerminalHasFocus {
+                item.title = "Close Inspector Terminal"
+                return true
+            }
             item.title = multi ? closeTitle(count: n) : focusedLeafHasTabs ? "Close Tab" : "Close Pane"
             if n == 0 { return false }
         }
@@ -195,6 +199,7 @@ extension LmuxController: NSMenuItemValidation {
         if window?.firstResponder is NSText, let action = item.action, Self.terminalOnlyActions.contains(action) {
             return false
         }
+        if item.action == #selector(menuGhosttyBinding(_:)), inspectorTerminalHasFocus { return true }
         if model.selected?.focusedPane?.preview != nil, let action = item.action, Self.terminalOnlyActions.contains(action) {
             return false
         }

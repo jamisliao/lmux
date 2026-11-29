@@ -517,7 +517,8 @@ public enum CmuxImport {
                 n.leafPanes.contains { $0.id == id } || (n.children ?? []).contains { has($0, id) }
             }
             let focused = (w["focusedPanelId"] as? String).map { "cmux-" + $0 }.flatMap { has(root, $0) ? $0 : nil }
-            p.workspaces.append(LayoutFile.WorkspaceState(id: "cmux-" + wid, customTitle: title, accent: accent, focusedPane: focused, root: root))
+            p.workspaces.append(LayoutFile.WorkspaceState(id: "cmux-" + wid, customTitle: title, accent: accent, focusedPane: focused,
+                                                            startingDirectory: cwd, root: root))
             if wasSelected { p.selectedWorkspace = "cmux-" + wid }
         }
         let kindNames = ["browser": "browser", "markdown": "Markdown"]
@@ -664,7 +665,7 @@ extension LmuxController {
                 let state = resume ? w.root : CmuxImport.withoutSessions(w.root)
                 if state != w.root { sessionsLeft = true }
                 guard let root = buildNode(state) else { continue }
-                let ws = Workspace(id: w.id, accent: w.accent, root: root)
+                let ws = Workspace(id: w.id, accent: w.accent, root: root, startingDirectory: w.startingDirectory)
                 ws.customTitle = w.customTitle
                 if let f = w.focusedPane, let p = ws.panes.first(where: { $0.id == f }) { ws.focusedPane = p }
                 model.workspaces.append(ws)
