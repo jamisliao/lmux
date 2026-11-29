@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 import LmuxTerminal
 @testable import LmuxUI
 
@@ -72,10 +73,16 @@ func runInspectorTerminalWindow() async -> Int32 {
                  controller.window.firstResponder === right)
 
     controller.secureKeyboardEntry = true
-    controller.setAutomaticSecureInput(true, for: right)
-    controller.setAutomaticSecureInput(false, for: right)
+    var target = ghostty_target_s()
+    target.tag = GHOSTTY_TARGET_SURFACE
+    var action = ghostty_action_s()
+    action.tag = GHOSTTY_ACTION_SECURE_INPUT
+    action.action.secure_input = GHOSTTY_SECURE_INPUT_ON
+    let acceptedOn = controller.runtime.actionHandler?(target, action, right) == true && right.passwordInput
+    action.action.secure_input = GHOSTTY_SECURE_INPUT_OFF
+    let acceptedOff = controller.runtime.actionHandler?(target, action, right) == true && !right.passwordInput
     report.check("ending a password entry leaves manual Secure Keyboard Entry enabled",
-                 controller.secureKeyboardEntry && controller.wantsSecureInput)
+                 acceptedOn && acceptedOff && controller.secureKeyboardEntry && controller.wantsSecureInput)
     controller.secureKeyboardEntry = false
     if let central = workspace.focusedPane?.surface {
         controller.setAutomaticSecureInput(true, for: central)
@@ -86,6 +93,22 @@ func runInspectorTerminalWindow() async -> Int32 {
                      controller.wantsSecureInput && !controller.secureKeyboardEntry)
         controller.setAutomaticSecureInput(false, for: central)
     }
+
+    if let pane = workspace.focusedPane {
+        controller.assumeAppActive = true
+        controller.window.makeFirstResponder(right)
+        controller.notify(text: "Central pane alert", title: nil, paneID: pane.id)
+        report.check("Inspector focus leaves a central pane notification unread", pane.unread == 1)
+        controller.assumeAppActive = false
+    }
+    let other = controller.newWorkspace(select: false)
+    controller.setSelection([workspace.id, other.id], anchor: workspace.id)
+    controller.sidebarEscapeArmed = true
+    await click(right, at: NSPoint(x: 40, y: 40))
+    await type("\u{1b}", window: controller.window)
+    report.check("an Inspector click leaves Escape with the terminal and preserves sidebar selection",
+                 controller.window.firstResponder === right && controller.model.isMultiSelection)
+    controller.clearMultiSelection()
 
     controller.window.makeFirstResponder(right)
     controller.windowShownOverride = false
@@ -188,5 +211,24 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
     let stopped = await inspectorTerminalWait { !ClaudeProcess.groupAlive(busyGroup) }
     report.check("confirmed workspace close terminates the Inspector foreground job",
                  nested && stopped && !controller.model.workspaces.contains { $0 === workspace })
+
+    let workspaceToQuit = controller.newWorkspace()
+    controller.showInspectorTab(.preview)
+    controller.openInspectorTerminal(in: workspaceToQuit, command: "/bin/sh")
+    if let hidden = workspaceToQuit.inspectorTerminal {
+        let readyToQuit = await inspectorTerminalWait { hidden.foregroundPID > 0 }
+        let shell = hidden.foregroundPID
+        hidden.sendText("/bin/sleep 30\n")
+        let working = readyToQuit ? await inspectorTerminalWait {
+            hidden.foregroundPID > 0 && hidden.foregroundPID != shell
+        } : false
+        let job = hidden.foregroundPID
+        controller.shutdown()
+        let gone = await inspectorTerminalWait { !ClaudeProcess.groupAlive(job) }
+        report.check("shutdown frees a hidden Inspector surface and terminates its foreground job",
+                     working && gone && hidden.surface == nil && workspaceToQuit.inspectorTerminal == nil)
+    } else {
+        report.check("created the hidden Inspector for shutdown", false)
+    }
     return finish(report, controller)
 }
