@@ -22,8 +22,8 @@ findings:
   - { id: F14, severity: WARNING, dimension: 2, scenario: "中央終端機未回報目錄時從 workspace 的工作目錄開始", file: "App/Sources/LmuxUI/InspectorTerminal.swift:16", fix: "Use a terminal-reported working directory before falling back to the workspace and test a central pane whose launch directory differs.", status: fixed, reach: reachable }
   - { id: F15, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/LiquidGlass.swift:339", fix: "Diagnose and fix the missed titlebar double-click so the mounted chip triggers Rename in the full App regression.", status: fixed }
   - { id: F16, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:66", fix: "Trace and prevent the headless lmux-apptest window from entering a display, keeping the window watcher and full regression gate active.", status: fixed }
-  - { id: F17, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/ZoomClearReorder.swift:290", fix: "Trace the extra idle CPU after a sidebar drag and restore the existing CPU budget check in the full App run.", status: open }
-  - { id: F18, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:142", fix: "Trace the post-exit OSC 7501 completion and ensure it produces exactly one notification and preserves the expected cleanup state.", status: open }
+  - { id: F17, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/ZoomClearReorder.swift:290", fix: "Trace the extra idle CPU after a sidebar drag and restore the existing CPU budget check in the full App run.", status: fixed }
+  - { id: F18, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:142", fix: "Trace the post-exit OSC 7501 completion and ensure it produces exactly one notification and preserves the expected cleanup state.", status: fixed }
 ---
 
 # inspector-terminal 第 4 輪驗證
@@ -63,3 +63,10 @@ findings:
 第 4 輪結果為 `issues-found`。共用 `Controller.swift` 在本輪差異中，需要逐項重讀全部規格時可另跑 `/beat:verify inspector-terminal full`。
 
 開啟發現由上一輪驗證的 3 項增至 4 項。建議下一輪修正前複查 `8ad797f` 對共用視窗設定與測試的影響，目前尚無證據將兩項回歸失敗歸因於該提交。完成待修項目後，建議將共用測試穩定性與 Inspector 功能變更分開追蹤。
+
+## F17、F18 修正
+
+- **F17** 側欄拖曳 CPU 測試在兩次取樣前等候排程的版面存檔完成。新增的前置條件在舊版兩次都失敗，顯示原本可能把存檔計入閒置耗用。修正後專項 75/75，拖曳前 0.32%、拖曳後 0.38%。原有 CPU、CVDisplayLink 門檻與取樣時長照常執行。原始 1.18% 超標未在隔離基線重現。
+- **F18** 測試保留已退出但尚未回收的程序群組成員。舊版在 shell 恢復前景後拒絕緩衝的 `done`，狀態仍是 running 且沒有通知，重現四項失敗。修正後以程序群組快照辨識仍在執行或暫停的成員，查詢失敗或資料不完整時保守視為群組仍存活。OSC 7501 專項 84/84，完成通知恰好一次，清理與暫停程序檢查通過。
+
+以獨立 `TMPDIR` 執行完整 `App/scripts/apptest.sh`，退出碼為 0。側欄拖曳前後閒置 CPU 分別為 0.53% 和 0.64%。OSC 7501 84/84，退出後的 `done` 發出一次通知。Inspector Terminal 135/135、GPU 25/25、相容性 93/93，以及視窗隔離、暫存目錄和 shell 歷史檢查均通過。
