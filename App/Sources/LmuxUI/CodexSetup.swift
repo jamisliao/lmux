@@ -52,10 +52,12 @@ extension LmuxController {
             }
             return
         }
-        guard !defaults.bool(forKey: CodexHooksSetup.onboardingDoneKey), CodexHookInstaller.isInstalled() else { return }
+        guard !defaults.bool(forKey: CodexHooksSetup.onboardingDoneKey), CodexHookInstaller.isInstalled() else {
+            return offerAgyHooksIfNeeded()
+        }
         if CodexHooksSetup.isInstalled(hooksPath: path) {
             defaults.set(true, forKey: CodexHooksSetup.onboardingDoneKey)
-            return
+            return offerAgyHooksIfNeeded()
         }
         presentWhenWindowIsUp { $0.presentHooksSheet(install: true, firstRun: true, agent: .codex) }
     }
@@ -85,15 +87,26 @@ extension LmuxController {
     /// likely they were never trusted ("Continue without trusting"). Say so once per launch (also
     /// for a Codex session lmux resumed: it has a session id before any hook),
     /// in that pane. One delayed check; nothing is polled.
-    func noticeCodexStarting(_ pane: Pane, title: String) {
-        guard !codexHintShown, codexHookEvents == 0, codexHintWork == nil, !pane.runsClaude || pane.runsCodex,
-              title.split(separator: " ").first.map({ ($0 as NSString).lastPathComponent == "codex" }) == true else { return }
+    func noticeCodexStarting(_ pane: Pane, title: String, launchRetries: Int = 0) {
+        guard title.split(separator: " ").first.map({ ($0 as NSString).lastPathComponent == "codex" }) == true else { return }
+        scheduleCodexHint(pane, delay: codexHintDelay, launchRetries: launchRetries)
+    }
+
+    private func scheduleCodexHint(_ pane: Pane, delay: TimeInterval, launchRetries: Int) {
+        guard !codexHintShown, codexHookEvents == 0, codexHintWork == nil, !pane.runsClaude || pane.runsCodex else { return }
         let work = DispatchWorkItem { [weak self, weak pane] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.codexHintWork = nil
-                guard let pane, !self.codexHintShown, self.codexHookEvents == 0, !pane.runsClaude || pane.runsCodex,
-                      self.runningProcess(pane) != nil else { return }
+                guard let pane, self.pane(id: pane.id) === pane,
+                      !self.codexHintShown, self.codexHookEvents == 0, !pane.runsClaude || pane.runsCodex else { return }
+                guard self.runningProcess(pane) != nil else {
+                    // A restored shell may still be booting before typing `codex resume`: wait while relaunching.
+                    if launchRetries > 0, pane.relaunchingSessionID != nil {
+                        self.scheduleCodexHint(pane, delay: min(self.codexHintDelay, 1.0), launchRetries: launchRetries - 1)
+                    }
+                    return
+                }
                 let text: String
                 switch CodexHooksSetup.trust() {
                 case .notInstalled:
@@ -111,6 +124,6 @@ extension LmuxController {
             }
         }
         codexHintWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + codexHintDelay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 }

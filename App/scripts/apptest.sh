@@ -36,11 +36,14 @@ T="$(mktemp -d /tmp/lmux-apptest.XXXXXX)"
 # non-zero wait is expected.)
 trap 'rc=$? ln=$LINENO cmd=$BASH_COMMAND; [[ $- == *e* ]] && echo "FAIL  [harness] apptest.sh line $ln: \"$cmd\" exited $rc"' ERR
 trap 'st=$?; rm -rf "$T" || echo "FAIL  [harness] cleanup: rm -rf $T exited $?"; [ "$st" = 0 ] || echo "INFO  [harness] apptest.sh exits $st"' EXIT
-mkdir -p "$T/bin" "$T/sink" "$T/state" "$T/tmp"
-# Panes that run a shell get an isolated zsh (temp ZDOTDIR and HISTFILE), never the user's.
+mkdir -p "$T/bin" "$T/sink" "$T/state" "$T/tmp" "$T/home"
+# Child processes use a private home. Watch its default zsh history path for
+# fallbacks so concurrent interactive shells cannot contaminate this assertion.
 source "$APP_DIR/scripts/isolated-shell.sh"
+LMUX_HOOK_BIN="$(cd ../Core && swift build --show-bin-path)/lmux-hook"
+export HOME="$T/home" CFFIXED_USER_HOME="$T/home"
 HIST0="$(history_stamp)"
-lmux_isolated_shell "$T/shell"
+lmux_isolated_shell "$T/shell" "$HOME"
 # The harness's own temp files (pasted images, diffs, config snippets) go in the run dir.
 ORIG_TMP="${TMPDIR:-/tmp}"
 before_tmp="$(ls -d "$ORIG_TMP"/lmux-* 2>/dev/null | sort || true)"
@@ -72,13 +75,13 @@ windows_unseen() {
   echo "PASS  [hygiene] no window of this run on any display, no test process in the Dock / ⌘Tab (polled every 50 ms)"
 }
 history_unchanged() {
-  # No pane of this run may have written the user's shell history.
+  # A child that falls back to default zsh history writes inside the fixture home.
   local now; now="$(history_stamp)"
-  if [ "$now" != "$HIST0" ]; then echo "FAIL  [hygiene] ~/.zsh_history changed during the run ($HIST0 -> $now)"; return 1; fi
-  echo "PASS  [hygiene] ~/.zsh_history untouched (size/mtime $now)"
+  if [ "$now" != "$HIST0" ]; then echo "FAIL  [hygiene] fixture ~/.zsh_history changed during the run ($HIST0 -> $now)"; return 1; fi
+  echo "PASS  [hygiene] fixture ~/.zsh_history untouched (size/mtime $now)"
 }
 cp "$BIN/lmux-cli" "$T/bin/lmux"
-cp "$(cd ../Core && swift build --show-bin-path)/lmux-hook" "$T/bin/lmux-hook"
+cp "$LMUX_HOOK_BIN" "$T/bin/lmux-hook"
 cat > "$T/sink.sh" <<'SINK'
 #!/bin/sh
 # Pane stand-in: raw pty, everything the terminal writes lands in a file named by LMUX_PANE_ID.
@@ -94,6 +97,7 @@ export LMUX_HEADLESS=1 LMUX_STATE_DIR="$T/state" LMUX_BIN_DIR="$T/bin" LMUX_SINK
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts" LMUX_SCRIPTS_DIR="$APP_DIR/scripts"
 export CLAUDE_CONFIG_DIR="$T/claude"   # never the real ~/.claude
 export CODEX_HOME="$T/codex" LMUX_CODEX_HOME="$T/codex"   # never the real ~/.codex
+export LMUX_AGY_HOOKS_PATH="$T/agy-hooks.json"        # never the real ~/.gemini/config/hooks.json
 export LMUX_CONFIG_FILE="$T/lmux-config"   # never the real ~/.config/lmux/config
 export LMUX_CMUX_HOME="$T/no-cmux"         # cmux import reads only fixtures, never the real cmux
 export LMUX_ALLOW_EXTERNAL_SEND=1          # the harness drives panes with `lmux send` from outside (security.swift turns it off)
@@ -347,6 +351,10 @@ LMUX_STATE_DIR="$T/agents" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --
 mkdir -p "$T/codex-state"
 LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex 2>/dev/null | filter || phase_failed $?
 LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex-restore 2>/dev/null | filter || phase_failed $?
+# Antigravity (agy CLI): safe resume, setup, runtime isolation, UI routing, and restore.
+mkdir -p "$T/agy-state"
+LMUX_STATE_DIR="$T/agy-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --agy 2>/dev/null | filter || phase_failed $?
+LMUX_STATE_DIR="$T/agy-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --agy-restore 2>/dev/null | filter || phase_failed $?
 # Security: pane tokens on both sockets, external send off by default, typed commands, transcript
 # paths, the state dir, link labels, socket read caps.
 mkdir -p "$T/security"
@@ -373,7 +381,7 @@ LMUX_STATE_DIR="$T/newuser" XDG_CONFIG_HOME="$T/xdg" "$BIN/lmux-apptest" --newus
 # Status vs pending work, drag + selection change): a real isolated zsh with a fake claude / codex
 # first on its PATH (the phase writes them), so a resumed session never starts a real agent.
 mkdir -p "$T/regress/state" "$T/regress/fakebin"
-( lmux_isolated_shell "$T/regress/shell"
+( lmux_isolated_shell "$T/regress/shell" "$HOME"
   echo "PATH='$T/regress/fakebin':\$PATH" >> "$T/regress/shell/zdot/.zshrc"
   LMUX_STATE_DIR="$T/regress/state" LMUX_QA_FAKEBIN="$T/regress/fakebin" \
     GHOSTTY_RESOURCES_DIR="$APP_DIR/../vendor/ghostty/zig-out/share/ghostty" \
@@ -452,7 +460,10 @@ fi
 rm -f "$T/sink/race.pids"
 if [ "${1:-}" = "--quick" ]; then leftovers || status=1; history_unchanged || status=1; windows_unseen || status=1; exit $status; fi
 rm -f "$T/sink/"*
-LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --restore 2>/dev/null | filter || phase_failed $?
+# The restore fixture seeds these keys through the hook, so strip any inherited copies.
+LMUX_PANE_COMMAND="$T/sink.sh" /usr/bin/env \
+  -u ANTHROPIC_CUSTOM_HEADERS -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR_X \
+  "$BIN/lmux-apptest" --restore 2>/dev/null | filter || phase_failed $?
 # A fresh process (no panes left over from the run above), so its memory is the app's.
 mkdir -p "$T/big"
 LMUX_STATE_DIR="$T/big" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --big 2>/dev/null | filter || phase_failed $?

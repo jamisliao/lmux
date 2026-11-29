@@ -144,7 +144,8 @@ public struct PaneAgent: Sendable, Equatable {
             return AgentTransition(from: from, to: state, alert: nil, notify: nil)
         }
         // 回合或 session 換了：記住的狀態作廢（之後才到的結束回報不再改變狀態）。
-        if !e.isSubagent, [.userPromptSubmit, .stop, .stopFailure, .interrupt, .sessionStart, .sessionEnd].contains(e.kind) {
+        let newAgyTurn = e.kind == .preInvocation && (state == .idle || state == .done || e.invocationNum == 0)
+        if !e.isSubagent, [.userPromptSubmit, .stop, .stopFailure, .interrupt, .sessionStart, .sessionEnd].contains(e.kind) || newAgyTurn {
             stateBeforeCompaction = nil
         }
 
@@ -154,6 +155,20 @@ public struct PaneAgent: Sendable, Equatable {
             if e.source != "compact" { reset() }
         case .sessionEnd:
             reset()
+        case .preInvocation:
+            guard !e.isSubagent else { break }
+            if state == .idle || state == .done || e.invocationNum == 0 {
+                state = .running
+                blockingAgent = nil
+                if !awaitingBackgroundSubagents { activeSubagents.removeAll() }
+                awaitingBackgroundSubagents = false
+                clearUsageLimit()
+                toolStream.recordTurn()
+            } else if case .needsInput = state {
+                resumeIfBlockedBy(agent)
+            }
+        case .postInvocation:
+            break
         case .userPromptSubmit:
             state = .running
             blockingAgent = nil
@@ -161,8 +176,10 @@ public struct PaneAgent: Sendable, Equatable {
             if !awaitingBackgroundSubagents { activeSubagents.removeAll() }
             awaitingBackgroundSubagents = false
         case .preToolUse:
-            if !e.isSubagent, e.toolName == "AskUserQuestion" {
+            if !e.isSubagent, e.toolName == "AskUserQuestion" || e.toolName == "ask_question" {
                 needInput(.question, nil)
+            } else if !e.isSubagent, e.toolName == "ask_permission" {
+                needInput(.permission, nil)
             } else if !e.isSubagent, e.toolName == "ExitPlanMode" {
                 needInput(.planApproval, nil)
             } else if case .needsInput = state {
@@ -226,6 +243,13 @@ public struct PaneAgent: Sendable, Equatable {
                 activeSubagents = Set(ids.prefix(Self.subagentCap))
                 awaitingBackgroundSubagents = true
                 if case .needsInput = state { break }  // a background subagent's dialog is still up
+                blockingAgent = nil
+                state = .running
+                break
+            }
+            if e.fullyIdle == false {
+                // Antigravity: active background commands or async tasks are still running.
+                if case .needsInput = state { break }
                 blockingAgent = nil
                 state = .running
                 break

@@ -653,8 +653,9 @@ func runCompat() async -> Int32 {
             await step("⌃⌘]", "]", 30, [.command, .control]) { c.model.selected === ws }
             let t0 = ws.focusedPane
             await step("⌘T", "t", 17, [.command]) { ws.focusedPane !== t0 && ws.root.find(t0!)?.tabs.count == 2 }
+            let t1 = ws.focusedPane
             await step("⇧⌘[", "{", 33, [.command, .shift]) { ws.focusedPane === t0 }
-            await step("⇧⌘]", "}", 30, [.command, .shift]) { ws.focusedPane !== t0 }
+            await step("⇧⌘]", "}", 30, [.command, .shift]) { ws.focusedPane === t1 }
             await step("⌘9", "9", 25, [.command]) { c.model.selected === c.model.workspaces.last }
             let sb = c.model.sidebarVisible
             await step("⌃⌘S", "s", 1, [.command, .control]) { c.model.sidebarVisible != sb }
@@ -747,12 +748,6 @@ func runCompat() async -> Int32 {
             await sleepMs(30)
             names.append(name)
             if hits.items.count != 1 || hits.items.first !== i {
-                // ⇧ + a non-letter ("]" for ⇧⌘]) never matches from the menu, with any source: the key
-                // arrives as "}". In a pane Ghostty's binding takes it; elsewhere it's a known gap.
-                if shift, !key.isLetter, typed != i.keyEquivalent {
-                    print("NOTE  [imecmd] \(name) \(i.title): the menu can't match it (arrives as \(typed)); works in a pane (Ghostty binding)")
-                    continue
-                }
                 bad.append("\(name) \(i.title) -> \(hits.items.map(\.title))")
             }
         }

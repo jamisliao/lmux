@@ -208,7 +208,7 @@ extension LmuxController {
     // MARK: - Confirm card
 
     func requestRewind(_ pane: Pane, turnIndex: Int, edit: Bool) {
-        guard !pane.runsCodex, !pane.busy, let turn = pane.hover.turns.first(where: { $0.index == turnIndex }) else { return }
+        guard pane.agentKind == .claude, !pane.busy, let turn = pane.hover.turns.first(where: { $0.index == turnIndex }) else { return }
         if turn.beforeCompaction {
             showNote(pane, Self.compactedNote,
                      symbol: "exclamationmark.triangle", color: T.Colors.stateFailed.nsColor)
@@ -275,7 +275,7 @@ extension LmuxController {
     @discardableResult
     func rewind(_ pane: Pane, turnUuid: String, mode: RewindMode, restoreCode: Bool = false) async -> RewindOutcome {
         guard !pane.busy else { return .failed("busy") }
-        guard !pane.runsCodex else { return .failed("rewind is Claude Code only") }
+        guard pane.agentKind == .claude else { return .failed("rewind is Claude Code only") }
         guard pane.claudeSessionID != nil else { return .failed("no Claude session in this pane") }
         // Not busy again until `finishRewind`.
         pane.busy = true

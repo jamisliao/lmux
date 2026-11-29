@@ -179,6 +179,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         set { model.reduceMotionOverride = newValue }
     }
     var settingsModel: SettingsModel?
+    /// Hosts the hooks confirmation offscreen in App tests.
+    var headlessHooksSheetPresenter: ((HooksSheetView?) -> Void)?
     /// The cmux import sheet's model (headless: built, never shown) and the window frame it applied.
     var cmuxImportModel: CmuxImportModel?
     public internal(set) var importedWindowFrame: NSRect?
@@ -553,7 +555,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             guard clean != pane.title else { return }
             pane.title = clean
             pane.foregroundCache = nil
-            pane.programArgv = nil  // (`exec` keeps the job: look at it again)
+            self.invalidateProgramArgv(pane)  // (`exec` keeps the job: look at it again)
             self.checkClaudeStillRunning(pane)
             self.noticeCodexStarting(pane, title: clean)
             self.considerHooksHint(pane)
@@ -726,7 +728,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         interruptChecks[pane.id] = nil
         transcriptReads[pane.id] = nil
         pane.programExitWatch?.cancel()
-        pane.programArgvWatch?.cancel()
+        invalidateProgramArgv(pane)
         panesByID[pane.id] = nil
         model.askStore.markPaneClosed(pane.id)
         scheduleWaitCheck()  // (a wait on it, or on its workspace, may be over: target gone)
@@ -1669,12 +1671,16 @@ public final class LmuxWindow: NSWindow {
         if let menu = NSApp.mainMenu, menu.performKeyEquivalent(with: event) { return true }
         // A non-Latin input source (Korean 2-Set: ⌃⌘S is "ㄴ" ignoring modifiers): menus match ⌃/⌥ shortcuts
         // on that character and miss. Try the same key as the ASCII-capable layout types it.
-        if let latin = Self.asciiEquivalent(event), let menu = NSApp.mainMenu {
+        let latin = Self.asciiEquivalent(event)
+        if let latin, let menu = NSApp.mainMenu {
             if menu.performKeyEquivalent(with: latin) { return true }
         }
+        // Shifted non-letter shortcuts (e.g. ⇧⌘[ arrives as "{", while the menu binds "[" + Shift).
+        // Dispatch by exact modifier mask rather than performKeyEquivalent, which strips Shift on punctuation.
+        if let menu = NSApp.mainMenu, Self.performUnshiftedMenuKeyEquivalent(with: event, in: menu) { return true }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
-        let asciiChars = Self.asciiEquivalent(event)?.charactersIgnoringModifiers?.lowercased() ?? chars
+        let asciiChars = latin?.charactersIgnoringModifiers?.lowercased() ?? chars
         if flags == .command && (chars == "b" || asciiChars == "b"),
            controller?.settings.shortcuts["toggleSidebar"] == nil {
             if !(firstResponder is NSText) {
@@ -1685,6 +1691,22 @@ public final class LmuxWindow: NSWindow {
         return false
     }
 
+    static func asciiKeyString(keyCode: UInt16, shift: Bool) -> String? {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { raw -> String? in
+            guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
+            var dead: UInt32 = 0, len = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            let mods: UInt32 = shift ? UInt32(shiftKey >> 8) & 0xFF : 0
+            guard UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
+                                 OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &len, &chars) == noErr, len > 0
+            else { return nil }
+            return String(utf16CodeUnits: chars, count: len)
+        }
+    }
+
     /// The event re-typed on the ASCII-capable layout, for a ⌘ key (every lmux shortcut needing this
     /// pairs ⌃/⌥ with ⌘) whose character isn't ASCII; else nil. Command-less, so a bare Control or
     /// Option combo (Ctrl+C with a Korean source, say) never reaches `NSMenu.performKeyEquivalent` and
@@ -1692,26 +1714,42 @@ public final class LmuxWindow: NSWindow {
     static func asciiEquivalent(_ event: NSEvent) -> NSEvent? {
         guard event.type == .keyDown, event.modifierFlags.contains(.command),
               let ign = event.charactersIgnoringModifiers, !ign.isEmpty, !ign.unicodeScalars.allSatisfy(\.isASCII),
-              let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
-        func type(_ shift: Bool) -> String? {
-            data.withUnsafeBytes { raw -> String? in
-                guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
-                var dead: UInt32 = 0, len = 0
-                var chars = [UniChar](repeating: 0, count: 4)
-                let mods: UInt32 = shift ? UInt32(shiftKey >> 8) & 0xFF : 0
-                guard UCKeyTranslate(layout, event.keyCode, UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
-                                     OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &len, &chars) == noErr, len > 0
-                else { return nil }
-                return String(utf16CodeUnits: chars, count: len)
-            }
-        }
-        guard let plain = type(event.modifierFlags.contains(.shift)), plain.unicodeScalars.allSatisfy(\.isASCII) else { return nil }
+              let plain = asciiKeyString(keyCode: event.keyCode, shift: event.modifierFlags.contains(.shift)),
+              plain.unicodeScalars.allSatisfy(\.isASCII) else { return nil }
         let chars = event.modifierFlags.contains(.control) || event.modifierFlags.contains(.command) ? plain : (event.characters ?? plain)
         return NSEvent.keyEvent(with: .keyDown, location: event.locationInWindow, modifierFlags: event.modifierFlags,
                                 timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil, characters: chars,
                                 charactersIgnoringModifiers: plain, isARepeat: event.isARepeat, keyCode: event.keyCode)
+    }
+
+    /// Dispatches a shifted ⌘ non-letter shortcut to the menu item whose unshifted ASCII character
+    /// and full modifier mask match `event`.
+    static func performUnshiftedMenuKeyEquivalent(with event: NSEvent, in menu: NSMenu) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.contains(.command),
+              event.modifierFlags.contains(.shift),
+              let ign = event.charactersIgnoringModifiers,
+              let plain = asciiKeyString(keyCode: event.keyCode, shift: false),
+              plain != ign,
+              plain.unicodeScalars.allSatisfy({ $0.isASCII && !$0.properties.isAlphabetic }) else { return false }
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        return dispatchMenuItem(matching: plain, modifiers: mods, in: menu)
+    }
+
+    private static func dispatchMenuItem(matching key: String, modifiers: NSEvent.ModifierFlags, in menu: NSMenu) -> Bool {
+        menu.update()
+        let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+        for item in menu.items {
+            guard !item.isHidden, item.isEnabled else { continue }
+            if let sub = item.submenu, dispatchMenuItem(matching: key, modifiers: modifiers, in: sub) {
+                return true
+            }
+            guard item.keyEquivalent == key,
+                  item.keyEquivalentModifierMask.intersection(relevant) == modifiers,
+                  let action = item.action else { continue }
+            if NSApp.sendAction(action, to: item.target, from: item) { return true }
+        }
+        return false
     }
 
     /// Headless: stay off screen (AppKit pulls titled windows onto a display when ordered in).
