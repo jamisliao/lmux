@@ -190,6 +190,8 @@ func runRegressions() async -> Int32 {
             c.actionLog.suffix(3).joined(separator: "; "))
     r.check("…not \"Couldn't find that message\"", !(up.view.overlay.toast?.text.string ?? "").contains("Couldn’t find"))
     _ = await task.value
+    c.closeWorkspace(uw)
+    try? FileManager.default.removeItem(at: dir)
 
     // ------------------------------------------------------------- Clear Status and pending work
     r.section = "clear status: pending"

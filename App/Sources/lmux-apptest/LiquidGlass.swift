@@ -297,48 +297,54 @@ func runLiquidGlass() async -> Int32 {
                 && !c.root.rightClusterHost.frame.isEmpty
                 && c.root.chipState.workspace?.title == "lmux-app")
 
-        // F4 regression: empty ContentHeaderView double-click routes to TitlebarDragView zoom instead of promptRename,
-        // while double-clicking mounted TitlebarCenterChip triggers promptRename.
-        var renamePromptCount = 0
-        c.renamePromptTap = { _ in renamePromptCount += 1 }
+        // Route both targets through the window, as AppKit does for a mouse event.
+        var renameRequests: [String] = []
+        c.renamePromptTap = { renameRequests.append($0.id) }
         defer { c.renamePromptTap = nil }
-        let zoomBeforeHeaderDbl = w.isZoomed
-        let dblAction = TitlebarDragView.titlebarDoubleClickAction(.standard)
-        let headerPt = c.root.header.convert(NSPoint(x: c.root.header.title.frame.midX, y: c.root.header.bounds.midY), to: nil)
-        let dblEv = NSEvent.mouseEvent(with: .leftMouseDown, location: headerPt, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 77, clickCount: 2, pressure: 1)!
-        c.root.header.mouseDown(with: dblEv)
-        let countAfterHeaderDbl = renamePromptCount
-        let chipWinPt = c.root.centerChipHost.convert(NSPoint(x: c.root.centerChipHost.bounds.midX, y: c.root.centerChipHost.bounds.midY), to: nil)
-        for clickCnt in [1, 2] {
-            for evType in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let chipEv = NSEvent.mouseEvent(
-                    with: evType,
-                    location: chipWinPt,
-                    modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: w.windowNumber,
-                    context: nil,
-                    eventNumber: 78 + clickCnt,
-                    clickCount: clickCnt,
-                    pressure: evType == .leftMouseUp ? 0 : 1
-                )!
-                if let delivered = SyntheticEvents.roundTrip(chipEv, mask: [.leftMouseDown, .leftMouseUp], drop: MouseQueue.simulateDrop) {
-                    w.sendEvent(delivered)
-                } else {
-                    w.sendEvent(chipEv)
-                }
+        let frameView = w.contentView?.superview
+        func press(at point: NSPoint, clickCount: Int) async {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: w.windowNumber, context: nil, eventNumber: 0,
+                                               clickCount: clickCount, pressure: type == .leftMouseUp ? 0 : 1)!
+                let queued = SyntheticEvents.roundTrip(event, mask: [.leftMouseDown, .leftMouseUp], drop: MouseQueue.simulateDrop)
+                w.sendEvent(queued ?? event)
                 await sleepMs(20)
             }
         }
-        await sleepMs(80)
-        if w.isZoomed != zoomBeforeHeaderDbl && (dblAction == "Maximize" || dblAction == "Fill") {
-            w.performZoom(nil)
-        } else if w.isMiniaturized {
-            w.deminiaturize(nil)
+        let header = c.root.header
+        let headerPoint = header.convert(NSPoint(x: header.title.frame.midX, y: header.bounds.midY), to: nil)
+        let headerHit = frameView?.hitTest(headerPoint) === header
+        await press(at: headerPoint, clickCount: 2)
+        let headerCount = renameRequests.count
+
+        let chip = c.root.centerChipHost
+        var settledCenter: NSPoint?
+        let centerHit = await waitFor(2) {
+            frameView?.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            let center = chip.convert(NSPoint(x: chip.bounds.midX, y: chip.bounds.midY), to: nil)
+            guard chip.window === w, c.root.chipState.renderedPillWidth > 1,
+                  frameView?.hitTest(center)?.isDescendant(of: chip) == true else {
+                settledCenter = nil
+                return false
+            }
+            let stable = center == settledCenter
+            settledCenter = center
+            return stable
         }
-        r.check("ContentHeaderView invisible title double-click no longer traps clicks and mounted TitlebarCenterChip double-click triggers rename",
-                countAfterHeaderDbl == 0 && renamePromptCount == 1,
-                "headerCount=\(countAfterHeaderDbl) chipCount=\(renamePromptCount)")
+        var singleClickCount = headerCount
+        if centerHit, let settledCenter {
+            await press(at: settledCenter, clickCount: 1)
+            singleClickCount = renameRequests.count
+            await press(at: settledCenter, clickCount: 2)
+        }
+        _ = await waitFor(1) { renameRequests.count > singleClickCount }
+        await sleepMs(80)
+        r.check("blank titlebar double-click passes through the hidden title and the mounted capsule requests one rename",
+                headerHit && centerHit && headerCount == 0 && singleClickCount == 0 && renameRequests == [wsTitle.id],
+                "headerHit=\(headerHit) centerHit=\(centerHit) headerCount=\(headerCount) singleCount=\(singleClickCount) renameCount=\(renameRequests.count)")
 
         let savedTitleForChip = c.model.selected?.customTitle
         c.model.selected?.customTitle = "hi"

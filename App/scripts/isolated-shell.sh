@@ -2,10 +2,11 @@
 # panes never start the user's login shell with their rc files and real history. A run
 # used to append its test commands (and every `exit`) to ~/.zsh_history.
 #
-#   lmux_isolated_shell DIR
+#   lmux_isolated_shell DIR [HOME]
 #     writes DIR/pane-shell (zsh, ZDOTDIR=DIR/zdot whose .zshrc only sets HISTFILE inside DIR,
 #     a plain prompt and Ghostty's shell integration) and exports LMUX_PANE_COMMAND to it,
 #     plus SHELL_SESSIONS_DISABLE=1 (no ~/.zsh_sessions) and HISTFILE for other shell subprocesses.
+#     An optional fixture HOME is restored inside the pane after login(1).
 #   lmux_history_write_guard WRAPPER [HISTORY [CANARY]]
 #     creates a wrapper that blocks writes to HISTORY and exports LMUX_TEST_HISTORY_GUARD.
 #   history_stamp
@@ -13,12 +14,14 @@
 
 lmux_isolated_shell() {
   local d="$1"
+  local fixture_home="${2:-}"
   # Ghostty starts commands through a noninteractive Bash before running the fixture.
   unset BASH_ENV ENV
   mkdir -p "$d/zdot"
   : > "$d/zsh_history"
   cat > "$d/zdot/.zshenv" <<ENV
 export HISTFILE='$d/zsh_history'
+export SAVEHIST=0
 export SHELL_SESSIONS_DISABLE=1
 ENV
   cat > "$d/zdot/.zshrc" <<RC
@@ -33,13 +36,18 @@ RC
   # Ghostty starts the pane through login(1), which keeps the environment but not every
   # variable a shell reads early: the isolation is set again right here.
   # macOS's global zshrc rewrites HISTFILE. Use only the generated startup files.
-  cat > "$d/pane-shell" <<SH
-#!/bin/sh
+  {
+    echo '#!/bin/sh'
+    if [ -n "$fixture_home" ]; then
+      printf 'export HOME=%q CFFIXED_USER_HOME=%q\n' "$fixture_home" "$fixture_home"
+    fi
+    cat <<SH
 export ZDOTDIR='$d/zdot' HISTFILE='$d/zsh_history' SHELL_SESSIONS_DISABLE=1
 exec /bin/zsh -d "\$@"
 SH
+  } > "$d/pane-shell"
   chmod +x "$d/pane-shell"
-  export LMUX_PANE_COMMAND="$d/pane-shell" SHELL_SESSIONS_DISABLE=1 HISTFILE="$d/zsh_history"
+  export LMUX_PANE_COMMAND="$d/pane-shell" ZDOTDIR="$d/zdot" SHELL_SESSIONS_DISABLE=1 HISTFILE="$d/zsh_history"
 }
 
 # Ghostty starts login(1) before the pane command. Run the guard inside that command.
