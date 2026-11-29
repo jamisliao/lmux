@@ -217,7 +217,8 @@ func runInspectorTerminalLifecycle(_ controller: LmuxController, _ report: Repor
     report.check("⌃⌘T opens and focuses the Inspector terminal at narrow width",
                  openedByKeyboard && workspace.inspectorTerminal !== new && workspace.focusedPane === pane)
     if openedByKeyboard, let shell = workspace.inspectorTerminal {
-        shell.sendText("exit\n")
+        // Ghostty retains the surface to show an error when a command exits too early.
+        shell.sendText("/bin/sleep 1; exit\n")
         let exited = await inspectorTerminalWait { workspace.inspectorTerminal == nil && shell.surface == nil }
         report.check("a shell exit frees the Inspector and returns keyboard focus to the central terminal",
                      exited && controller.window.firstResponder === pane.surface)
