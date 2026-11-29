@@ -284,6 +284,8 @@ import Testing
         ("/bin/zsh", ".zshrc", nestedHeredocBeforeSource),
         ("/bin/zsh", ".zshrc", ansiQuoteBeforeSource),
         ("/bin/bash", ".bash_profile", ansiQuoteBeforeSource),
+        ("/bin/zsh", ".zshrc", ansiHeredocBeforeSource),
+        ("/bin/bash", ".bash_profile", ansiHeredocBeforeSource),
     ]
 
     @Test(arguments: ShellStartupInstallerTests.sourcedClaudeCases)
@@ -346,21 +348,42 @@ import Testing
     # all's well
     """#
 
+    private static let ansiHeredocBeforeSource = #"""
+    EOF=:
+    cat <<$'EOF' >/dev/null
+    text
+    EOF
+    source "$HOME/.claude-functions"
+    $EOF
+    """#
+
+    private static let firstInstallStartupCases: [(String, String)] = [
+        (#"label=$'it\'s valid'"#, "it's valid"),
+        (#"label=$(printf %s ${missing:-a<<b})"#, "a<<b"),
+        (#"label=$(printf %s "${missing:-${other:-a<<b}}")"#, "a<<b"),
+        ("label=$(\n  cat <<$'EOF'\ntext\nEOF\n)", "text"),
+        ("label=$(\n" + #"  cat <<E$'\x4f'F"# + "\ntext\nEOF\n)", "text"),
+    ]
+
     // @feature: session-scoped-hooks.feature
     // @scenario: lmux-hook 指令列安裝採用同一套行為
-    @Test(arguments: [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bash_profile")])
-    func firstInstallPreservesANSIQuotedStartup(shell: String, startup: String) throws {
+    @Test(arguments: [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bash_profile")],
+          ShellStartupInstallerTests.firstInstallStartupCases)
+    func firstInstallPreservesShellExpansions(shell: (String, String), fixture: (String, String)) throws {
+        let (shellPath, startup) = shell
+        let (code, expected) = fixture
         let home = try home()
         let rc = home.appendingPathComponent(startup)
         let settings = home.appendingPathComponent("settings.json")
-        let original = #"label=$'it\'s valid'"# + "\n"
+        let original = code + "\n"
         try Data(original.utf8).write(to: rc)
-        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
+        #expect(try startupOutput(shell: shellPath, rc: rc, command: #"printf '%s' "$label""#) == expected)
+        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: shellPath,
                                                               settingsPath: settings.path, pristineDirectory: nil)
         #expect(changes.map(\.path) == [rc.path])
         for change in changes { try ShellStartupInstaller.apply(change, pristineDirectory: nil) }
         #expect(try String(contentsOf: rc, encoding: .utf8).hasPrefix(original))
-        #expect(try startupOutput(shell: shell, rc: rc, command: #"printf '%s' "$label""#) == "it's valid")
+        #expect(try startupOutput(shell: shellPath, rc: rc, command: #"printf '%s' "$label""#) == expected)
     }
 
     private func startupOutput(shell: String, rc: URL, command: String) throws -> String {

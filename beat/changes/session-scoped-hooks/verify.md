@@ -1,10 +1,10 @@
 ---
 change: session-scoped-hooks
 date: 2026-11-29
-sha: 16561d5
+sha: db5bff7
 mode: incremental
-round: 4
-base: 9b3eb74
+round: 5
+base: 16561d5
 findings:
   - { id: F1, severity: CRITICAL, dimension: 3, scenario: "安裝後沒被改過的 shell 啟動檔，解除安裝時還原成安裝前的內容", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:88", fix: "在 App 與 CLI 共用的私有使用者目錄儲存 shell 還原紀錄，保留舊全域 settings 的既有查找路徑，並測試跨 state directory 解除安裝。", status: fixed }
   - { id: F2, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:15", fix: "保留使用者的 Claude 函式，在無法啟用 scoped hook 時阻止清除舊 hook 並提示手動整合方式，加入真實 shell 測試。", status: fixed }
@@ -71,56 +71,58 @@ findings:
   - { id: F63, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:374", fix: "在命令替換內辨識 heredoc 內容，遇到無法判定的語法時保留舊 hook。用真實 zsh 測試會載入自訂 Claude 函式且安裝保留舊 hook。", status: fixed }
   - { id: F64, severity: CRITICAL, dimension: 2, scenario: "lmux-hook 指令列安裝採用同一套行為", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:363", fix: "辨識 ANSI-C 引號中的跳脫單引號。用真實 Bash 和 zsh 回測首次安裝，也確認遇到自訂 Claude 函式時遷移會保留舊 hook。", status: fixed }
   - { id: F65, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/perf_budget.py:397", fix: "隔離 Ghostty 使用者啟動設定，驗證每個測試 pane 都執行暫存 shell，並在測試子行程退出後檢查實際 history 路徑。", status: fixed }
+  - { id: F66, severity: CRITICAL, dimension: 2, scenario: "lmux-hook 指令列安裝採用同一套行為", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:431", fix: "讓命令替換掃描器辨識參數展開的語法邊界，並以真實 Bash 和 zsh 回測參數替代值中的 << 能通過首次安裝。", status: fixed }
+  - { id: F67, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:490", fix: "依 Bash 和 zsh 的 ANSI-C 引號規則辨識 heredoc 結束標記，無法判定時保留舊 hook，並以真實 shell 回測首次安裝與有自訂函式的遷移。", status: fixed }
+  - { id: F68, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/bundle.sh:55", fix: "查明首次打包寫入 D2Coding-Regular.ttf 時的權限錯誤，確保字型轉換在本機套件的執行環境可以完成，再用原流程回測。", status: fixed }
 ---
 
-# session-scoped-hooks 第四輪驗證
+# session-scoped-hooks 第五輪驗證
 
-## 第四輪修正紀錄
+## 第五輪修正紀錄
 
-- F48、F63、F64 的回歸測試先重現失敗，修正後以真實 Bash 和 zsh 驗證。zsh 的 `<<-` 續行及命令替換內的 heredoc 皆保留舊 hook。含 ANSI-C 引號的啟動檔可以首次安裝，安裝後兩種 shell 仍可正常載入。
-- F65 的隔離重現使用暫存 Ghostty 設定，以無害的 `initial-command` 取代首個 pane 的 shell。修正後該指令未執行，暫存 shell 回報正常，缺少預期回報時會失敗。閒置 harness 同樣隔離 Ghostty 設定，並在 App 停止後檢查 history。先前主機 history 變更的寫入來源仍未確認。
-- 完整 Core 268/268、App session-hooks、release 打包、兩組閒置預算與 Claude E2E 72/72 通過。完整效能預算 17/17，單筆 hook CPU 0.283 ms，history 未變動。記錄位於 `/private/tmp/lmux-session-apply-round4/logs`，Core 和 E2E 記錄位於 `/private/tmp/lmux-apply4-core.log` 與 `/private/tmp/lmux-apply4-e2e.log`。
+- F66 和 F67 的回歸測試先重現失敗，再用真實 Bash 和 zsh 驗證修正。參數展開中的 `<<` 保持文字含義。ANSI-C heredoc 可以完成首次安裝，頂層 heredoc 後的 `source` 仍能被辨識並阻止舊 hook 遭移除。掃描遇到無法確認的跳脫時會停止遷移。
+- F68 重跑舊流程時，在複製 shell integration 到 `lmux.app` 的階段再次收到 macOS 權限錯誤。修正後先在普通暫存目錄組裝完整內容，再簽章和發佈。模擬轉換器無法直接寫入 `.app` 時打包通過，模擬轉換失敗時上一份 bundle 的檔案雜湊與簽章維持有效。macOS 原先拒絕寫入的原因仍未確認。
+- `scripts/test-local.sh --quick` 通過 Core 268/268、正常打包、App 快速套件及 IME 878/878。完整 Claude E2E 72/72 通過。記錄位於 `/private/tmp/lmux-session-apply-round5/logs` 和 `/private/tmp/lmux-apply5-e2e.log`。
 
-下方保留修正前的第四輪驗證結果。
+下方保留修正前的第五輪驗證結果。
 
-兩位獨立代理重審 `9b3eb74..16561d5` 的九個變更檔所涉及的 shell 遷移保護、事件分流與緩衝、韓文快捷鍵測試。先前對設定生成、外部啟動、fallback、提示、安裝目標、重複安裝與解除安裝的規格審查沿用既有結果。完整自動化套件已重跑。
+兩位獨立代理審查 `16561d5..db5bff7`，範圍包含 shell 遷移保護、CLI 首次安裝，以及閒置與效能 harness 的隔離。其他情境沿用既有規格審查結果，包含設定生成、外部啟動、fallback、提示卡、巢狀 instance 的行為及解除安裝還原。Feature 未變更，沒有 `.orig` 要比對。
+
+**3 項 CRITICAL、0 項 WARNING、2 項既有建議仍開放。** 第四輪修正的 F48、F63、F64、F65 維持結案。
 
 | 面向 | 結果 |
 | --- | --- |
-| Gherkin 品質與覆蓋 | 3 個 `@e2e` 和 13 個 `@behavior` 情境均有測試對照。Feature 未變更，F11 持續開放。 |
-| 提案與設計 | F64 阻止合法 Bash 和 zsh 設定的首次安裝。F48、F63 會在自訂函式優先時移除舊 hook。 |
-| 程式碼品質 | 兩位代理確認原先新增的巢狀引號、註解與一般 heredoc 續行案例在真實 Bash 和 zsh 皆通過。審查未發現事件分流、socket 緩衝或韓文測試設定的新缺口。 |
-| 既有文件同步 | 既有 ADR 與詞彙表有相關說明，Core 共用設定及還原介面的文件缺口 F12 持續開放。 |
-
-**4 項 CRITICAL、0 項 WARNING、2 項既有建議仍開放。** F48 再開，新增 F63、F64 與 F65。
+| Gherkin 品質與覆蓋 | 3 個 `@e2e` 和 13 個 `@behavior`。受影響的遷移與 CLI 情境均有可執行測試。F11 持續開放。 |
+| 提案與設計 | F66、F67 各自阻止有效啟動檔的首次安裝。F67 也能造成舊 hook 被移除，而自訂函式仍優先。 |
+| 程式碼品質 | 兩位代理分別在真實 Bash 或 zsh 重測 F48、F63、F64，確認原案例通過。F65 的暫存 shell 回報驗證會拒絕缺少或重複的 pane 回報，並接受不同 pane 的成功回報。 |
+| 既有文件同步 | ADR 和詞彙表已涵蓋這次機制，Core 缺少共用安裝與還原 API 的模組文件。F12 持續開放。 |
 
 ## 自動化測試
 
 | 檢查 | 結果 |
 | --- | --- |
-| Core `swift test` | 通過 267/267。 |
-| 打包 | 通過。 |
-| 完整 `App/scripts/apptest.sh` | 通過。相容性 93/93，兩個韓文快捷鍵情境均通過。GPU 24/24，220 次釋放與重建均成功。暫存目錄、shell history 與視窗可見性檢查均通過。 |
-| 獨立 `App/scripts/imetest.sh` | 通過 878/878，前一輪的 12 個括號快捷鍵斷言均通過。兩項隔離檢查通過。 |
-| 1 pane 與 10 panes 閒置預算 | 均通過，CPU 分別為 0.434% 與 0.409%。 |
-| `App/scripts/perf_budget.py` | 完整套件與單獨重跑均達標 17/17。單筆 hook CPU 分別為 0.574 ms 與 0.628 ms，均低於 1.5 ms，F45 維持結案。首次 shell history 檢查失敗，單獨重跑通過，見 F65。 |
-| 預設 Claude E2E | 通過 72/72，含 scoped hooks 9/9 和既有流程 63/63。 |
-| Beat lint | Schema 與 feature lint 均無錯誤。Feature lint 有 13 筆既有 Swift 測試路徑辨識警告。 |
+| Core `swift test` | 通過 268/268。 |
+| 打包 | 首次寫入 Regular 字型失敗。單獨重跑成功，兩套字型皆通過 CoreText 註冊檢查。見 F68。 |
+| 完整 `App/scripts/apptest.sh` | 通過。相容性 93/93，GPU 24/24，220 次釋放重建成功，三項隔離檢查通過。 |
+| 獨立 `App/scripts/imetest.sh` | 通過 878/878，暫存目錄與 shell history 隔離通過。 |
+| 1 pane 與 10 panes 閒置預算 | 通過，CPU 分別為 0.363% 與 0.409%。 |
+| `App/scripts/perf_budget.py` | 通過 17/17，單筆 hook CPU 1.25 ms，低於 1.5 ms。shell history 檢查通過，先前寫入來源仍未確認。 |
+| 預設 Claude E2E | 通過 72/72，含 scoped hooks 9/9 與既有流程 63/63。 |
+| Beat lint | Schema 與 feature lint 無錯誤。Feature lint 有 13 筆既有 Swift 測試路徑辨識警告。 |
 
-`scripts/test-local.sh` 因效能階段的隔離斷言回傳 1。記錄位於 `/private/tmp/lmux-session-verify-round4/logs`。本輪執行 headless 套件，可見視窗與真實輸入法由獨立 CI 流程驗證。
+`scripts/test-local.sh` 因初次打包回傳 1，其餘階段通過。打包成功重跑後才開始閒置與效能量測。記錄位於 `/private/tmp/lmux-session-verify-round5/logs`。本輪執行 headless 套件，可見視窗與真實輸入法由獨立 CI 流程驗證。
 
 ## CRITICAL
 
-- **F48** 再開。zsh 的 `<<-` heredoc 在反斜線續行後，會把下一行帶 tab 的 `EOF` 當成內容。掃描器先合併再移除 tab，提早結束 heredoc，接著被內容中的雙引號遮掉後續 `source`。實際 zsh 確實載入自訂函式，CLI 安裝與狀態均回傳 0，舊設定被改成 `{}`。同一邊界在 Bash 會結束 heredoc。 `Core/Sources/LmuxHooks/ShellStartupInstaller.swift:411`
-- **F63** 兩位代理各自在真實 zsh 重現。命令替換中的 quoted heredoc 內容若含單引號，掃描器會把它當成 shell 引號，跳過後續有效的 `source "$HOME/.claude-functions"`，直到遇到註解裡的單引號與右括號。CLI 回報安裝成功並將舊設定改成 `{}`，自訂函式只收到原始參數，沒有 scoped 設定。前一版 CLI 會阻止同一個遷移。 `Core/Sources/LmuxHooks/ShellStartupInstaller.swift:374`
-- **F64** 首次安裝遭拒。啟動檔只有 `label=$'it\'s valid'` 時，Bash 和 zsh 均正常載入。CLI `status` 回傳 3，`install` 回傳 1，回報無法完成 shell 語法檢查。另一份同時包含有效 `source` 和尾端註解的測試，在本版與前版都會誤刪舊 hook。 `Core/Sources/LmuxHooks/ShellStartupInstaller.swift:363`
-- **F65** 首次完整效能套件發現 `~/.zsh_history` 在量測期間變動，單獨重跑未復現。測試以檔案大小和修改時間判斷，寫入來源待查。獨立程式碼審查發現，效能測試仍會載入使用者的 Ghostty 設定，若設定含 `initial-command`，首個 pane 可繞過暫存 shell 包裝程式。等待 shell 的檢查在逾時後也會繼續。這條路徑能讓隔離失效，尚未確認是本次寫入的原因。 `App/scripts/perf_budget.py:205`、`App/scripts/perf_budget.py:397`
+- **F66** Bash 和 zsh 執行 `label=$(printf %s ${x:-a<<b})` 均得到 `a<<b`。兩個版本從各自提交建置後實際比對，`16561d5` 安裝回傳 0 並加入啟動區塊，`db5bff7` 回傳 1，回報無法完成語法檢查。命令替換掃描器將參數展開內的 `<<` 認成 heredoc 重導向。 `Core/Sources/LmuxHooks/ShellStartupInstaller.swift:431`
+- **F67** Bash 和 zsh 都接受命令替換內的 `cat <<$'EOF'`，但 `db5bff7` 把結束標記辨識為 `$EOF`，使原本可安裝的啟動檔遭拒。頂層亦有同一個解析缺口，已在前一版掃描器重現。實際遷移 fixture 在真正的 `EOF` 和後續單獨一行的 `$EOF` 之間載入自訂函式。兩種 shell 都會載入它，但目前 CLI 會回傳 0、將舊設定改成 `{}`，自訂函式也收不到 scoped 設定。 `Core/Sources/LmuxHooks/ShellStartupInstaller.swift:490`
+- **F68** `scripts/test-local.sh` 首次打包在 `woff-to-ttf.py` 寫入 `D2Coding-Regular.ttf` 時收到 `PermissionError: [Errno 1] Operation not permitted`。數分鐘後單獨重跑打包成功，Regular 與 Bold 均可註冊，未重現原錯誤。完整 App 對 SwiftPM debug harness 的測試已通過，兩組閒置與效能在重建完整 bundle 後開始。 `App/scripts/bundle.sh:55`
 
 ## 保留的建議
 
-- **F11** 巢狀 instance 與取消安裝情境需要執行中的 App 或視窗，目前為 `@behavior`。
-- **F12** Core 仍缺共用 shell 安裝、遷移與還原 API 的模組文件。
+- **F11** 巢狀 instance 與取消安裝需要執行中的 App 或視窗，目前為 `@behavior`。
+- **F12** Core 共用安裝、遷移與還原 API 缺少模組文件。
 
 ## 收斂判定
 
-前一輪原始驗證有 19 項開放，本輪有 6 項。第四輪仍有必要修正的遷移問題，這次修正完成後，建議把後續 shell 遷移與 hook 事件效能拆成各自的變更。這次 diff 涉及共用的 `ShellStartupInstaller.swift`、`HookSocket.swift` 與 `Agent.swift`，可用 `/beat:verify session-scoped-hooks full` 重審所有依賴情境。
+第四輪原始結果有 6 項開放，本輪有 5 項。第五輪仍有可重現的遷移問題。修正本輪項目後，建議將後續 shell 掃描與測試 harness 工作拆開。共用檔案 `ShellStartupInstaller.swift` 影響安裝、狀態與遷移判定。如需重新對照所有規格，可執行 `/beat:verify session-scoped-hooks full`。

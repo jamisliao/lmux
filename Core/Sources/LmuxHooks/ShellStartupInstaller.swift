@@ -14,14 +14,15 @@ public enum ShellStartupInstaller {
         pattern: commandStart + #"(?:source|\.)[ \t]+(?:--[ \t]+)?(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^ \t\r\n;&|()<>]+))(?=$|[ \t\r\n;&|])"#,
         options: .anchorsMatchLines
     )
+    private static let ansiQuoteContents = #"(?:\\.|[^'\\\r\n])*"#
     private static let shellDataToken = try! NSRegularExpression(pattern:
         #"""
-        \\(?:\r\n|[\s\S])|(?<![^ \t\r\n;|&()])[#][^\r\n]*|(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\r\n]*'|"(?:\\.|[^"\\\r\n])*"|\\.|[^\\ \t\r\n;&|<>()"'])+)|(\r?\n)|(\$?\(\()|(\$'|['"`]|\$\()
+        \\(?:\r\n|[\s\S])|(?<![^ \t\r\n;|&()])[#][^\r\n]*|(?<!<)<<(?!<)(-?)[ \t]*((?:\$'\#(ansiQuoteContents)'|'[^'\r\n]*'|"(?:\\.|[^"\\\r\n])*"|\\.|[^\\ \t\r\n;&|<>()"'])+)|(\r?\n)|(\$?\(\()|(\$'|['"`]|\$\(|\$\{)
         """#
     )
     private static let heredocWordPart = try! NSRegularExpression(pattern:
         #"""
-        '([^']*)'|"((?:\\.|[^"\\])*)"|\\.|[^\\'"]+
+        \$'(\#(ansiQuoteContents))'|'([^']*)'|"((?:\\.|[^"\\])*)"|\\.|(?:[^\\'"$]|\$(?!'))+
         """#
     )
 
@@ -315,9 +316,10 @@ public enum ShellStartupInstaller {
         let stripsTabs: Bool
         let joinsLines: Bool
 
-        init(_ token: NSTextCheckingResult, in source: NSString) {
+        init?(_ token: NSTextCheckingResult, in source: NSString) {
             let raw = source.substring(with: token.range(at: 2))
-            word = heredocDelimiter(raw)
+            guard let delimiter = heredocDelimiter(raw) else { return nil }
+            word = delimiter
             stripsTabs = token.range(at: 1).length != 0
             joinsLines = !raw.contains(where: { "'\"\\".contains($0) })
         }
@@ -333,7 +335,8 @@ public enum ShellStartupInstaller {
                                                      range: NSRange(offset..<source.length)) {
             offset = NSMaxRange(token.range)
             if token.range(at: 2).location != NSNotFound {
-                pending.append(Heredoc(token, in: source))
+                guard let heredoc = Heredoc(token, in: source) else { return nil }
+                pending.append(heredoc)
             } else if token.range(at: 4).location != NSNotFound || token.range(at: 5).location != NSNotFound {
                 let contexts: [ShellContext]
                 if token.range(at: 4).location != NSNotFound {
@@ -344,6 +347,7 @@ public enum ShellStartupInstaller {
                     switch opener {
                     case "$'": contexts = [.ansiQuote]
                     case "$(": contexts = [.parenthesis]
+                    case "${": contexts = [.parameter]
                     case "'": contexts = [.singleQuote]
                     case "\"": contexts = [.doubleQuote]
                     case "`": contexts = [.backtick]
@@ -370,7 +374,7 @@ public enum ShellStartupInstaller {
 
     private enum ShellContext: UInt16 {
         case singleQuote = 0x27, doubleQuote = 0x22, backtick = 0x60, parenthesis = 0x29
-        case ansiQuote = 0x24, arithmetic = 0x28
+        case ansiQuote = 0x24, arithmetic = 0x28, parameter = 0x7D
 
         var closing: UInt16 {
             switch self {
@@ -400,6 +404,10 @@ public enum ShellStartupInstaller {
                 next = min(next + 1, source.length)
             } else if context == .ansiQuote {
                 continue
+            } else if context != .backtick, char == 0x24, next < source.length, source.character(at: next) == 0x7B {
+                // Replacement words can contain redirection characters, but only nested commands can redirect.
+                contexts.append(.parameter)
+                next += 1
             } else if context != .backtick, char == 0x24, next < source.length, source.character(at: next) == 0x28 {
                 // A command substitution inside double quotes has its own quoting context.
                 next += 1
@@ -411,9 +419,9 @@ public enum ShellStartupInstaller {
                 }
             } else if char == ShellContext.backtick.rawValue {
                 contexts.append(.backtick)
-            } else if context == .parenthesis || context == .arithmetic {
+            } else if context == .parenthesis || context == .arithmetic || context == .parameter {
                 switch char {
-                case 0x28:
+                case 0x28 where context != .parameter:
                     if context == .parenthesis, next < source.length, source.character(at: next) == 0x28 {
                         contexts.append(contentsOf: [.arithmetic, .arithmetic])
                         next += 1
@@ -435,8 +443,9 @@ public enum ShellStartupInstaller {
                     }
                     guard let token = shellDataToken.firstMatch(in: text, options: [.anchored, .withTransparentBounds],
                                                                 range: NSRange(position..<source.length)),
-                          token.range(at: 2).location != NSNotFound else { return nil }
-                    pending[contexts.count, default: []].append(Heredoc(token, in: source))
+                          token.range(at: 2).location != NSNotFound,
+                          let heredoc = Heredoc(token, in: source) else { return nil }
+                    pending[contexts.count, default: []].append(heredoc)
                     next = NSMaxRange(token.range)
                 case 0x0A:
                     for heredoc in pending.removeValue(forKey: contexts.count) ?? [] {
@@ -480,24 +489,61 @@ public enum ShellStartupInstaller {
             }
             logicalLine += physicalLine
             let delimiter = !isZsh && heredoc.stripsTabs ? logicalLine.drop(while: { $0 == "\t" }) : logicalLine[...]
-            if delimiter == heredoc.word { return offset }
+            if delimiter.utf8.elementsEqual(heredoc.word.utf8) { return offset }
             logicalLine = ""
             continued = false
         }
         return nil
     }
 
-    private static func heredocDelimiter(_ word: String) -> String {
+    private static func heredocDelimiter(_ word: String) -> String? {
         let text = word as NSString
-        return heredocWordPart.matches(in: word, range: NSRange(0..<text.length)).map { part in
-            if part.range(at: 1).location != NSNotFound { return text.substring(with: part.range(at: 1)) }
-            if part.range(at: 2).location != NSNotFound {
-                return text.substring(with: part.range(at: 2))
+        var offset = 0
+        var delimiter = ""
+        for part in heredocWordPart.matches(in: word, range: NSRange(0..<text.length)) {
+            guard part.range.location == offset else { return nil }
+            offset = NSMaxRange(part.range)
+            if part.range(at: 1).location != NSNotFound {
+                guard let decoded = decodeANSIDelimiter(text.substring(with: part.range(at: 1))) else { return nil }
+                delimiter += decoded
+            } else if part.range(at: 2).location != NSNotFound {
+                delimiter += text.substring(with: part.range(at: 2))
+            } else if part.range(at: 3).location != NSNotFound {
+                delimiter += text.substring(with: part.range(at: 3))
                     .replacingOccurrences(of: #"\\([\\`"$])"#, with: "$1", options: .regularExpression)
+            } else {
+                let literal = text.substring(with: part.range)
+                delimiter += literal.hasPrefix("\\") ? String(literal.dropFirst()) : literal
             }
-            let literal = text.substring(with: part.range)
-            return literal.hasPrefix("\\") ? String(literal.dropFirst()) : literal
-        }.joined()
+        }
+        return offset == text.length ? delimiter : nil
+    }
+
+    // Accept literal text and escapes with a portable, single-line result. For other
+    // escapes, stop migration rather than inferring where an executable line starts.
+    private static func decodeANSIDelimiter(_ word: String) -> String? {
+        var bytes = word.utf8.makeIterator()
+        var result: [UInt8] = []
+        while let byte = bytes.next() {
+            guard byte == 0x5C else {
+                result.append(byte)
+                continue
+            }
+            guard let escaped = bytes.next() else { return nil }
+            switch escaped {
+            case 0x22, 0x27, 0x5C:
+                result.append(escaped)
+            case 0x74: result.append(0x09)
+            case 0x78:
+                guard let high = bytes.next(), let low = bytes.next(),
+                      [high, low].allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0) }),
+                      let decoded = UInt8(String(decoding: [high, low], as: UTF8.self), radix: 16),
+                      (0x20...0x7E).contains(decoded) else { return nil }
+                result.append(decoded)
+            default: return nil
+            }
+        }
+        return String(bytes: result, encoding: .utf8)
     }
 
     private static func literalSource(_ match: NSTextCheckingResult, in text: String, home: URL) -> URL? {
