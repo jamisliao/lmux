@@ -372,18 +372,33 @@ import Testing
     func firstInstallPreservesShellExpansions(shell: (String, String), fixture: (String, String)) throws {
         let (shellPath, startup) = shell
         let (code, expected) = fixture
+        try checkFirstInstall(shell: shellPath, startup: startup, code: code, expected: expected)
+    }
+
+    // @feature: session-scoped-hooks.feature
+    // @scenario: lmux-hook 指令列安裝採用同一套行為
+    @Test(arguments: [
+        #"label="${missing:-it's ready}""#,
+        #"label="${missing:-${alsoMissing:-it's ready}}""#,
+        #"label="${missing:-$(printf %s "it's ready")}""#,
+    ])
+    func firstInstallPreservesQuotedZshParameters(code: String) throws {
+        try checkFirstInstall(shell: "/bin/zsh", startup: ".zshrc", code: code, expected: "it's ready")
+    }
+
+    private func checkFirstInstall(shell: String, startup: String, code: String, expected: String) throws {
         let home = try home()
         let rc = home.appendingPathComponent(startup)
         let settings = home.appendingPathComponent("settings.json")
         let original = code + "\n"
         try Data(original.utf8).write(to: rc)
-        #expect(try startupOutput(shell: shellPath, rc: rc, command: #"printf '%s' "$label""#) == expected)
-        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: shellPath,
+        #expect(try startupOutput(shell: shell, rc: rc, command: #"printf '%s' "$label""#) == expected)
+        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
                                                               settingsPath: settings.path, pristineDirectory: nil)
         #expect(changes.map(\.path) == [rc.path])
         for change in changes { try ShellStartupInstaller.apply(change, pristineDirectory: nil) }
         #expect(try String(contentsOf: rc, encoding: .utf8).hasPrefix(original))
-        #expect(try startupOutput(shell: shellPath, rc: rc, command: #"printf '%s' "$label""#) == expected)
+        #expect(try startupOutput(shell: shell, rc: rc, command: #"printf '%s' "$label""#) == expected)
     }
 
     private func startupOutput(shell: String, rc: URL, command: String) throws -> String {

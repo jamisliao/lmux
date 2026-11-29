@@ -374,12 +374,13 @@ public enum ShellStartupInstaller {
 
     private enum ShellContext: UInt16 {
         case singleQuote = 0x27, doubleQuote = 0x22, backtick = 0x60, parenthesis = 0x29
-        case ansiQuote = 0x24, arithmetic = 0x28, parameter = 0x7D
+        case ansiQuote = 0x24, arithmetic = 0x28, quotedZshParameter = 0x7B, parameter = 0x7D
 
         var closing: UInt16 {
             switch self {
             case .ansiQuote: ShellContext.singleQuote.rawValue
             case .arithmetic: ShellContext.parenthesis.rawValue
+            case .quotedZshParameter: ShellContext.parameter.rawValue
             default: rawValue
             }
         }
@@ -406,7 +407,8 @@ public enum ShellStartupInstaller {
                 continue
             } else if context != .backtick, char == 0x24, next < source.length, source.character(at: next) == 0x7B {
                 // Replacement words can contain redirection characters, but only nested commands can redirect.
-                contexts.append(.parameter)
+                let inheritsZshQuotes = isZsh && (context == .doubleQuote || context == .quotedZshParameter)
+                contexts.append(inheritsZshQuotes ? .quotedZshParameter : .parameter)
                 next += 1
             } else if context != .backtick, char == 0x24, next < source.length, source.character(at: next) == 0x28 {
                 // A command substitution inside double quotes has its own quoting context.
@@ -419,6 +421,9 @@ public enum ShellStartupInstaller {
                 }
             } else if char == ShellContext.backtick.rawValue {
                 contexts.append(.backtick)
+            } else if context == .quotedZshParameter {
+                // Within zsh's double quotes, apostrophes and $' are literal in replacement words.
+                if char == ShellContext.doubleQuote.rawValue { contexts.append(.doubleQuote) }
             } else if context == .parenthesis || context == .arithmetic || context == .parameter {
                 switch char {
                 case 0x28 where context != .parameter:
