@@ -109,7 +109,8 @@ phase_failed() { echo "FAIL  [harness] the phase on apptest.sh line ${BASH_LINEN
 if [ "${1:-}" = "--real-window" ]; then
   unset LMUX_HEADLESS
   [ -n "${2:-}" ] && export LMUX_SHOTS_DIR="$2"
-  LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --real-window 2>/dev/null | filter || phase_failed $?
+  LMUX_CONFIG_FILE="$T/state/lmux-config" LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --real-window 2>/dev/null | filter || phase_failed $?
   exit $status
 fi
 if [ "${1:-}" = "--rewind" ]; then

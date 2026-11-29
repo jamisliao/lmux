@@ -1172,6 +1172,11 @@ open class SurfaceView: NSView, NSTextInputClient {
         return ghostty_surface_needs_confirm_quit(surface)
     }
 
+    public var processExited: Bool {
+        guard let surface else { return true }
+        return ghostty_surface_process_exited(surface)
+    }
+
     /// lmux: left offset of column 0 in points (window padding), learned from `viewportRows`.
     public private(set) var terminalPadding = CGSize(width: 14, height: 10)
 
