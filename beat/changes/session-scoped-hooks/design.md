@@ -64,7 +64,7 @@ lmux 啟動 ──寫出──▶ <stateDir>/claude-hooks.json（0600，指向�
    - `targets(home:loginShell:fileExists:) -> [String]`：Key Decision 4 的規則。
    - `planInstall(home:loginShell:) -> [HookInstaller.Change]`：已有區塊的檔案不產生變更（`changed == false`）；區塊加在檔案最後，前面補一個空行。
    - `planUninstall(home:) -> [HookInstaller.Change]`：移除兩個標記之間（含標記）的內容，並移除可從原始內容確認由 lmux 補上的分隔。安裝後未修改的檔案直接還原原始位元組，由 lmux 建立且未修改的檔案則刪除。App 和 CLI 共用使用者私有的 `~/Library/Application Support/lmux/claude-shell-pristine`，沿用 `HookInstaller` 的 `Pristine` 機制與檔案路徑鍵。舊版紀錄仍可從原 state directory 查找。
-   - 套用沿用 `HookInstaller.apply`。App 和 CLI 使用共用還原目錄的鎖，讓啟動檔和還原紀錄依序更新。寫入前確認啟動檔與舊設定仍指向預覽的檔案。移除舊設定前再次確認登入檔包含完整啟動區塊，並檢查登入檔及家目錄內可靜態解析的 `source` 檔案是否定義自訂 `claude` 函式。掃描保留命令替換的巢狀引號範圍，也會略過註解和依續行規則判定的 heredoc 內容。若掃描發現未閉合的範圍，則停止遷移。這項檢查不執行使用者的 shell 程式碼，動態載入的定義仍須手動確認。
+   - 套用沿用 `HookInstaller.apply`。App 和 CLI 使用共用還原目錄的鎖，讓啟動檔和還原紀錄依序更新。寫入前確認啟動檔與舊設定仍指向預覽的檔案。移除舊設定前再次確認登入檔包含完整啟動區塊，並檢查登入檔及家目錄內可靜態解析的 `source` 檔案是否定義自訂 `claude` 函式。掃描會辨識 ANSI-C 引號、略過註解，並依登入 shell 的續行與 tab 規則略過 heredoc 內容，包含命令替換內的 heredoc。若掃描無法確認範圍，則停止遷移。掃描只讀取使用者的 shell 程式碼，動態載入的定義仍須手動確認。
 3. **`Core/Sources/lmux-hook/main.swift`**
    - `install`（Claude 目標）：shell 啟動檔的 install 變更＋全域 settings 的 uninstall 變更，一起顯示 diff（`--dry-run`）或套用。
    - `uninstall`：只移除 lmux 啟動區塊。

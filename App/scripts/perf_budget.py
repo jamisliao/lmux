@@ -138,6 +138,7 @@ class Lmux:
         cfg = os.path.join(self.dir, "claude"); self.projects = os.path.join(cfg, "projects"); os.makedirs(self.projects)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "LMUX_", "GHOSTTY_", "TERM_PROGRAM", "CMUX_"))}
         self.env.update({"LMUX_HEADLESS": "1", "LMUX_STATE_DIR": state, "LMUX_PANE_COMMAND": self.pane_shell,
+                         "LMUX_IGNORE_GHOSTTY_CONFIG": "1",
                          "SHELL_SESSIONS_DISABLE": "1", "HISTFILE": hist, "CLAUDE_CONFIG_DIR": cfg,
                          "LMUX_CLAUDE_PROJECTS": self.projects, "LMUX_CONFIG_FILE": os.path.join(self.dir, "config"),
                          "LMUX_CMUX_HOME": os.path.join(self.dir, "no-cmux"), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
@@ -164,7 +165,9 @@ class Lmux:
         if self.proc and self.proc.poll() is None:
             self.proc.send_signal(signal.SIGTERM)
             try: self.proc.wait(5)
-            except subprocess.TimeoutExpired: self.proc.kill()
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def ctl(self, req, timeout=30):
@@ -179,8 +182,15 @@ class Lmux:
 
     def token(self, pane):
         if pane not in self.tokens:
-            self.tokens = dict(l.split() for l in open(self.tokens_file) if len(l.split()) == 2)
+            self.tokens = self.read_tokens()
         return self.tokens[pane]
+
+    def read_tokens(self):
+        try:
+            with open(self.tokens_file) as tokens:
+                return dict(parts for line in tokens if len(parts := line.split()) == 2)
+        except FileNotFoundError:
+            return {}
 
     def hook(self, sock, pane, payload):
         sock.sendall((json.dumps({"lmux": 1, "pane": pane, "token": self.token(pane), "sent_ns": time.time_ns(),
@@ -203,10 +213,14 @@ class Lmux:
             time.sleep(0.2)
 
     def wait_shells(self, n, timeout=30):
-        """Until `n` panes started their shell (login(1) runs it with the pane-shell path in argv)."""
-        end = time.time() + timeout
-        while time.time() < end:
-            if len(subprocess.run(["pgrep", "-f", self.pane_shell], capture_output=True, text=True).stdout.split()) >= n: return
+        """Wait for at least n distinct panes to report from inside the isolated shell wrapper."""
+        end = time.monotonic() + timeout
+        while True:
+            started = len(self.read_tokens())
+            if started >= n:
+                return
+            if time.monotonic() >= end:
+                raise RuntimeError(f"only {started} of {n} panes reported from the isolated shell wrapper")
             time.sleep(0.3)
 
 

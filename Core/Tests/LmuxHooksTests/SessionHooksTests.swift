@@ -277,6 +277,13 @@ import Testing
         ("/bin/bash", ".bash_profile", commentedSubstitutionBeforeSource),
         ("/bin/zsh", ".zshrc", continuedHeredocBeforeSource),
         ("/bin/bash", ".bash_profile", continuedHeredocBeforeSource),
+        ("/bin/zsh", ".zshrc", "cat >/dev/null <<-EOF\n\\\n\tEOF\n\"\nEOF\n"
+            + #"source "$HOME/.claude-functions""# + "\n# \""),
+        ("/bin/bash", ".bash_profile", "cat >/dev/null <<-EOF\n\\\n\tEOF\n"
+            + #"source "$HOME/.claude-functions""#),
+        ("/bin/zsh", ".zshrc", nestedHeredocBeforeSource),
+        ("/bin/zsh", ".zshrc", ansiQuoteBeforeSource),
+        ("/bin/bash", ".bash_profile", ansiQuoteBeforeSource),
     ]
 
     @Test(arguments: ShellStartupInstallerTests.sourcedClaudeCases)
@@ -289,16 +296,7 @@ import Testing
         try Data((code + "\n").utf8).write(to: rc)
         try Data("claude() { printf custom; }\n".utf8).write(to: home.appendingPathComponent(".claude-functions"))
 
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: shell)
-        process.arguments = ["-c", #". "$LMUX_TEST_RC"; claude"#]
-        process.environment = ["HOME": home.path, "LMUX_TEST_RC": rc.path, "PATH": "/usr/bin:/bin"]
-        process.standardOutput = output
-        try process.run()
-        let invocation = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0 && invocation == Data("custom".utf8))
+        #expect(try startupOutput(shell: shell, rc: rc, command: "claude") == "custom")
         #expect(throws: ShellStartupInstaller.StartupError.self) {
             _ = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
                                                         settingsPath: settings.path, pristineDirectory: nil)
@@ -331,6 +329,54 @@ import Testing
     source "$HOME/.claude-functions"
     # This comment's closing parenthesis is only text. )
     """#
+
+    private static let nestedHeredocBeforeSource = #"""
+    label=$(
+      cat <<'EOF'
+    it's ready
+    EOF
+    )
+    source "$HOME/.claude-functions"
+    # ')
+    """#
+
+    private static let ansiQuoteBeforeSource = #"""
+    label=$'it\'s valid'
+    source "$HOME/.claude-functions"
+    # all's well
+    """#
+
+    // @feature: session-scoped-hooks.feature
+    // @scenario: lmux-hook 指令列安裝採用同一套行為
+    @Test(arguments: [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bash_profile")])
+    func firstInstallPreservesANSIQuotedStartup(shell: String, startup: String) throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(startup)
+        let settings = home.appendingPathComponent("settings.json")
+        let original = #"label=$'it\'s valid'"# + "\n"
+        try Data(original.utf8).write(to: rc)
+        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
+                                                              settingsPath: settings.path, pristineDirectory: nil)
+        #expect(changes.map(\.path) == [rc.path])
+        for change in changes { try ShellStartupInstaller.apply(change, pristineDirectory: nil) }
+        #expect(try String(contentsOf: rc, encoding: .utf8).hasPrefix(original))
+        #expect(try startupOutput(shell: shell, rc: rc, command: #"printf '%s' "$label""#) == "it's valid")
+    }
+
+    private func startupOutput(shell: String, rc: URL, command: String) throws -> String {
+        let process = Process()
+        let output = Pipe()
+        let home = rc.deletingLastPathComponent().path
+        process.executableURL = URL(fileURLWithPath: shell)
+        process.arguments = ["-c", #". "$LMUX_TEST_RC" && "# + command]
+        process.environment = ["HOME": home, "ZDOTDIR": home, "LMUX_TEST_RC": rc.path, "PATH": "/usr/bin:/bin"]
+        process.standardOutput = output
+        try process.run()
+        let invocation = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        return String(decoding: invocation, as: UTF8.self)
+    }
 
     @Test(arguments: [
         ("<<'EXAMPLE'", "", "EXAMPLE"),

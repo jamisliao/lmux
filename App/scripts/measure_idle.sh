@@ -42,9 +42,21 @@ json.dump({"version": 1, "workspaces": ws, "selected": ws[0]["id"],
 PY
 mkdir -p "$STATE/projects"
 LMUX_CLAUDE_PROJECTS="${LMUX_CLAUDE_PROJECTS:-$STATE/projects}" \
+  LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$STATE/config" \
   LMUX_ALLOW_EXTERNAL_SEND=1 LMUX_HEADLESS=1 LMUX_STATE_DIR="$STATE" "$APP/Contents/MacOS/lmux" >/dev/null 2>&1 &
 PID=$!
-trap 'kill $PID 2>/dev/null || true; sleep 0.5; rm -rf "$STATE"' EXIT
+stop_app() {
+  [ -n "$PID" ] || return 0
+  kill "$PID" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$PID" 2>/dev/null || break
+    sleep 0.2
+  done
+  kill -KILL "$PID" 2>/dev/null || true
+  wait "$PID" 2>/dev/null || true
+  PID=
+}
+trap 'stop_app; rm -rf "$STATE"' EXIT
 sleep 6   # let the shells start and settle
 if [ "$RUNNING" -gt 0 ]; then
   CLI="$APP/Contents/Resources/bin/lmux"; HOOK="$APP/Contents/Resources/bin/lmux-hook"
@@ -96,6 +108,7 @@ CPU_BUDGET=1
 FAIL=0
 if [ "$(echo "$AVG >= $CPU_BUDGET" | bc)" = 1 ]; then echo "FAIL  idle CPU ${AVG}% >= ${CPU_BUDGET}%"; FAIL=1; fi
 if [ $((RSS_KB / 1024)) -ge 300 ]; then echo "FAIL  RSS $((RSS_KB / 1024)) MB >= 300 MB"; FAIL=1; fi
+stop_app
 if [ "$(history_stamp)" != "$HIST0" ]; then echo "FAIL  ~/.zsh_history changed during the run"; FAIL=1; fi
 [ $FAIL = 0 ] && echo "PASS  idle budget: CPU ${AVG}% < ${CPU_BUDGET}%, RSS $((RSS_KB / 1024)) MB < 300 MB"
 exit $FAIL
