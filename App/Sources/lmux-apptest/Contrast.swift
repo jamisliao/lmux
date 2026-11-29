@@ -80,16 +80,19 @@ struct PanePixels {
         IOSurfaceLock(surf, .readOnly, nil)
         defer { IOSurfaceUnlock(surf, .readOnly, nil) }
         width = IOSurfaceGetWidth(surf); height = IOSurfaceGetHeight(surf); bpr = IOSurfaceGetBytesPerRow(surf)
-        bytes = [UInt8](UnsafeRawBufferPointer(start: IOSurfaceGetBaseAddress(surf), count: bpr * height))
+        let size = bpr * height
+        let source = IOSurfaceGetBaseAddress(surf)
+        bytes = [UInt8](unsafeUninitializedCapacity: size) { buffer, initializedCount in
+            if size > 0 { memcpy(buffer.baseAddress!, source, size) }
+            initializedCount = size
+        }
     }
-
-    /// Compare the full snapshots in bulk. Array equality scans byte by byte in debug builds.
-    func hasSameBytes(as other: PanePixels) -> Bool {
-        guard bytes.count == other.bytes.count else { return false }
-        guard !bytes.isEmpty else { return true }
-        return bytes.withUnsafeBytes { lhs in
-            other.bytes.withUnsafeBytes { rhs in
-                memcmp(lhs.baseAddress!, rhs.baseAddress!, lhs.count) == 0
+    func matches(_ other: PanePixels) -> Bool {
+        guard width == other.width, height == other.height, bpr == other.bpr else { return false }
+        return bytes.withUnsafeBytes { first in
+            other.bytes.withUnsafeBytes { second in
+                guard let a = first.baseAddress, let b = second.baseAddress else { return first.isEmpty }
+                return memcmp(a, b, first.count) == 0
             }
         }
     }
@@ -119,7 +122,7 @@ struct PanePixels {
 struct Grid {
     let x0: Int, y0: Int, cw: Int, ch: Int
     @MainActor init?(_ s: SurfaceView, _ p: PanePixels) {
-        guard let size = s.surfaceSize, size.cell_width_px > 0 else { return nil }
+        guard let size = s.surfaceSize, size.cell_width_px > 0, size.cell_height_px > 0 else { return nil }
         let scale = Double(p.width) / Double(max(1, s.bounds.width))
         cw = Int(size.cell_width_px); ch = Int(size.cell_height_px)
         x0 = Int((14 * scale).rounded(.down)); y0 = Int((10 * scale).rounded(.down))
@@ -132,24 +135,41 @@ struct Grid {
 @MainActor
 func measure(_ f: ContrastFixture, name: String, theme: String, mc: String, _ p: PanePixels, _ g: Grid) -> [RunResult] {
     var out: [RunResult] = []
+    var seen = Set<UInt32>()
     for run in f.runs {
         var best = (ratio: 0.0, fg: UInt32(0), bg: UInt32(0))
         for col in run.cols {
             let cx = g.x0 + col * g.cw, cy = g.y0 + run.row * g.ch
-            guard cx + g.cw <= p.width, cy + g.ch <= p.height else { continue }
+            guard cx >= 0, cy >= 0, cx + g.cw <= p.width, cy + g.ch <= p.height else { continue }
             let corners = [p.srgb(x: cx, y: cy), p.srgb(x: cx + g.cw - 1, y: cy), p.srgb(x: cx, y: cy + g.ch - 1),
                            p.srgb(x: cx + g.cw - 1, y: cy + g.ch - 1)]
             let bg = corners.max { a, b in corners.filter { $0 == a }.count < corners.filter { $0 == b }.count }!
             let lb = lum(bg)
             var cell = (ratio: 1.0, fg: bg)
-            var seen = Set<UInt32>()
-            for y in cy..<(cy + g.ch) { for x in cx..<(cx + g.cw) {
-                let raw = p[x: x, y: y]
-                guard seen.insert(raw).inserted else { continue }
-                let c = P3.srgb(raw)
-                let r = wcagRatio(lum(c), lb)
-                if r > cell.ratio { cell = (r, c) }
-            } }
+            seen.removeAll(keepingCapacity: true)
+            p.bytes.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return }
+                // Read each BGRA pixel as one word. Runs of the same color, usually the
+                // background, need only one set lookup. Distinct colors keep scan order.
+                var previous = UInt32.max
+                let firstByte = cx * 4
+                let lastByte = (cx + g.cw) * 4
+                for y in cy..<(cy + g.ch) {
+                    let row = base + y * p.bpr
+                    var offset = firstByte
+                    while offset < lastByte {
+                        let pixel = row.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+                        let raw = UInt32(littleEndian: pixel) & 0x00ff_ffff
+                        offset += 4
+                        guard raw != previous else { continue }
+                        previous = raw
+                        guard seen.insert(raw).inserted else { continue }
+                        let c = P3.srgb(raw)
+                        let r = wcagRatio(lum(c), lb)
+                        if r > cell.ratio { cell = (r, c) }
+                    }
+                }
+            }
             if cell.ratio > best.ratio { best = (cell.ratio, cell.fg, bg) }
         }
         out.append(RunResult(fixture: name, theme: theme, minimumContrast: mc, kind: run.kind, sgr: run.sgr,
@@ -237,7 +257,7 @@ final class ContrastBench {
             await sleepMs(40)
             guard let p = PanePixels(s), p.width > 8 else { continue }
             if let want, !near(p.srgb(x: 2, y: 2), want) { last = nil; seen = hex(p.srgb(x: 2, y: 2)); continue }
-            if let l = last, l.hasSameBytes(as: p), let g = Grid(s, p) { return (p, g) }
+            if let l = last, l.matches(p), let g = Grid(s, p) { return (p, g) }
             last = p
         }
         print("      no stable frame: corner \(seen), want \(want.map(hex) ?? "?")")

@@ -16,7 +16,7 @@ enum AskContextBuilder {
         let recentTools = formatRecentTools(Array(pane.agent.toolStream.entries.suffix(5)))
 
         var summary = TranscriptContextSummary()
-        if let transcriptPath, !transcriptPath.isEmpty,
+        if pane.agentKind != .agy, let transcriptPath, !transcriptPath.isEmpty,
            let snap = await transcripts.snapshot(pane: paneID, path: transcriptPath, withCodexTitle: true) {
             let title = snap.customTitle ?? snap.aiTitle
             summary = TranscriptContextExtractor.extract(title: title, turns: snap.turns)

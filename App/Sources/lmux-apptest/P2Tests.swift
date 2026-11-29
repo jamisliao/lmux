@@ -1250,11 +1250,14 @@ func bigTranscriptChecks(_ r: Report, _ c: LmuxController, fx: URL, created: ino
             && afterFirst?.bytes == size && afterFirst?.fullReads == 1, "\(first.count) turns, \(afterFirst.map { "\($0)" } ?? "nil")")
     // Hover over and over, and read Claude's title a few times.
     var moves: [Double] = []
+    var worstWallMs = 0.0
     for i in 0..<40 {
         let y = p.surface!.bounds.height - CGFloat(10 + (i % 12) * 16)
-        let t0 = Date()
+        let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         c.paneMouseMoved(p, NSPoint(x: 200, y: y))
-        moves.append(Date().timeIntervalSince(t0) * 1000)
+        moves.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1_000_000)
+        worstWallMs = max(worstWallMs, Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - wallStart) / 1_000_000)
         await sleepMs(15)
         if i % 8 == 0 { c.refreshTitleFromClaude(p); p.titleState = TitleState() }
     }
@@ -1263,9 +1266,9 @@ func bigTranscriptChecks(_ r: Report, _ c: LmuxController, fx: URL, created: ino
     _ = await c.loadTurns(p)
     r.check("repeated hover / titles parse nothing more (no new bytes)", c.transcriptReads[p.id]?.bytes == size
             && c.transcriptReads[p.id]?.fullReads == 1, "\(c.transcriptReads[p.id].map { "\($0)" } ?? "nil")")
-    // (A parse of the 50MB file takes hundreds of ms: the CI allowance for a preempted main thread can't hide one.)
-    r.check("hover stays off the parse path on the main thread (every move < one 60Hz frame)", slowest < 16 * ciSlow,
-            String(format: "median %.2fms, max %.2fms", median, slowest))
+    // Keep the UI latency bound and report CPU separately to diagnose overruns.
+    r.check("hover stays below one 60Hz frame per move", worstWallMs < 16 * ciSlow,
+            String(format: "CPU median %.2fms, max %.2fms; wall max %.2fms", median, slowest, worstWallMs))
     // Claude appends a turn: only those bytes are parsed.
     let extra = #"{"parentUuid":"big-1-a\#(prompts.count)","isSidechain":false,"type":"user","message":{"role":"user","content":"one more prompt"},"uuid":"big-1-uX","turnOrigin":"human"}"# + "\n"
     if let h = FileHandle(forWritingAtPath: url.path) { h.seekToEndOfFile(); h.write(Data(extra.utf8)); h.closeFile() }

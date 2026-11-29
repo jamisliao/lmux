@@ -99,6 +99,16 @@ public enum HooksSetup {
                                   paneCommand: LmuxPaths().paneCommand))?.isInstalled ?? false
     }
 
+    public static func moveToApplicationsMessage(for agent: AgentKind) -> String {
+        let agentName = agent == .claude ? "Claude Code" : agent.displayName
+        return "macOS is running lmux from a temporary copy, so \(agentName) hooks installed now "
+            + "would stop working after you quit. Quit lmux, drag lmux.app to Applications, and open it from there."
+    }
+
+    public static func shouldContinueOnboarding(firstRun: Bool, update: Bool) -> Bool {
+        firstRun || update
+    }
+
     /// Unified diff of a planned change (what the sheet shows).
     public static func diff(_ change: HookInstaller.Change) -> String {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-diff-\(UUID().uuidString)")
@@ -225,33 +235,55 @@ extension LmuxController {
         pendingSheetObserver = token
     }
 
-    func presentMoveToApplications() {
+    func presentMoveToApplications(agent: AgentKind = .claude) {
         let a = NSAlert()
         a.messageText = "Move lmux to Applications first"
-        a.informativeText = "macOS is running lmux from a temporary copy, so Codex hooks installed now "
-            + "would stop working after you quit. Quit lmux, drag lmux.app to Applications, and open it from there."
+        a.informativeText = HooksSetup.moveToApplicationsMessage(for: agent)
         a.beginSheetModal(for: window)
     }
 
     func presentHooksSheet(install: Bool, firstRun: Bool = false, update: Bool = false, agent: AgentKind = .claude,
                            settingsPath: String? = nil) {
-        guard !headless else { return }
-        guard agent == .codex else {
+        guard !headless || headlessHooksSheetPresenter != nil else { return }
+        guard agent != .claude else {
             presentClaudeHooksPreview(install: install, update: update, settingsPath: settingsPath)
             return
         }
-        if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) { presentMoveToApplications(); return }
-        let settings = settingsPath ?? CodexHooksSetup.hooksPath()
-        let name = "Codex"
+        if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) {
+            if !headless { presentMoveToApplications(agent: agent) }
+            return
+        }
+        let settings: String
+        let name: String
+        switch agent {
+        case .claude:
+            settings = settingsPath ?? HooksSetup.settingsPath()
+            name = "Claude Code"
+        case .codex:
+            settings = settingsPath ?? CodexHooksSetup.hooksPath()
+            name = "Codex"
+        case .agy:
+            settings = settingsPath ?? AgyHooksSetup.hooksPath()
+            name = "Antigravity"
+        }
         let ch: HookInstaller.Change
         do {
             if install {
                 guard let hook = paths.hookBinary else { return }
-                ch = try CodexHooksSetup.planInstall(hooksPath: settings, hookBinary: hook)
+                switch agent {
+                case .claude: return
+                case .codex: ch = try CodexHooksSetup.planInstall(hooksPath: settings, hookBinary: hook)
+                case .agy: ch = try AgyHooksSetup.planInstall(hooksPath: settings, hookBinary: hook)
+                }
             } else {
-                ch = try CodexHooksSetup.planUninstall(hooksPath: settings)
+                switch agent {
+                case .claude: return
+                case .codex: ch = try CodexHooksSetup.planUninstall(hooksPath: settings)
+                case .agy: ch = try AgyHooksSetup.planUninstall(hooksPath: settings)
+                }
             }
         } catch {
+            guard !headless else { return }
             let a = NSAlert()
             a.messageText = "Can’t edit \(settings)"
             a.informativeText = "\(error) Check that it’s valid JSON, then choose lmux → "
@@ -260,20 +292,24 @@ extension LmuxController {
             return
         }
         if !ch.changed {
+            guard !headless else { return }
             let alert = NSAlert()
             alert.messageText = install ? "\(name) hooks are already installed" : "No lmux hooks to uninstall"
             alert.beginSheetModal(for: window)
             return
         }
-        let sheet = HooksSheet.window(install: install, update: update, diff: HooksSetup.diff(ch), settingsPath: settings,
-                                      cancelTitle: firstRun || install ? "Not Now" : "Cancel", agent: agent) { [weak self] confirmed in
-            guard let self, let s = self.window.attachedSheet else { return }
-            self.window.endSheet(s, returnCode: confirmed ? .OK : .cancel)
-        }
-        window.beginSheet(sheet) { [weak self] resp in
-            if firstRun { UserDefaults.standard.set(true, forKey: CodexHooksSetup.onboardingDoneKey) }
+        let complete: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
+            if firstRun {
+                let doneKey: String
+                switch agent {
+                case .claude: doneKey = HooksSetup.onboardingDoneKey
+                case .codex: doneKey = CodexHooksSetup.onboardingDoneKey
+                case .agy: doneKey = AgyHooksSetup.onboardingDoneKey
+                }
+                UserDefaults.standard.set(true, forKey: doneKey)
+            }
             guard let self else { return }
-            if resp == .OK, let error = self.applyHooksChange(ch, install: install, agent: agent) {
+            if resp == .OK, let error = self.applyHooksChange(ch, install: install, agent: agent), !self.headless {
                 let a = NSAlert()
                 a.messageText = install ? "Couldn’t install the \(name) hooks" : "Couldn’t uninstall the \(name) hooks"
                 a.informativeText = "\(error) Check that \(settings) is valid JSON, then try "
@@ -284,6 +320,31 @@ extension LmuxController {
             }
             self.settingsModel?.refreshHooks()
             self.focusCurrent()
+            // Onboarding & stale updates run one agent sheet at a time: Claude Code -> Codex -> Antigravity.
+            if HooksSetup.shouldContinueOnboarding(firstRun: firstRun, update: update) {
+                switch agent {
+                case .claude: break
+                case .codex: DispatchQueue.main.async { self.offerAgyHooksIfNeeded() }
+                case .agy: break
+                }
+            }
+        }
+        let content = HooksSheetView(install: install, update: update, diff: HooksSetup.diff(ch),
+                                     settingsPath: settings, cancelTitle: firstRun || install ? "Not Now" : "Cancel",
+                                     agent: agent) { [weak self] confirmed in
+            guard let self else { return }
+            let response: NSApplication.ModalResponse = confirmed ? .OK : .cancel
+            if self.headless {
+                self.headlessHooksSheetPresenter?(nil)
+                complete(response)
+            } else if let sheet = self.window.attachedSheet {
+                self.window.endSheet(sheet, returnCode: response)
+            }
+        }
+        if headless {
+            headlessHooksSheetPresenter?(content)
+        } else {
+            window.beginSheet(HooksSheet.window(content: content), completionHandler: complete)
         }
     }
 
@@ -537,9 +598,17 @@ extension LmuxController {
                 try HooksSetup.apply(ch)
             } catch HookInstaller.InstallError.changedSincePlanned {
                 guard let hook = paths.hookBinary else { throw HookInstaller.InstallError.changedSincePlanned(ch.path) }
-                guard agent == .codex else { throw HookInstaller.InstallError.changedSincePlanned(ch.path) }
-                let again = install ? try CodexHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
+                let again: HookInstaller.Change
+                switch agent {
+                case .claude:
+                    throw HookInstaller.InstallError.changedSincePlanned(ch.path)
+                case .codex:
+                    again = install ? try CodexHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
                                     : try CodexHooksSetup.planUninstall(hooksPath: ch.path)
+                case .agy:
+                    again = install ? try AgyHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
+                                    : try AgyHooksSetup.planUninstall(hooksPath: ch.path)
+                }
                 log("hooks: \(ch.path) changed since shown, planned again")
                 try HooksSetup.apply(again)
             }
@@ -554,6 +623,8 @@ extension LmuxController {
     @objc func uninstallHooksMenu(_ sender: Any?) { presentHooksSheet(install: false) }
     @objc func installCodexHooksMenu(_ sender: Any?) { presentHooksSheet(install: true, agent: .codex) }
     @objc func uninstallCodexHooksMenu(_ sender: Any?) { presentHooksSheet(install: false, agent: .codex) }
+    @objc func installAgyHooksMenu(_ sender: Any?) { presentHooksSheet(install: true, agent: .agy) }
+    @objc func uninstallAgyHooksMenu(_ sender: Any?) { presentHooksSheet(install: false, agent: .agy) }
 }
 
 // MARK: - Sheet (POLISH.md 12)
@@ -564,18 +635,26 @@ enum HooksSheet {
     @MainActor static func window(install: Bool, update: Bool = false, diff: String, settingsPath: String, cancelTitle: String,
                                   agent: AgentKind = .claude, affectedPaths: [String] = [],
                                   done: @escaping (Bool) -> Void) -> HooksSheetWindow {
-        let vc = NSHostingController(rootView: HooksSheetView(install: install, update: update, diff: diff, settingsPath: settingsPath,
-                                                              cancelTitle: cancelTitle, agent: agent, affectedPaths: affectedPaths,
-                                                              done: done))
+        window(content: HooksSheetView(install: install, update: update, diff: diff, settingsPath: settingsPath,
+                                      cancelTitle: cancelTitle, agent: agent, affectedPaths: affectedPaths, done: done))
+    }
+
+    @MainActor static func window(content: HooksSheetView) -> HooksSheetWindow {
+        let vc = NSHostingController(rootView: content)
         vc.sizingOptions = .preferredContentSize
         let w = HooksSheetWindow(contentViewController: vc)
-        w.choose = done
+        w.choose = content.done
         w.styleMask = [.titled, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.backgroundColor = T.Colors.elevatedBackground.nsColor
-        let name = agent == .codex ? "Codex" : "Claude Code"
-        w.setAccessibilityLabel(install ? "Install \(name) hooks" : "Uninstall \(name) hooks")
+        let name: String
+        switch content.agent {
+        case .claude: name = "Claude Code"
+        case .codex: name = "Codex"
+        case .agy: name = "Antigravity"
+        }
+        w.setAccessibilityLabel(content.install ? "Install \(name) hooks" : "Uninstall \(name) hooks")
         return w
     }
 }
@@ -620,13 +699,19 @@ struct HooksSheetView: View {
     }
 
     private var shownPath: String { abbreviateHome(settingsPath) }
-    private var agentName: String { agent == .codex ? "Codex" : "Claude Code" }
+    private var agentName: String {
+        switch agent {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .agy: return "Antigravity"
+        }
+    }
     private var title: String {
-        if update { return agent == .codex ? "Update lmux’s Codex hooks" : "Migrate Claude Code hooks" }
+        if update { return agent == .claude ? "Migrate Claude Code hooks" : "Update lmux’s \(agentName) hooks" }
         return install ? "Know when \(agent.displayName) needs you" : "Uninstall lmux’s \(agentName) hooks?"
     }
     private var confirmationTitle: String {
-        if update { return agent == .codex ? "Update Hooks" : "Migrate Hooks" }
+        if update { return agent == .claude ? "Migrate Hooks" : "Update Hooks" }
         return install ? "Install Hooks" : "Uninstall Hooks"
     }
 
@@ -741,10 +826,24 @@ struct HooksSheetView: View {
             return Text("This is the exact change to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
                 + Text(". Everything else in the file stays byte for byte the same.")
         }
-        return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
-            + Text(" so the sidebar can show when Codex is running, done, or waiting on you. Codex asks once to trust "
-                   + "new hooks: choose “Trust all and continue” the next time it starts. "
-                   + "Uninstalling the hooks restores the file byte for byte.")
+        switch agent {
+        case .codex:
+            return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
+                + Text(" so the sidebar can show when Codex is running, done, or waiting on you. Codex asks once to trust "
+                       + "new hooks: choose “Trust all and continue” the next time it starts. "
+                       + "Uninstalling the hooks restores the file byte for byte.")
+        case .agy:
+            return Text("lmux adds an ") + Text("\"lmux\"").font(.system(size: 11.5, design: .monospaced))
+                + Text(" hook group to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
+                + Text(" so the sidebar can show when Antigravity is running, done, or waiting on you. "
+                       + "Outside lmux, hooks pass through immediately with zero interference. "
+                       + "Uninstalling the hooks restores the file byte for byte.")
+        case .claude:
+            return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
+                + Text(" so the sidebar can show when Claude is running, done, or waiting on you. Claude runs exactly as before. "
+                       + "The first time an agent in another pane needs you, lmux sends a macOS notification, and macOS will ask you to allow it. "
+                       + "Uninstalling the hooks restores the file byte for byte.")
+        }
     }
 
     private func tint(_ line: Substring) -> Color {

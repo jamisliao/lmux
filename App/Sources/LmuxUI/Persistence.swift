@@ -231,14 +231,19 @@ extension LmuxController {
     static func resumeCommand(_ session: String?, saved: String? = nil, agent: AgentKind = .claude) -> String? {
         guard let s = session, ClaudeCommand.isSessionID(s), let saved else { return nil }
         let argv = ClaudeCommand.hasControlCharacter(saved) ? nil : ClaudeCommand.shellWords(saved)
-        if agent == .codex {
+        switch agent {
+        case .codex:
             let ok = argv.map { CodexCommand.isResume($0, session: s) } ?? false
             return " " + CodexCommand.resume(argv: ok ? argv : nil, sessionID: s, inherited: [:]) + "\n"
+        case .agy:
+            let ok = argv.map { AgyCommand.isResume($0, session: s) } ?? false
+            return " " + AgyCommand.resume(argv: ok ? argv : nil, sessionID: s, inherited: [:]) + "\n"
+        case .claude:
+            if let argv, argv.suffix(2) == ["--resume", s], let exe = argv.first, !exe.contains("=") {
+                return " " + ClaudeCommand.resume(argv: argv, sessionID: s, inherited: [:]) + "\n"
+            }
+            return " claude --resume \(s)\n"
         }
-        if let argv, argv.suffix(2) == ["--resume", s], let exe = argv.first, !exe.contains("=") {
-            return " " + ClaudeCommand.resume(argv: argv, sessionID: s, inherited: [:]) + "\n"
-        }
-        return " claude --resume \(s)\n"
     }
 
     /// Returns false when there was nothing (valid) to restore.
@@ -336,6 +341,15 @@ extension LmuxController {
         // only a hook (SessionStart) would bring back (none without hooks: an import, untrusted Codex).
         if let session { markRelaunching(restored, session) }
         restored.agentKind = agent
+        if agent == .codex, input != nil {
+            // Restored Codex runs silently when shells/hooks don't update the window title; still arm the trust hint once.
+            DispatchQueue.main.async { [weak self, weak restored] in
+                MainActor.assumeIsolated {
+                    guard let self, let restored, self.pane(id: restored.id) === restored else { return }
+                    self.noticeCodexStarting(restored, title: "codex", launchRetries: 4)
+                }
+            }
+        }
         restored.resumeCommand = session == nil ? nil : p.resumeCommand
         restored.resumeEnvironment = env
         restored.transcriptPath = session == nil ? nil : p.transcriptPath.flatMap { TranscriptPath.isValid($0) ? $0 : nil }
