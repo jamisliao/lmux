@@ -176,8 +176,25 @@ enum ClaudeProcess {
         return String(cString: buf)
     }
 
-    /// The pty's foreground process group still has members.
-    static func groupAlive(_ pgid: pid_t) -> Bool { pgid > 0 && (kill(-pgid, 0) == 0 || errno == EPERM) }
+    /// Running and stopped members can still report. Signal zero also sees exited members
+    /// that have not been reaped, so inspect the group before rejecting a buffered completion.
+    static func groupAlive(_ pgid: pid_t) -> Bool {
+        guard pgid > 0 else { return false }
+        if kill(-pgid, 0) != 0, errno == ESRCH { return false }
+
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pgid]
+        let count = u_int(mib.count)
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var size = 0
+        // An unreadable or incomplete snapshot must not be treated as proof of exit.
+        guard sysctl(&mib, count, nil, &size, nil, 0) == 0, size % stride == 0 else { return true }
+        if size == 0 { return kill(-pgid, 0) == 0 || errno != ESRCH }
+        var members = [kinfo_proc](repeating: kinfo_proc(), count: size / stride)
+        let result = members.withUnsafeMutableBytes { sysctl(&mib, count, $0.baseAddress, &size, nil, 0) }
+        guard result == 0, size % stride == 0, size / stride <= members.count else { return true }
+        if size == 0 { return kill(-pgid, 0) == 0 || errno != ESRCH }
+        return members.prefix(size / stride).contains { Int32($0.kp_proc.p_stat) != SZOMB }
+    }
 
     /// The process exists (a zombie counts until it is reaped).
     static func alive(_ pid: pid_t) -> Bool { pid > 0 && (kill(pid, 0) == 0 || errno == EPERM) }
