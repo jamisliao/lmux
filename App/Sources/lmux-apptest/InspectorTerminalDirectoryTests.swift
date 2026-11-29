@@ -106,7 +106,20 @@ func runInspectorTerminalDirectory(_ report: Report) async -> Int32 {
     } catch {
         report.check("wrote the preview directory fixture", false, error.localizedDescription)
     }
-    return finish(report, controller)
+    let saved = controller.newWorkspace(cwd: base.path)
+    if let pane = saved.focusedPane { controller.paneDidChangeDirectory(pane, current.path) }
+    controller.shutdown()
+    let relaunched = makeController()
+    if let restored = relaunched.model.selected, restored.id == saved.id {
+        relaunched.showInspectorTab(.terminal)
+        report.check("the saved pane starts in a different directory from its workspace",
+                     restored.focusedPane?.cwd == current.path && restored.focusedPane?.reportedWorkingDirectory == nil)
+        await checkInspectorShellDirectory(relaunched, restored, expected: base,
+                                            description: "the persisted workspace starting directory", report: report)
+    } else {
+        report.check("restored the workspace that saved a starting directory", false)
+    }
+    return finish(report, relaunched)
 }
 
 @MainActor

@@ -1296,9 +1296,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         // hitTest takes a point in the receiver's superview (the frame view), i.e. window coordinates.
         let p = contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
         let hit = contentView.hitTest(p)
+        pressedPane = nil
+        if let terminal = visibleInspectorTerminal, hit?.isDescendant(of: terminal) == true {
+            sidebarEscapeArmed = false
+            return
+        }
         var v = hit
         while let cur = v, !(cur is PaneView) { v = cur.superview }
-        pressedPane = nil
         guard let pv = v as? PaneView, let pane = pv.pane else { return }
         sidebarEscapeArmed = false
         // A press on the terminal itself (not on an overlay control) may start a text selection.
@@ -1714,6 +1718,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     func isPaneFocused(_ pane: Pane) -> Bool {
         isAppActive && pane.workspace === model.selected && pane.workspace?.focusedPane === pane
+            && !inspectorTerminalHasFocus
     }
 
     /// Intercepts `⌘↩` (and keypad Enter) while the native Ask tab is visible and active so it never leaks to the PTY.
