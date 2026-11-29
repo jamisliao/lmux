@@ -263,7 +263,7 @@ import Testing
         }
     }
 
-    @Test(arguments: [
+    private static let sourcedClaudeCases: [(String, String, String)] = [
         ("/bin/zsh", ".zshrc", #"if source "$HOME/.claude-functions"; then :; fi"#),
         ("/bin/zsh", ".zshrc", #"source -- "$HOME/.claude-functions""#),
         ("/bin/bash", ".bash_profile", #"source -- "$HOME/.claude-functions""#),
@@ -271,7 +271,15 @@ import Testing
         ("/bin/zsh", ".zshrc", "(( result = (1 << 3) + 2 ))\n" + #"source "$HOME/.claude-functions""#
             + "\ncat >/dev/null <<'EXAMPLE'\n3\nEXAMPLE"),
         ("/bin/zsh", ".zshrc", "cat >/dev/null <<'E\\OF'\ntext\nE\\OF\n" + #"source "$HOME/.claude-functions""#),
-    ])
+        ("/bin/zsh", ".zshrc", nestedQuotesBeforeSource),
+        ("/bin/bash", ".bash_profile", nestedQuotesBeforeSource),
+        ("/bin/zsh", ".zshrc", commentedSubstitutionBeforeSource),
+        ("/bin/bash", ".bash_profile", commentedSubstitutionBeforeSource),
+        ("/bin/zsh", ".zshrc", continuedHeredocBeforeSource),
+        ("/bin/bash", ".bash_profile", continuedHeredocBeforeSource),
+    ]
+
+    @Test(arguments: ShellStartupInstallerTests.sourcedClaudeCases)
     func migrationStopsWhenShellSourcesCustomClaude(shell: String, startup: String, code: String) throws {
         let home = try home()
         let rc = home.appendingPathComponent(startup)
@@ -295,8 +303,34 @@ import Testing
             _ = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
                                                         settingsPath: settings.path, pristineDirectory: nil)
         }
+        let status = try ShellStartupInstaller.status(home: home, loginShell: shell, settingsPath: settings.path)
+        #expect(status.loginIssue?.contains(".claude-functions") == true)
         #expect(try Data(contentsOf: settings) == legacy)
     }
+
+    private static let nestedQuotesBeforeSource = #"""
+    label="$(printf %s "it's ready")"
+    source "$HOME/.claude-functions"
+    : 'end'
+    """#
+
+    private static let continuedHeredocBeforeSource = #"""
+    cat >/dev/null <<EOF
+    joined\
+    EOF
+    "
+    EOF
+    source "$HOME/.claude-functions"
+    """#
+
+    private static let commentedSubstitutionBeforeSource = #"""
+    label=$(
+      # It isn't necessary to acquire a label from the environment.
+      printf %s ready
+    )
+    source "$HOME/.claude-functions"
+    # This comment's closing parenthesis is only text. )
+    """#
 
     @Test(arguments: [
         ("<<'EXAMPLE'", "", "EXAMPLE"),

@@ -13,7 +13,7 @@ private let hookLog = Logger(subsystem: "dev.lmux.app", category: "hooks")
 extension LmuxController {
     func startHookServer() {
         let server = HookSocketServer(path: paths.hookSocket, onEvent: { [weak self] event in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleSocketHook(event) } }
+            DispatchQueue.main.async { self?.handleSocketHook(event) }
         }, onError: { msg in
             // Sizes and parse errors only (HookSocketServer never puts line content in `msg`).
             hookLog.error("hook socket: \(msg, privacy: .private)")
@@ -436,16 +436,18 @@ extension LmuxController {
     /// A real switch (quit + new claude, `/clear`, `/resume`) arrives as a SessionStart
     /// from the foreground claude and rebinds the pane.
     func acceptHook(_ pane: Pane, _ e: HookEvent) -> Bool {
-        if isNestedClaude(pane, e) == true { return false }
         let sid = e.sessionID ?? ""
+        let bound = pane.claudeSessionID
         // Only the pane's foreground claude may bind or switch it. A claude outside that group
         // (nohup / double fork from Claude's Bash tool reparents to launchd, so no ancestor
         // shows it) only ever reaches the session the pane already shows.
-        if let pgid = e.claudePGID, case let fg = pane.foregroundPID, fg > 0, pgid != fg,
-           sid != pane.claudeSessionID || sid.isEmpty {
-            return false
+        if let pgid = e.claudePGID {
+            let fg = pane.foregroundPID
+            if fg > 0, pgid != fg, e.claudeAncestorGroups.contains(fg) || sid != bound || sid.isEmpty {
+                return false
+            }
         }
-        guard let bound = pane.claudeSessionID else { return e.kind != .sessionEnd || sid.isEmpty }
+        guard let bound else { return e.kind != .sessionEnd || sid.isEmpty }
         if sid.isEmpty || sid == bound { return true }
         // Another session from the pane's own (or a new foreground) claude: a switch.
         return e.kind == .sessionStart
@@ -844,23 +846,13 @@ extension LmuxController {
     /// above it (whose argv `codex resume` replays, whose exit ends the session), never for a
     /// nested agent: those run under the app-server, so their first ancestor group isn't the pane's.
     func codexRunnerAsCodex(_ pane: Pane, _ e: HookEvent) -> HookEvent {
+        guard e.agent == .codex, let pgid = e.claudePGID, let parent = e.claudeAncestorGroups.first else { return e }
         let fg = pane.foregroundPID
-        guard e.agent == .codex, fg > 0, let pgid = e.claudePGID, pgid != fg, e.claudeAncestorGroups.first == fg else { return e }
+        guard fg > 0, pgid != fg, parent == fg else { return e }
         var e = e
         e.claudePGID = fg
         e.claudePID = ClaudeProcess.representative(ofGroup: fg) ?? e.claudePID
         return e
-    }
-
-    /// true: the hook ran in a claude started underneath the pane's foreground claude (its
-    /// own group, the foreground group among its ancestors'). false: the foreground claude.
-    /// nil: can't tell (an older lmux-hook, no pty yet, or a claude from elsewhere).
-    func isNestedClaude(_ pane: Pane, _ e: HookEvent) -> Bool? {
-        guard let pgid = e.claudePGID else { return nil }
-        let fg = pane.foregroundPID
-        guard fg > 0 else { return nil }
-        if pgid == fg { return false }
-        return e.claudeAncestorGroups.contains(fg) ? true : nil
     }
 
     /// `permission_mode` values (Claude Code 2.1; Codex sends default / bypassPermissions / dontAsk).

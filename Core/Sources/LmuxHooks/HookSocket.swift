@@ -245,6 +245,8 @@ public final class HookSocketServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var listenSource: DispatchSourceRead?
     private var clients: [Int32: (source: DispatchSourceRead, buffer: Data)] = [:]
+    // Each read copies its received bytes into the client's buffer before the next read.
+    private var readBuffer = [UInt8](repeating: 0, count: 64 * 1024)
 
     public init(path: String = HookSocket.defaultPath(),
                 queue: DispatchQueue = DispatchQueue(label: "lmux.hook-server"),
@@ -320,16 +322,15 @@ public final class HookSocketServer: @unchecked Sendable {
 
     private func readClient(_ fd: Int32) {
         guard var client = clients[fd] else { return }
-        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         var eof = false
         while true {
-            let n = chunk.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            let n = readBuffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
             if n > 0 {
                 // Complete lines go out as they arrive; only the unfinished tail is kept (one
                 // compaction per read, searched from the new bytes on), so a sender can't make the
                 // buffer grow past the cap or cost quadratic time.
                 let scanFrom = client.buffer.endIndex
-                client.buffer.append(chunk, count: n)
+                client.buffer.append(readBuffer, count: n)
                 var start = client.buffer.startIndex
                 var from = scanFrom
                 while let nl = client.buffer[from...].firstIndex(of: 0x0A) {

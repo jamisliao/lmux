@@ -602,6 +602,17 @@ func runCompat() async -> Int32 {
     // ------------------------------------- ⌘ shortcuts with the Korean IME (cmux #1790 #1945 #2215)
     if want("imecmd") {
         r.section = "imecmd"
+        let previousLayout = NSEvent.layoutCharactersOverride
+        NSEvent.layoutCharactersOverride = { event, modifiers in
+            // The synthetic Korean 2-Set events use ASCII brackets, including
+            // when AppKit asks for the unshifted character on a Zhuyin host.
+            switch event.keyCode {
+            case 33: return modifiers.contains(.shift) ? "{" : "["
+            case 30: return modifiers.contains(.shift) ? "}" : "]"
+            default: return previousLayout?(event, modifiers)
+            }
+        }
+        defer { NSEvent.layoutCharactersOverride = previousLayout }
         // The Korean 2-Set source: ⌘ events carry the Latin character, the key's own character is the jamo.
         let jamo: [String: String] = ["n": "ㅜ", "d": "ㅇ", "D": "ㅇ", "w": "ㅈ", "W": "ㅉ", "f": "ㄹ", "s": "ㄴ"]
         func press(_ ch: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags) async {
@@ -653,8 +664,10 @@ func runCompat() async -> Int32 {
             await step("⌃⌘]", "]", 30, [.command, .control]) { c.model.selected === ws }
             let t0 = ws.focusedPane
             await step("⌘T", "t", 17, [.command]) { ws.focusedPane !== t0 && ws.root.find(t0!)?.tabs.count == 2 }
+            let t1 = ws.focusedPane
             await step("⇧⌘[", "{", 33, [.command, .shift]) { ws.focusedPane === t0 }
-            await step("⇧⌘]", "}", 30, [.command, .shift]) { ws.focusedPane !== t0 }
+            if let t0, ws.focusedPane !== t0 { c.focus(t0) }
+            await step("⇧⌘]", "}", 30, [.command, .shift]) { t1 !== t0 && ws.focusedPane === t1 }
             await step("⌘9", "9", 25, [.command]) { c.model.selected === c.model.workspaces.last }
             let sb = c.model.sidebarVisible
             await step("⌃⌘S", "s", 1, [.command, .control]) { c.model.sidebarVisible != sb }

@@ -16,7 +16,7 @@ public enum ShellStartupInstaller {
     )
     private static let shellDataToken = try! NSRegularExpression(pattern:
         #"""
-        \\(?:\r\n|[\s\S])|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|(?<![^ \t\r\n;|&()])[#][^\r\n]*|(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\r\n]*'|"(?:\\.|[^"\\\r\n])*"|\\.|[^\\ \t\r\n;&|<>()"'])+)|(\r?\n)|(\$?\(\()
+        \\(?:\r\n|[\s\S])|(?<![^ \t\r\n;|&()])[#][^\r\n]*|(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\r\n]*'|"(?:\\.|[^"\\\r\n])*"|\\.|[^\\ \t\r\n;&|<>()"'])+)|(\r?\n)|(\$?\(\()|(['"`]|\$\()
         """#
     )
     private static let heredocWordPart = try! NSRegularExpression(pattern:
@@ -58,6 +58,7 @@ public enum ShellStartupInstaller {
         case missingLoginStartup(String)
         case wouldShadowLoginStartup(String)
         case customClaudeFunction(String)
+        case incompleteShellSyntax(String)
 
         public var errorDescription: String? {
             switch self {
@@ -69,6 +70,7 @@ public enum ShellStartupInstaller {
             case .missingLoginStartup(let path): return "The login shell doesn’t read any of the selected startup files. Create \(path) and open the install preview again."
             case .wouldShadowLoginStartup(let path): return "Bash currently reads \(path). Set up a .bash_profile that sources it before migrating hooks."
             case .customClaudeFunction(let path): return "A custom claude function in \(path) takes precedence. Rename or remove it before migrating. To keep it, pass --settings \"$LMUX_CLAUDE_SETTINGS\" from your function and verify it in a new lmux tab before removing the old hooks."
+            case .incompleteShellSyntax(let path): return "Could not finish inspecting shell syntax in \(path). Review its quotes and heredocs before migrating."
             }
         }
     }
@@ -288,7 +290,7 @@ public enum ShellStartupInstaller {
             guard var text = try readStartup(path) else { continue }
             if let range = try blockRange(in: text, path: path) { text.removeSubrange(range) }
             let entire = NSRange(text.startIndex..., in: text)
-            let data = shellDataRanges(in: text)
+            guard let data = shellDataRanges(in: text) else { return .incompleteShellSyntax(path) }
             func isCode(_ match: NSTextCheckingResult) -> Bool {
                 !data.contains { NSLocationInRange(match.range.location, $0) }
             }
@@ -307,10 +309,10 @@ public enum ShellStartupInstaller {
 
     /// Locate comments, quoted words, and heredoc payloads without evaluating startup code.
     /// A source operand can still be quoted. Only the start of the command must be outside these ranges.
-    private static func shellDataRanges(in text: String) -> [NSRange] {
+    private static func shellDataRanges(in text: String) -> [NSRange]? {
         let source = text as NSString
         var data: [NSRange] = []
-        var pending: [(word: String, stripsTabs: Bool)] = []
+        var pending: [(word: String, stripsTabs: Bool, joinsLines: Bool)] = []
         var offset = 0
         while offset < source.length,
               let token = shellDataToken.firstMatch(in: text, options: .withTransparentBounds,
@@ -318,44 +320,99 @@ public enum ShellStartupInstaller {
             offset = NSMaxRange(token.range)
             let word = token.range(at: 2)
             if word.location != NSNotFound {
-                pending.append((heredocDelimiter(source.substring(with: word)), token.range(at: 1).length != 0))
-                data.append(token.range)
-            } else if token.range(at: 4).location != NSNotFound {
-                // The shift operator in an arithmetic expression is not a redirection.
-                var depth = 2
-                while offset < source.length && depth > 0 {
-                    switch source.character(at: offset) {
-                    case 0x28: depth += 1  // (
-                    case 0x29: depth -= 1  // )
-                    default: break
-                    }
-                    offset += 1
+                let raw = source.substring(with: word)
+                pending.append((heredocDelimiter(raw), token.range(at: 1).length != 0,
+                                !raw.contains(where: { "'\"\\".contains($0) })))
+            } else if token.range(at: 4).location != NSNotFound || token.range(at: 5).location != NSNotFound {
+                let contexts: [ShellContext]
+                if token.range(at: 4).location != NSNotFound {
+                    // An arithmetic shift is not a heredoc operator.
+                    contexts = [.parenthesis, .parenthesis]
+                } else {
+                    contexts = [ShellContext(rawValue: source.character(at: token.range.location)) ?? .parenthesis]
                 }
-                data.append(NSRange(token.range.location..<offset))
+                guard let end = endOfShellContext(in: source, after: offset, contexts: contexts) else { return nil }
+                offset = end
             } else if token.range(at: 3).location != NSNotFound {
-                for (word, stripsTabs) in pending {
-                    let start = offset
-                    var next = start
-                    while next < source.length {
-                        var end = next
-                        var contentEnd = next
-                        source.getLineStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: next, length: 0))
-                        let line = source.substring(with: NSRange(next..<contentEnd))
-                        next = end
-                        let delimiter = stripsTabs ? line.drop(while: { $0 == "\t" }) : line[...]
-                        if delimiter == word {
-                            offset = next
-                            data.append(NSRange(start..<offset))
-                            break
-                        }
-                    }
+                for (word, stripsTabs, joinsLines) in pending {
+                    guard let end = endOfHeredoc(in: source, from: offset, word: word,
+                                                 stripsTabs: stripsTabs, joinsLines: joinsLines) else { return nil }
+                    data.append(NSRange(offset..<end))
+                    offset = end
                 }
                 pending.removeAll()
-            } else {
-                data.append(token.range)
+                continue
+            }
+            data.append(NSRange(token.range.location..<offset))
+        }
+        return pending.isEmpty ? data : nil
+    }
+
+    private enum ShellContext: UInt16 {
+        case singleQuote = 0x27, doubleQuote = 0x22, backtick = 0x60, parenthesis = 0x29
+    }
+
+    private static func endOfShellContext(in source: NSString, after start: Int, contexts: [ShellContext]) -> Int? {
+        var contexts = contexts
+        var next = start
+        while let context = contexts.last, next < source.length {
+            let char = source.character(at: next)
+            next += 1
+            if char == context.rawValue {
+                contexts.removeLast()
+            } else if context == .singleQuote {
+                continue
+            } else if char == 0x5C {
+                next = min(next + 1, source.length)
+            } else if context != .backtick, char == 0x24, next < source.length, source.character(at: next) == 0x28 {
+                // A command substitution inside double quotes has its own quoting context.
+                contexts.append(.parenthesis)
+                next += 1
+            } else if char == ShellContext.backtick.rawValue {
+                contexts.append(.backtick)
+            } else if context == .parenthesis {
+                switch char {
+                case 0x28: contexts.append(.parenthesis)
+                case ShellContext.singleQuote.rawValue: contexts.append(.singleQuote)
+                case ShellContext.doubleQuote.rawValue: contexts.append(.doubleQuote)
+                case 0x23 where startsShellComment(in: source, at: next - 1):
+                    next = NSMaxRange(source.lineRange(for: NSRange(location: next - 1, length: 0)))
+                default: break
+                }
             }
         }
-        return data
+        return contexts.isEmpty ? next : nil
+    }
+
+    private static func startsShellComment(in source: NSString, at offset: Int) -> Bool {
+        guard offset > 0 else { return true }
+        switch source.character(at: offset - 1) {
+        case 0x09, 0x0A, 0x0D, 0x20, 0x26, 0x28, 0x29, 0x3B, 0x7C: return true
+        default: return false
+        }
+    }
+
+    private static func endOfHeredoc(in source: NSString, from start: Int, word: String,
+                                     stripsTabs: Bool, joinsLines: Bool) -> Int? {
+        var offset = start
+        var logicalLine = ""
+        while offset < source.length {
+            var end = offset
+            var contentEnd = offset
+            source.getLineStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: offset, length: 0))
+            let physicalLine = source.substring(with: NSRange(offset..<contentEnd))
+            offset = end
+            let trailingEscapes = joinsLines ? physicalLine.reversed().prefix { $0 == "\\" }.count : 0
+            if end > contentEnd, trailingEscapes % 2 == 1 {
+                logicalLine += physicalLine.dropLast()
+                continue
+            }
+            logicalLine += physicalLine
+            let delimiter = stripsTabs ? logicalLine.drop(while: { $0 == "\t" }) : logicalLine[...]
+            if delimiter == word { return offset }
+            logicalLine = ""
+        }
+        return nil
     }
 
     private static func heredocDelimiter(_ word: String) -> String {
