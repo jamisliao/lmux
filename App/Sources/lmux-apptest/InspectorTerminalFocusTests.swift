@@ -94,10 +94,15 @@ func runInspectorTerminalCollapse() async -> Int32 {
     let completedWhileNarrow = autoHidden ? await narrow.releaseAndWait() : false
     report.check("right shell acknowledges completion while hidden at narrow width",
                  completedWhileNarrow && controller.root.rightInspectorHost.isHidden)
+    controller.menuOpenInspectorTerminal(nil)
+    report.check("the Inspector shortcut leaves keyboard focus in the central terminal at narrow width",
+                 controller.root.rightInspectorHost.isHidden && window.firstResponder === central)
     window.setFrame(frame, display: false)
     controller.root.layoutSubtreeIfNeeded()
     let widened = await waitFor { controller.visibleInspectorTerminal === right && narrow.hasOutput(in: right) }
     report.check("widening restores the same shell and its new output", widened)
+    report.check("widening after the rejected shortcut leaves the keyboard in the central terminal",
+                 widened && window.firstResponder === central)
     return finish(report, controller)
 }
 

@@ -733,11 +733,16 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     /// The foreground process group of `pid`'s controlling terminal, nil without one.
     static func terminalForegroundGroup(_ pid: pid_t) -> pid_t? {
+        terminalPeer(pid)?.foregroundGroup
+    }
+
+    private static func terminalPeer(_ pid: pid_t) -> (deviceID: UInt32, foregroundGroup: pid_t?)? {
+        guard pid > 0 else { return nil }
         var info = proc_bsdinfo()
         let n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
-        guard n == Int32(MemoryLayout<proc_bsdinfo>.size), info.e_tdev != UInt32(bitPattern: -1), info.e_tdev != 0,
-              info.e_tpgid > 0 else { return nil }
-        return pid_t(info.e_tpgid)
+        guard n == Int32(MemoryLayout<proc_bsdinfo>.size), info.e_tdev != UInt32.max, info.e_tdev != 0 else { return nil }
+        let group = pid_t(bitPattern: info.e_tpgid)
+        return (info.e_tdev, group > 0 ? group : nil)
     }
 
     /// The pane a CLI call came from (by its token), nil = from outside lmux.
@@ -1634,14 +1639,15 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                     allowExternal: Bool, allowCrossPane: Bool) -> SendResult? {
         if tokenPane == nil, !allowExternal { return .externalDenied }
         guard !allowCrossPane else { return nil }
-        let terminalGroup = tokenPane == nil ? peerPID.flatMap {
-            $0 > 0 ? Self.terminalForegroundGroup(pid_t($0)) : nil
-        } : nil
-        if let caller = tokenPane ?? terminalGroup.flatMap(pane(inTerminalGroup:)) {
-            return caller === target ? nil : .crossPaneDenied
-        }
-        if let terminalGroup, model.workspaces.contains(where: { $0.inspectorTerminal?.foregroundPID == terminalGroup }) {
+        if let tokenPane { return tokenPane === target ? nil : .crossPaneDenied }
+        guard let peerPID, let pid = pid_t(exactly: peerPID), let peer = Self.terminalPeer(pid) else { return nil }
+        // The Inspector is an input origin, not a CLI target. Its tty device stays
+        // the same when the foreground job changes.
+        if model.workspaces.contains(where: { $0.inspectorTerminal?.ttyDeviceID == peer.deviceID }) {
             return .crossPaneDenied
+        }
+        if let caller = peer.foregroundGroup.flatMap(pane(inTerminalGroup:)) {
+            return caller === target ? nil : .crossPaneDenied
         }
         return nil
     }

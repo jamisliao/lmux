@@ -1144,6 +1144,22 @@ open class SurfaceView: NSView, NSTextInputClient {
         return pid_t(truncatingIfNeeded: ghostty_surface_foreground_pid(surface))
     }
 
+    private var ttyPath: String? {
+        guard let surface else { return nil }
+        let name = ghostty_surface_tty_name(surface)
+        defer { ghostty_string_free(name) }
+        guard let ptr = name.ptr, name.len > 0 else { return nil }
+        let path = String(decoding: UnsafeRawBufferPointer(start: ptr, count: Int(name.len)), as: UTF8.self)
+        return path.hasPrefix("/") ? path : "/dev/" + path
+    }
+
+    public var ttyDeviceID: UInt32? {
+        guard let ttyPath else { return nil }
+        var info = stat()
+        guard ttyPath.withCString({ stat($0, &info) }) == 0, info.st_mode & S_IFMT == S_IFCHR else { return nil }
+        return UInt32(bitPattern: info.st_rdev)
+    }
+
     /// lmux: Ghostty's own "closing this would kill something" check.
     /// lmux: the terminal has a selection (tests).
     public var hasSelection: Bool {
@@ -1260,19 +1276,13 @@ open class SurfaceView: NSView, NSTextInputClient {
     /// IO thread just after the surface is made: waited for up to `timeout`.
     @discardableResult
     public func printOutput(_ text: String, timeout: TimeInterval = 1) -> Bool {
-        guard let surface else { return false }
-        var tty = ""
         let end = Date().addingTimeInterval(timeout)
-        while tty.isEmpty {
-            let s = ghostty_surface_tty_name(surface)
-            if let p = s.ptr, s.len > 0 { tty = String(decoding: UnsafeRawBufferPointer(start: p, count: Int(s.len)), as: UTF8.self) }
-            ghostty_string_free(s)
-            if tty.isEmpty {
-                guard Date() < end else { return false }
-                usleep(500)
-            }
+        var tty = ttyPath
+        while tty == nil && surface != nil && Date() < end {
+            usleep(500)
+            tty = ttyPath
         }
-        if !tty.hasPrefix("/") { tty = "/dev/" + tty }
+        guard let tty else { return false }
         let fd = Darwin.open(tty, O_WRONLY | O_NOCTTY | O_CLOEXEC)
         guard fd >= 0 else { return false }
         // Off the main thread: a write blocks until libghostty's IO thread drains the pty, which

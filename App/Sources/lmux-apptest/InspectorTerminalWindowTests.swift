@@ -156,9 +156,6 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
     let ready = await inspectorTerminalWait { central.foregroundPID > 0 && right.foregroundPID > 0 }
     report.check("both shells are ready", ready)
     let shellGroup = right.foregroundPID
-    report.check("the Inspector peer needs cross-pane opt-in independently of external send",
-                 shellGroup > 0 && controller.sendDenial(to: pane, tokenPane: nil, peerPID: Int(shellGroup),
-                                                         allowExternal: true, allowCrossPane: false) == .crossPaneDenied)
     right.sendText("/bin/sh -c '/bin/sleep 60; echo finished'\n")
     let nested = await inspectorTerminalWait {
         let group = right.foregroundPID
@@ -168,6 +165,14 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
     }
     report.check("only the Inspector has a busy shell-named foreground job",
                  nested && controller.runningProcess(pane) == nil)
+    let inspectorGroup = right.foregroundPID
+    let peer = ClaudeProcess.representative(ofGroup: inspectorGroup)
+    let reportedGroup = peer.flatMap(LmuxController.terminalForegroundGroup)
+    report.check("the Inspector peer needs cross-pane opt-in independently of external send",
+                 nested && reportedGroup == inspectorGroup &&
+                 controller.sendDenial(to: pane, tokenPane: nil, peerPID: peer.map(Int.init),
+                                       allowExternal: true, allowCrossPane: false) == .crossPaneDenied,
+                 "group=\(inspectorGroup), peer=\(peer ?? 0), peer tty group=\(reportedGroup ?? 0)")
     report.check("the quit confirmation includes the hidden Inspector job",
                  controller.quitConfirmationWorkspaceTitles.last == workspace.title &&
                  controller.quitConfirmationWorkspaceTitles.count == controller.panesNeedingQuitConfirmation.count + 1)
@@ -216,6 +221,8 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
             let declined = await inspectorTerminalWait { !right.needsConfirmQuit }
             report.check("quit follows Ghostty's explicit no-confirmation setting for Inspector surfaces",
                          declined && controller.quitConfirmationWorkspaceTitles.count == controller.panesNeedingQuitConfirmation.count)
+            report.check("the Inspector still identifies a live foreground job for explicit Close",
+                         declined && controller.inspectorTerminalRunningProcess(right) != nil)
         } catch {
             report.check("configured the isolated Ghostty confirmation opt-out", false, error.localizedDescription)
         }

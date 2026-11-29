@@ -642,7 +642,7 @@ func runRealWindow() async -> Int32 {
         r.check("polish \(name): Esc Esc clears, collapses and returns the keyboard to the pane",
                 c.history.query.isEmpty && firstResponderPane(c) != nil, "\(String(describing: w.firstResponder))")
     }
-    // A real Inspector close sheet returns focus to its running shell on Cancel.
+    // Exercise both responses to the real Inspector close sheet.
     let homeWS = c.newWorkspace(cwd: NSHomeDirectory())
     for x in c.model.workspaces where x !== homeWS { c.closeWorkspace(x) }
     c.showInspectorTab(.terminal)
@@ -660,6 +660,17 @@ func runRealWindow() async -> Int32 {
         r.check("cancelling the Inspector close sheet returns to the same busy shell",
                 ready && busy && presented && restored && homeWS.inspectorTerminal === terminal &&
                 terminal.surface != nil && terminal.foregroundPID != shellGroup)
+        let job = terminal.foregroundPID
+        if restored { c.requestCloseInspectorTerminal(terminal) }
+        let presentedAgain = restored ? await rw.waitUntil { w.attachedSheet != nil } : false
+        if presentedAgain { await rw.key(36, settle: 200) }
+        let closed = presentedAgain ? await rw.waitUntil {
+            w.attachedSheet == nil && homeWS.inspectorTerminal == nil &&
+                terminal.surface == nil && !ClaudeProcess.groupAlive(job) &&
+                firstResponderPane(c) === homeWS.focusedPane
+        } : false
+        r.check("confirming the Inspector close sheet ends the job and focuses the central pane",
+                busy && job > 0 && job != shellGroup && closed && c.model.selected === homeWS)
         if let sheet = w.attachedSheet { w.endSheet(sheet, returnCode: .alertSecondButtonReturn) }
         c.closeInspectorTerminal(terminal)
     } else {
