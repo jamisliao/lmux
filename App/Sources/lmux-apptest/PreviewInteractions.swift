@@ -265,6 +265,17 @@ func runPreviewInteractionChecks(_ r: Report, _ c: LmuxController, _ fx: Preview
         sendMonitorKey(0x24, chars: "\r")
         field.removeFromSuperview()
         r.check("焦點在文字輸入框時按 Return 不會誤觸確認", confirmed == 0 && p.view.overlay.card != nil)
+        c.showInspectorTab(.terminal)
+        c.openInspectorTerminal(in: ws, command: "/bin/sh")
+        let inspectorFocused = await waitFor {
+            guard let terminal = c.visibleInspectorTerminal else { return false }
+            return c.window.firstResponder === terminal
+        }
+        sendMonitorKey(0x24, chars: "\r")
+        r.check("右側終端機收到 Return 時不會確認中央預覽上的卡片",
+                inspectorFocused && confirmed == 0 && cancelled == 0 && p.view.overlay.card != nil)
+        if let terminal = ws.inspectorTerminal { c.closeInspectorTerminal(terminal) }
+        c.showInspectorTab(.preview)
         c.focus(p)
         sendMonitorKey(0x35, chars: "\u{1b}")
         r.check("回到預覽 tab 按 Esc 取消卡片並移除 monitor", cancelled == 1 && p.view.overlay.card == nil)

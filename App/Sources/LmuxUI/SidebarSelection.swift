@@ -195,11 +195,12 @@ extension LmuxController: NSMenuItemValidation {
         }
         if item.action == #selector(menuToggleSplitZoom(_:)) { item.title = model.selected?.isZoomed == true ? "Unzoom Split" : "Zoom Split" }
         if item.action == #selector(menuForkSession(_:)) { return model.selected?.focusedPane.flatMap(Self.forkCommand) != nil }
-        if item.action == #selector(menuUndoSend(_:)), inspectorTerminalHasFocus { return false }
+        if inspectorTerminalHasFocus, let action = item.action, Self.terminalOnlyActions.contains(action) {
+            return action == #selector(menuGhosttyBinding(_:))
+        }
         if window?.firstResponder is NSText, let action = item.action, Self.terminalOnlyActions.contains(action) {
             return false
         }
-        if item.action == #selector(menuGhosttyBinding(_:)), inspectorTerminalHasFocus { return true }
         if model.selected?.focusedPane?.preview != nil, let action = item.action, Self.terminalOnlyActions.contains(action) {
             return false
         }

@@ -639,7 +639,8 @@ extension LmuxController {
                       let win = card.window, event.window === win,
                       !(win.firstResponder is NSText),
                       pane.workspace === self.model.selected,
-                      pane.workspace?.focusedPane === pane else {
+                      pane.workspace?.focusedPane === pane,
+                      self.isFirstResponder(in: pane) else {
                     return event
                 }
                 return answer(event) ? nil : event
@@ -718,6 +719,7 @@ extension LmuxController {
     }
 
     @objc func menuCopyOriginal(_ sender: Any?) {
+        guard !inspectorTerminalHasFocus else { return }
         guard let p = model.selected?.focusedPane, p.transcriptPath != nil || p.lastReply != nil else { NSSound.beep(); return }
         Task { await copyOriginal(p) }
     }

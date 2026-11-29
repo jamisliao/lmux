@@ -29,6 +29,10 @@ extension LmuxController {
             }
         let terminal = SurfaceView(app: app, options: SurfaceOptions(command: command, workingDirectory: cwd))
         guard terminal.surface != nil else { return }
+        terminal.onFocusChange = { [weak self, weak terminal] focused in
+            guard let terminal else { return }
+            self?.updateSecureInputFocus(terminal, focused: focused)
+        }
         terminal.focusDidChange(false)
         terminal.setOcclusion(visible: false)
         workspace.inspectorTerminal = terminal
@@ -74,7 +78,7 @@ extension LmuxController {
         alert.messageText = "關閉終端機？"
         alert.informativeText = "關閉後會結束執行中的程序。"
         alert.addButton(withTitle: "關閉")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
         let restoreInspectorFocus = window.firstResponder === terminal
         alert.beginSheetModal(for: window) { [weak self, weak terminal] response in
             guard let self, let terminal else { return }

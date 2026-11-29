@@ -134,16 +134,17 @@ extension LmuxController {
 
     @objc func menuFind(_ sender: Any?) {
         // A find scrolls the viewport lmux is reading to drive Claude's rewind.
-        guard let p = model.selected?.focusedPane, let s = p.surface, !s.inputHeld else { return }
+        guard !inspectorTerminalHasFocus,
+              let p = model.selected?.focusedPane, let s = p.surface, !s.inputHeld else { return }
         if !s.performBindingAction("start_search") { searchStarted(p, needle: nil) }
     }
 
     @objc func menuFindNext(_ sender: Any?) {
-        guard let s = model.selected?.focusedPane?.surface, !s.inputHeld else { return }
+        guard !inspectorTerminalHasFocus, let s = model.selected?.focusedPane?.surface, !s.inputHeld else { return }
         _ = s.performBindingAction("navigate_search:next")
     }
     @objc func menuFindPrevious(_ sender: Any?) {
-        guard let s = model.selected?.focusedPane?.surface, !s.inputHeld else { return }
+        guard !inspectorTerminalHasFocus, let s = model.selected?.focusedPane?.surface, !s.inputHeld else { return }
         _ = s.performBindingAction("navigate_search:previous")
     }
 
@@ -160,12 +161,29 @@ extension LmuxController {
         }
     }
 
-    /// Engage or release the system's secure input to match the setting and app activity.
+    func setAutomaticSecureInput(_ enabled: Bool, for surface: SurfaceView) {
+        surface.passwordInput = enabled
+        if secureInputSurface === surface { applySecureInput() }
+    }
+
+    func updateSecureInputFocus(_ surface: SurfaceView, focused: Bool) {
+        if focused {
+            secureInputSurface = surface
+        } else if secureInputSurface === surface {
+            secureInputSurface = nil
+        }
+        applySecureInput()
+    }
+
+    var wantsSecureInput: Bool {
+        secureInputWanted || secureInputSurface?.passwordInput == true
+    }
+
+    /// Apply the manual setting or the focused terminal's temporary password state.
     func applySecureInput() {
-        let want = secureInputWanted && NSApp.isActive
+        let want = !didShutdown && wantsSecureInput && NSApp.isActive
         if want && !secureInputEngaged {
-            EnableSecureEventInput()
-            secureInputEngaged = true
+            secureInputEngaged = EnableSecureEventInput() == noErr
         } else if !want && secureInputEngaged {
             DisableSecureEventInput()
             secureInputEngaged = false
