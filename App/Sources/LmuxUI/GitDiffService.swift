@@ -19,7 +19,6 @@ public final class GitDiffService {
     @ObservationIgnored private var watchedRoot: String?
     @ObservationIgnored private var watchedGitDir: String?
     @ObservationIgnored private var worktreeWatchers: [PreviewWatcher] = []
-    @ObservationIgnored private var directoryWatcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var worktreeRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var worktreeHunkMode: (() -> Bool)?
 
@@ -34,10 +33,6 @@ public final class GitDiffService {
 
     public init(gitPath: String = "/usr/bin/git") {
         self.gitPath = gitPath
-    }
-
-    deinit {
-        directoryWatcher?.cancel()
     }
 
     public func needsHunksRefresh(for cwd: String?) -> Bool {
@@ -61,8 +56,6 @@ public final class GitDiffService {
         worktreeRefreshTask = nil
         for watcher in worktreeWatchers { watcher.stop() }
         worktreeWatchers.removeAll()
-        directoryWatcher?.cancel()
-        directoryWatcher = nil
         watchedRoot = nil
         watchedGitDir = nil
     }
@@ -84,27 +77,26 @@ public final class GitDiffService {
                 }
                 guard !Task.isCancelled, let self, Self.sameDirectory(self.requestedCwd, cwd),
                       let includeHunks = self.worktreeHunkMode else { return }
+                if gitDir == nil {
+                    let generation = self.currentGeneration
+                    let local = await Task.detached(priority: .utility) {
+                        // A new checkout needs Git discovery. Ordinary preview changes only need a rescan.
+                        Self.closestCheckoutRoot(in: cwd) == nil ? Self.localPreviewSnapshot(in: cwd) : nil
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    self.worktreeRefreshTask = nil
+                    guard self.currentGeneration == generation else { return }
+                    if let local {
+                        if self.snapshot != local { self.snapshot = local }
+                        return
+                    }
+                }
                 self.worktreeRefreshTask = nil
                 self.refresh(cwd: cwd, immediate: true, includeHunks: includeHunks())
             }
         }
         guard let gitDir else {
-            // Preview chips list only the current directory. A recursive stream would rescan on
-            // unrelated writes anywhere below it, including in a user's home directory.
-            let descriptor = Darwin.open(root, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
-            guard descriptor >= 0 else {
-                watchedRoot = nil
-                return
-            }
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: descriptor,
-                eventMask: [.write, .rename, .delete, .revoke],
-                queue: .main
-            )
-            source.setEventHandler { MainActor.assumeIsolated { onChange() } }
-            source.setCancelHandler { Darwin.close(descriptor) }
-            directoryWatcher = source
-            source.activate()
+            worktreeWatchers.append(PreviewWatcher(candidateDirectory: URL(fileURLWithPath: root), onChange: onChange))
             return
         }
         worktreeWatchers.append(PreviewWatcher(worktree: URL(fileURLWithPath: root), onChange: onChange))
@@ -190,12 +182,10 @@ public final class GitDiffService {
             case .notGitRepo:
                 self.watchWorktree(root: cwd, cwd: cwd)
                 let local = await Task.detached(priority: .utility) {
-                    (PreviewRoot(URL(fileURLWithPath: cwd)), Self.scanPreviewCandidates(in: cwd))
+                    Self.localPreviewSnapshot(in: cwd)
                 }.value
                 guard self.currentGeneration == gen else { return }
-                var snapshot = GitDiffSnapshot(cwd: cwd, isGitRepo: false, previewCandidates: local.1)
-                snapshot.previewRoot = local.0
-                self.snapshot = snapshot
+                self.snapshot = local
                 self.snapshotHasHunks = true
                 self.requestedIncludeHunks = true
                 self.isLoading = false
@@ -291,11 +281,16 @@ public final class GitDiffService {
     nonisolated static func validatedCheckoutRoot(reported: String, cwd: String) -> String? {
         guard reported.hasPrefix("/"), !PreviewTarget.hasUnsafeScalar(reported) else { return nil }
         let reportedPath = URL(fileURLWithPath: reported).resolvingSymlinksInPath().standardizedFileURL.path
+        guard let root = closestCheckoutRoot(in: cwd), sameDirectory(root, reportedPath) else { return nil }
+        return root
+    }
+
+    private nonisolated static func closestCheckoutRoot(in cwd: String) -> String? {
         var directory = URL(fileURLWithPath: cwd).resolvingSymlinksInPath().standardizedFileURL
         while true {
             let marker = directory.appendingPathComponent(".git")
             if FileManager.default.fileExists(atPath: marker.path) {
-                return sameDirectory(directory.path, reportedPath) ? directory.path : nil
+                return directory.path
             }
             let parent = directory.deletingLastPathComponent()
             guard parent.path != directory.path, !parent.path.isEmpty else { return nil }
@@ -808,6 +803,13 @@ public final class GitDiffService {
             GitDiffLine(id: $0 + 1, kind: .added, text: "+" + $1)
         }
         return (capped, contentLines.count, contentLines.count > maxDiffLinesPerFile || hitByteCap, hitByteCap)
+    }
+
+    private nonisolated static func localPreviewSnapshot(in cwd: String) -> GitDiffSnapshot {
+        let previewRoot = PreviewRoot(URL(fileURLWithPath: cwd))
+        var snapshot = GitDiffSnapshot(cwd: cwd, previewCandidates: scanPreviewCandidates(in: cwd))
+        snapshot.previewRoot = previewRoot
+        return snapshot
     }
 
     private nonisolated static func scanPreviewCandidates(in cwd: String) -> [URL] {

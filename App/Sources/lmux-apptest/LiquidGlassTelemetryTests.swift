@@ -1700,6 +1700,9 @@ func runLiquidGlassTelemetry() async -> Int32 {
                 && c.model.inspectorPreviewURLByWorkspace[nextWorkspace.id] == nil
                 && c.model.inspectorPreviewURLByWorkspace[liveWorkspace.id] == nil)
         let nonGitReady = await waitFor(5) { !liveService.isLoading && liveService.snapshot.cwd == otherDirectory.path }
+        final class PreviewLoadingChange: @unchecked Sendable { var fired = false }
+        let previewLoadingChange = PreviewLoadingChange()
+        withObservationTracking { _ = liveService.isLoading } onChange: { previewLoadingChange.fired = true }
         let localNote = otherDirectory.appendingPathComponent("Local.md")
         try "# Local".write(to: localNote, atomically: true, encoding: .utf8)
         let localAdded = await waitFor(5) {
@@ -1710,6 +1713,10 @@ func runLiquidGlassTelemetry() async -> Int32 {
             !liveService.snapshot.previewCandidates.contains { $0.lastPathComponent == "Local.md" }
         }
         r.check("non-Git preview candidates update on creation and removal", nonGitReady && localAdded && localRemoved)
+        r.check("non-Git preview changes do not restart the Git loading cycle", !previewLoadingChange.fired)
+        let initLocal = await runProcess("/usr/bin/git", ["-C", otherDirectory.path, "init", "-q"])
+        let repoDetected = await waitFor(5) { liveService.snapshot.isGitRepo && !liveService.isLoading }
+        r.check("the active directory is detected as a Git checkout after git init", initLocal.status == 0 && repoDetected)
     } catch {
         r.check("live Git worktree fixtures", false, String(describing: error))
     }

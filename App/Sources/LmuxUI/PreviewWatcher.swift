@@ -47,6 +47,30 @@ final class PreviewWatcher {
         }, onChange: onChange)
     }
 
+    /// Preview chips depend on direct children being added, removed, or replaced.
+    convenience init(candidateDirectory: URL, onChange: @escaping @MainActor () -> Void) {
+        let directory = Self.canonicalDiskPath(candidateDirectory.resolvingSymlinksInPath())
+        let prefix = directory == "/" ? "/" : directory + "/"
+        self.init(directory: directory, watchRoot: true, includes: { pathOnDisk, flags in
+            let rescan = UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged)
+            if flags & rescan != 0 { return true }
+            let changes = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+                | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemCloned)
+            guard flags & changes != 0 else { return false }
+            let path = PreviewTarget.canonicalPath(pathOnDisk)
+            guard path.hasPrefix(prefix) else { return false }
+            let name = path.dropFirst(prefix.count)
+            guard !name.isEmpty, !name.contains("/") else { return false }
+            if name.lowercased() == ".git" { return true }
+            // Moving a directory can change the target of an existing preview symlink.
+            if flags & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 { return true }
+            let visible = PreviewTarget.replacingUnsafeScalars(String(name))
+            guard !visible.hasPrefix("."), visible.contains(".") else { return false }
+            let candidate = URL(fileURLWithPath: PreviewTarget.stripLineSuffix(visible), isDirectory: false)
+            return PreviewTarget.kind(candidate) != nil
+        }, onChange: onChange)
+    }
+
     private init(
         directory: String,
         watchRoot: Bool = false,
