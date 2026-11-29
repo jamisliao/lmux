@@ -642,9 +642,31 @@ func runRealWindow() async -> Int32 {
         r.check("polish \(name): Esc Esc clears, collapses and returns the keyboard to the pane",
                 c.history.query.isEmpty && firstResponderPane(c) != nil, "\(String(describing: w.firstResponder))")
     }
-    // First launch: one Home row and the hooks sheet (Esc = Not Now).
+    // A real Inspector close sheet returns focus to its running shell on Cancel.
     let homeWS = c.newWorkspace(cwd: NSHomeDirectory())
     for x in c.model.workspaces where x !== homeWS { c.closeWorkspace(x) }
+    c.showInspectorTab(.terminal)
+    c.openInspectorTerminal(in: homeWS, command: "/bin/sh")
+    if let terminal = homeWS.inspectorTerminal {
+        let ready = await rw.waitUntil { c.visibleInspectorTerminal === terminal && terminal.foregroundPID > 0 }
+        let shellGroup = terminal.foregroundPID
+        terminal.sendText("/bin/sleep 20\n")
+        let busy = await rw.waitUntil { terminal.foregroundPID > 0 && terminal.foregroundPID != shellGroup && terminal.needsConfirmQuit }
+        w.makeFirstResponder(terminal)
+        c.requestCloseInspectorTerminal(terminal)
+        let presented = await rw.waitUntil { w.attachedSheet != nil }
+        if presented { await rw.key(53, settle: 200) }
+        let restored = await rw.waitUntil { w.attachedSheet == nil && w.firstResponder === terminal }
+        r.check("cancelling the Inspector close sheet returns to the same busy shell",
+                ready && busy && presented && restored && homeWS.inspectorTerminal === terminal &&
+                terminal.surface != nil && terminal.foregroundPID != shellGroup)
+        if let sheet = w.attachedSheet { w.endSheet(sheet, returnCode: .alertSecondButtonReturn) }
+        c.closeInspectorTerminal(terminal)
+    } else {
+        r.check("created an Inspector terminal for the close sheet", false)
+    }
+    c.showInspectorTab(.preview)
+    // First launch: one Home row and the hooks sheet (Esc = Not Now).
     for (dark, name) in [(false, "light"), (true, "dark")] {
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         await sleepMs(1000)

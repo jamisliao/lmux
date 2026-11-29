@@ -119,6 +119,7 @@ open class SurfaceView: NSView, NSTextInputClient {
 
     /// lmux: called when this surface gains or loses keyboard focus.
     public var onFocusChange: ((Bool) -> Void)?
+    public var passwordInput = false
     /// lmux: called on every key press / IME commit the user sends to this
     /// surface (one closure call; used to clear "needs input").
     public var onUserInput: (() -> Void)?
@@ -262,6 +263,7 @@ open class SurfaceView: NSView, NSTextInputClient {
         // thread blocked pushing to a full mailbox (only the main thread empties it), and the free
         // below joins that thread: it would wait forever.
         if let surface, let app = ghostty_surface_app(surface) { ghostty_app_tick(app) }
+        focusDidChange(false)
         if let surface { ghostty_surface_free(surface) }
         surface = nil
     }

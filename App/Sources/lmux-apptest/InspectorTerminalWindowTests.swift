@@ -65,6 +65,27 @@ func runInspectorTerminalWindow() async -> Int32 {
     let closeItem = NSMenuItem(title: "", action: #selector(LmuxController.menuClosePane(_:)), keyEquivalent: "")
     report.check("the close menu names its focused Inspector target",
                  controller.validateMenuItem(closeItem) && closeItem.title == "Close Inspector Terminal")
+    let findItem = NSMenuItem(title: "", action: #selector(LmuxController.menuFind(_:)), keyEquivalent: "")
+    controller.menuFind(nil)
+    report.check("Inspector focus disables central search without opening its find bar",
+                 !controller.validateMenuItem(findItem) && workspace.focusedPane?.view.overlay.findBar == nil &&
+                 controller.window.firstResponder === right)
+
+    controller.secureKeyboardEntry = true
+    controller.setAutomaticSecureInput(true, for: right)
+    controller.setAutomaticSecureInput(false, for: right)
+    report.check("ending a password entry leaves manual Secure Keyboard Entry enabled",
+                 controller.secureKeyboardEntry && controller.wantsSecureInput)
+    controller.secureKeyboardEntry = false
+    if let central = workspace.focusedPane?.surface {
+        controller.setAutomaticSecureInput(true, for: central)
+        report.check("an unfocused password prompt does not change secure input for the Inspector",
+                     !controller.wantsSecureInput)
+        controller.window.makeFirstResponder(central)
+        report.check("returning to a password prompt restores temporary secure input",
+                     controller.wantsSecureInput && !controller.secureKeyboardEntry)
+        controller.setAutomaticSecureInput(false, for: central)
+    }
 
     controller.window.makeFirstResponder(right)
     controller.windowShownOverride = false
@@ -97,6 +118,9 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
     let ready = await inspectorTerminalWait { central.foregroundPID > 0 && right.foregroundPID > 0 }
     report.check("both shells are ready", ready)
     let shellGroup = right.foregroundPID
+    report.check("the Inspector group needs cross-pane opt-in independently of external send",
+                 shellGroup > 0 && controller.sendDenial(to: pane, tokenPane: nil, terminalGroup: shellGroup,
+                                                         allowExternal: true, allowCrossPane: false) == .crossPaneDenied)
     right.sendText("/bin/sh -c '/bin/sleep 60; echo finished'\n")
     let nested = await inspectorTerminalWait {
         let group = right.foregroundPID

@@ -122,6 +122,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     /// Per pane: bytes its transcript reader parsed so far, and how often it read from the start (tests).
     var transcriptReads: [String: (bytes: Int, fullReads: Int)] = [:]
     var secureInputWanted = false
+    weak var secureInputSurface: SurfaceView?
     /// A minute tick for the sidebar's elapsed times is pending (tests).
     var ageTickScheduled: Bool { ageTick != nil }
     private var ageTick: DispatchWorkItem?
@@ -297,6 +298,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public func shutdown() {
         guard !didShutdown else { return }
         didShutdown = true
+        applySecureInput()
         saveScrollback()
         saveNow()
         for workspace in model.workspaces {
@@ -315,7 +317,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             p.preview?.close()
         }
     }
-    private var didShutdown = false
+    private(set) var didShutdown = false
 
     var isAppActive: Bool { assumeAppActive || (NSApp.isActive && window.isKeyWindow) }
 
@@ -608,9 +610,10 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             }
             self.scheduleSave()
         }
-        surface.onFocusChange = { [weak self, weak pane] focused in
-            guard focused, let self, let pane else { return }
-            self.surfaceDidFocus(pane)
+        surface.onFocusChange = { [weak self, weak pane, weak surface] focused in
+            guard let self, let surface else { return }
+            self.updateSecureInputFocus(surface, focused: focused)
+            if focused, let pane { self.surfaceDidFocus(pane) }
         }
         surface.onUserInput = { [weak self, weak pane] in
             guard let self, let pane else { return }
@@ -720,8 +723,12 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     func callerPane(token: String?, peerPID: Int?) -> Pane? {
         if let p = pane(token: token) { return p }
         guard let pid = peerPID, pid > 0, let tpgid = Self.terminalForegroundGroup(pid_t(pid)) else { return nil }
+        return pane(inTerminalGroup: tpgid)
+    }
+
+    private func pane(inTerminalGroup group: pid_t) -> Pane? {
         // Each pane's pty has its own foreground process group (what Ghostty reports).
-        return panesByID.values.first { $0.surface != nil && $0.foregroundPID == tpgid }
+        return panesByID.values.first { $0.surface != nil && $0.foregroundPID == group }
     }
 
     /// The foreground process group of `pid`'s controlling terminal, nil without one.
@@ -1519,10 +1526,16 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             return true
         case GHOSTTY_ACTION_SECURE_INPUT:
             let v = action.action.secure_input
+            let source = target.tag == GHOSTTY_TARGET_SURFACE ? view : nil
             onMain {
                 switch v {
-                case GHOSTTY_SECURE_INPUT_ON: self.secureKeyboardEntry = true
-                case GHOSTTY_SECURE_INPUT_OFF: self.secureKeyboardEntry = false
+                case GHOSTTY_SECURE_INPUT_ON, GHOSTTY_SECURE_INPUT_OFF:
+                    let enabled = v == GHOSTTY_SECURE_INPUT_ON
+                    if let source {
+                        self.setAutomaticSecureInput(enabled, for: source)
+                    } else if target.tag == GHOSTTY_TARGET_APP {
+                        self.secureKeyboardEntry = enabled
+                    }
                 default: self.secureKeyboardEntry.toggle()
                 }
             }
@@ -1612,20 +1625,32 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     public enum SendResult: Equatable { case sent, noSuchPane, notTerminal, crossPaneDenied, externalDenied, paneBusy }
 
+    func sendDenial(to target: Pane, tokenPane: Pane?, terminalGroup: pid_t?,
+                    allowExternal: Bool, allowCrossPane: Bool) -> SendResult? {
+        if tokenPane == nil, !allowExternal { return .externalDenied }
+        guard !allowCrossPane else { return nil }
+        if let caller = tokenPane ?? terminalGroup.flatMap(pane(inTerminalGroup:)) {
+            return caller === target ? nil : .crossPaneDenied
+        }
+        if let terminalGroup, model.workspaces.contains(where: { $0.inspectorTerminal?.foregroundPID == terminalGroup }) {
+            return .crossPaneDenied
+        }
+        return nil
+    }
+
     /// `lmux send`: type text into a pane. A process inside pane X (its token) may only type into X
     /// (unless `allowCrossPaneSend`); a caller without a valid token only when `allowExternalSend`
     /// is on, and then still not from inside another pane (its tty says which).
     public func send(text: String, toPane id: String, token: String? = nil, peerPID: Int? = nil) -> SendResult {
         guard let p = panesByID[id] else { return .noSuchPane }
-        if pane(token: token) == nil, !allowExternalSend { return .externalDenied }
-        if !allowCrossPaneSend {
-            if let caller = callerPane(token: token, peerPID: peerPID) {
-                if caller !== p { return .crossPaneDenied }
-            } else if let peerPID, peerPID > 0, let group = Self.terminalForegroundGroup(pid_t(peerPID)),
-                      model.workspaces.contains(where: { $0.inspectorTerminal?.foregroundPID == group }) {
-                return .crossPaneDenied
-            }
-        }
+        let tokenPane = pane(token: token)
+        let external = allowExternalSend
+        let crossPane = allowCrossPaneSend
+        let terminalGroup = tokenPane == nil && external && !crossPane ? peerPID.flatMap {
+            $0 > 0 ? Self.terminalForegroundGroup(pid_t($0)) : nil
+        } : nil
+        if let denial = sendDenial(to: p, tokenPane: tokenPane, terminalGroup: terminalGroup,
+                                   allowExternal: external, allowCrossPane: crossPane) { return denial }
         // 預覽 tab 沒有終端機，不能打字進去（beat: preview-tab.feature）。
         guard let surface = p.surface else { return .notTerminal }
         // lmux is driving Claude Code's rewind menu there: typed text would land in it.
