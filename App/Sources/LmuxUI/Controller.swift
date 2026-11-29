@@ -1714,7 +1714,12 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 /// The lmux window. Focus-on-click and the focus invariant live here so they
 /// hold for every click, whichever view receives it.
 public final class LmuxWindow: NSWindow {
-    weak var controller: LmuxController?
+    weak var controller: LmuxController? {
+        didSet {
+            // Offscreen coordinates alone do not exclude an ordered window from Mission Control.
+            if controller?.headless == true { collectionBehavior.insert(.transient) }
+        }
+    }
 
     /// ⌘W with a multi-selection closes the selected workspaces, before the terminal sees it
     /// (libghostty would close just the focused pane).
