@@ -75,7 +75,7 @@ extension LmuxController {
 
     func requestCloseInspectorTerminal(_ terminal: SurfaceView) {
         guard model.workspaces.contains(where: { $0.inspectorTerminal === terminal }) else { return }
-        guard terminal.needsConfirmQuit, !headless else {
+        guard !headless, inspectorTerminalRunningProcess(terminal) != nil else {
             closeInspectorTerminal(terminal)
             return
         }

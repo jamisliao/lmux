@@ -273,7 +273,10 @@ extension LmuxController {
         guard let workspace = model.selected else { return }
         showInspectorTab(.terminal)
         root.layoutSubtreeIfNeeded()
-        guard !root.rightInspectorHost.isHidden else { return }
+        guard !root.rightInspectorHost.isHidden else {
+            pendingInspectorTerminalFocus = nil
+            return
+        }
         openInspectorTerminal(in: workspace)
         updateInspectorTerminalVisibility()
     }
