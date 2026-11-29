@@ -21,7 +21,7 @@ findings:
   - { id: F13, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:1017", fix: "Preserve the Inspector session without repeatedly launching a finite configured command when the replacement central pane exits.", status: fixed, reach: reachable }
   - { id: F14, severity: WARNING, dimension: 2, scenario: "中央終端機未回報目錄時從 workspace 的工作目錄開始", file: "App/Sources/LmuxUI/InspectorTerminal.swift:16", fix: "Use a terminal-reported working directory before falling back to the workspace and test a central pane whose launch directory differs.", status: fixed, reach: reachable }
   - { id: F15, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/LiquidGlass.swift:339", fix: "Diagnose and fix the missed titlebar double-click so the mounted chip triggers Rename in the full App regression.", status: fixed }
-  - { id: F16, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:66", fix: "Trace and prevent the headless lmux-apptest window from entering a display, keeping the window watcher and full regression gate active.", status: open }
+  - { id: F16, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:66", fix: "Trace and prevent the headless lmux-apptest window from entering a display, keeping the window watcher and full regression gate active.", status: fixed }
 ---
 
 # inspector-terminal 第 3 輪驗證
@@ -62,3 +62,11 @@ findings:
 ## 結果
 
 第 3 輪驗證為 `issues-found`，待修項目為 F16。上輪新增的 F11–F15 已完成複查，F9、F10 仍是文件建議。本輪差異涉及共用的 `Controller.swift`、`MessageActions.swift`、`Model.swift`、`Harness.swift` 與 `apptest.sh`。如需逐項重讀全部規格，可另跑 `/beat:verify inspector-terminal full`。
+
+## F16 修正與回歸
+
+兩次失敗的視窗外框約為主測試視窗的五分之一，寬高比接近。依此推測 macOS 可能將已排序的離屏視窗呈現為縮圖，原始觸發條件尚未獨立重現。離屏 `LmuxWindow` 在排序前套用 AppKit 的 `.transient`，排除 Mission Control 顯示。原有視窗監測與失敗門檻照常執行。
+
+離屏視窗專項新增設定斷言。修正前該斷言失敗，整組 8/9。修正後 9/9。以獨立 `TMPDIR` 跑完整 App 回歸，Inspector 135/135、Liquid Glass 86/86、GPU 25/25、相容性 93/93，視窗隔離、暫存目錄與 shell 歷史檢查均通過。
+
+完整 App 回歸退出碼為 1。唯一失敗為 `big-transcript` 的滑鼠移動延遲檢查，最大 19.81 ms 超過一個 60 Hz 畫格（約 16.67 ms），中位數為 0.71 ms。此輪流程暫停於該回歸結果。

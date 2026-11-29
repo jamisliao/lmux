@@ -7,6 +7,8 @@ func runInspectorTerminalWindow() async -> Int32 {
     let report = Report()
     report.section = "inspector-terminal/window"
     let controller = makeController()
+    report.check("the headless window is excluded from Mission Control",
+                 controller.window.collectionBehavior.contains(.transient))
     guard let workspace = controller.model.selected else {
         report.check("the workspace exists", false)
         return finish(report, controller)
