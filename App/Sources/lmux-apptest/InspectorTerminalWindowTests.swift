@@ -97,8 +97,18 @@ func runInspectorTerminalWindow() async -> Int32 {
     if let pane = workspace.focusedPane {
         controller.assumeAppActive = true
         controller.window.makeFirstResponder(right)
+        let posted = controller.notifier.postedCount
         controller.notify(text: "Central pane alert", title: nil, paneID: pane.id)
-        report.check("Inspector focus leaves a central pane notification unread", pane.unread == 1)
+        report.check("Inspector focus leaves a central pane notification unread",
+                     pane.unread == 1 && controller.notifier.postedCount == posted + 1 &&
+                     controller.model.notifications.first?.read == false)
+        controller.schedulePaneChrome(pane)
+        controller.flushPaneChrome()
+        report.check("a deferred central chrome refresh preserves the unread notification",
+                     pane.unread == 1 && controller.model.notifications.first?.read == false)
+        controller.focusCurrent()
+        report.check("returning to the central terminal marks its notification read",
+                     pane.unread == 0 && controller.model.notifications.first?.read == true)
         controller.assumeAppActive = false
     }
     let other = controller.newWorkspace(select: false)
