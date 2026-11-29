@@ -195,10 +195,16 @@ func runInspectorTerminalLifecycle(_ controller: LmuxController, _ report: Repor
     let focused = await inspectorTerminalWait { controller.window.firstResponder === new }
     report.check("the reopened shell has keyboard focus", focused)
     if focused {
+        let other = controller.newWorkspace(select: false)
+        controller.setSelection([workspace.id, other.id], anchor: workspace.id)
+        report.check("multiple workspace rows stay selected while the Inspector holds focus",
+                     controller.model.isMultiSelection && controller.window.firstResponder === new)
         await cmd("w", window: controller.window)
         report.check("⌘W closes only the focused Inspector terminal",
                      workspace.inspectorTerminal == nil && new.surface == nil &&
-                     controller.model.selected === workspace && workspace.focusedPane === pane)
+                     controller.model.selected === workspace && workspace.focusedPane === pane &&
+                     controller.model.workspaces.contains { $0 === other })
+        controller.clearMultiSelection()
     }
     let frame = controller.window.frame
     controller.window.setFrame(NSRect(x: frame.minX, y: frame.minY, width: 624, height: frame.height), display: false)
@@ -210,4 +216,10 @@ func runInspectorTerminalLifecycle(_ controller: LmuxController, _ report: Repor
     }
     report.check("⌃⌘T opens and focuses the Inspector terminal at narrow width",
                  openedByKeyboard && workspace.inspectorTerminal !== new && workspace.focusedPane === pane)
+    if openedByKeyboard, let shell = workspace.inspectorTerminal {
+        shell.sendText("exit\n")
+        let exited = await inspectorTerminalWait { workspace.inspectorTerminal == nil && shell.surface == nil }
+        report.check("a shell exit frees the Inspector and returns keyboard focus to the central terminal",
+                     exited && controller.window.firstResponder === pane.surface)
+    }
 }

@@ -226,8 +226,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         runtime.onCloseSurface = { [weak self] view, processAlive in
             guard let self else { return }
             guard let pane = self.panesBySurface[ObjectIdentifier(view)] else {
-                if processAlive { self.requestCloseInspectorTerminal(view) }
-                else { self.closeInspectorTerminal(view) }
+                // Ghostty's callback flag reflects its quit-confirmation setting.
+                if view.processExited { self.closeInspectorTerminal(view) }
+                else { self.requestCloseInspectorTerminal(view) }
                 return
             }
             if processAlive { self.requestClosePane(pane) } else { self.closePane(pane) }

@@ -645,38 +645,7 @@ func runRealWindow() async -> Int32 {
     // Exercise both responses to the real Inspector close sheet.
     let homeWS = c.newWorkspace(cwd: NSHomeDirectory())
     for x in c.model.workspaces where x !== homeWS { c.closeWorkspace(x) }
-    c.showInspectorTab(.terminal)
-    c.openInspectorTerminal(in: homeWS, command: "/bin/sh")
-    if let terminal = homeWS.inspectorTerminal {
-        let ready = await rw.waitUntil { c.visibleInspectorTerminal === terminal && terminal.foregroundPID > 0 }
-        let shellGroup = terminal.foregroundPID
-        terminal.sendText("/bin/sleep 20\n")
-        let busy = await rw.waitUntil { terminal.foregroundPID > 0 && terminal.foregroundPID != shellGroup && terminal.needsConfirmQuit }
-        w.makeFirstResponder(terminal)
-        c.requestCloseInspectorTerminal(terminal)
-        let presented = await rw.waitUntil { w.attachedSheet != nil }
-        if presented { await rw.key(53, settle: 200) }
-        let restored = await rw.waitUntil { w.attachedSheet == nil && w.firstResponder === terminal }
-        r.check("cancelling the Inspector close sheet returns to the same busy shell",
-                ready && busy && presented && restored && homeWS.inspectorTerminal === terminal &&
-                terminal.surface != nil && terminal.foregroundPID != shellGroup)
-        let job = terminal.foregroundPID
-        if restored { c.requestCloseInspectorTerminal(terminal) }
-        let presentedAgain = restored ? await rw.waitUntil { w.attachedSheet != nil } : false
-        if presentedAgain { await rw.key(36, settle: 200) }
-        let closed = presentedAgain ? await rw.waitUntil {
-            w.attachedSheet == nil && homeWS.inspectorTerminal == nil &&
-                terminal.surface == nil && !ClaudeProcess.groupAlive(job) &&
-                firstResponderPane(c) === homeWS.focusedPane
-        } : false
-        r.check("confirming the Inspector close sheet ends the job and focuses the central pane",
-                busy && job > 0 && job != shellGroup && closed && c.model.selected === homeWS)
-        if let sheet = w.attachedSheet { w.endSheet(sheet, returnCode: .alertSecondButtonReturn) }
-        c.closeInspectorTerminal(terminal)
-    } else {
-        r.check("created an Inspector terminal for the close sheet", false)
-    }
-    c.showInspectorTab(.preview)
+    await checkInspectorCloseSheet(rw, in: homeWS)
     // First launch: one Home row and the hooks sheet (Esc = Not Now).
     for (dark, name) in [(false, "light"), (true, "dark")] {
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -704,6 +673,70 @@ func runRealWindow() async -> Int32 {
 
     print("\n\(r.passed) passed, \(r.failed) failed")
     return r.failed == 0 ? 0 : 1
+}
+
+@MainActor
+private func checkInspectorCloseSheet(_ rw: RW, in workspace: Workspace) async {
+    let c = rw.c
+    let w = rw.w
+    let config = paths.stateDir.appendingPathComponent("lmux-config")
+    guard LmuxConfig.configFile == config else {
+        rw.r.check("the Inspector sheet config is in the isolated state directory", false)
+        return
+    }
+    let original = try? Data(contentsOf: config)
+    var override = original ?? Data()
+    override.append(contentsOf: "\nconfirm-close-surface = false\n".utf8)
+    do {
+        try override.write(to: config, options: .atomic)
+    } catch {
+        rw.r.check("configured the native Inspector close fixture", false, error.localizedDescription)
+        return
+    }
+    defer {
+        if let original { try? original.write(to: config, options: .atomic) }
+        else { try? FileManager.default.removeItem(at: config) }
+        c.reloadTerminalConfig()
+        c.showInspectorTab(.preview)
+    }
+    c.reloadTerminalConfig()
+    c.showInspectorTab(.terminal)
+    c.openInspectorTerminal(in: workspace, command: "/bin/sh")
+    guard let terminal = workspace.inspectorTerminal else {
+        rw.r.check("created an Inspector terminal for the close sheet", false)
+        return
+    }
+    defer {
+        if let sheet = w.attachedSheet { w.endSheet(sheet, returnCode: .alertSecondButtonReturn) }
+        c.closeInspectorTerminal(terminal)
+    }
+    let ready = await rw.waitUntil { c.visibleInspectorTerminal === terminal && terminal.foregroundPID > 0 }
+    let shellGroup = terminal.foregroundPID
+    terminal.sendText("/bin/sleep 20\n")
+    let busy = await rw.waitUntil {
+        terminal.foregroundPID > 0 && terminal.foregroundPID != shellGroup &&
+            !terminal.needsConfirmQuit && c.inspectorTerminalRunningProcess(terminal) != nil
+    }
+    let job = terminal.foregroundPID
+    w.makeFirstResponder(terminal)
+    await rw.cmd("w", settle: 200)
+    let presented = await rw.waitUntil { w.attachedSheet != nil }
+    if presented { await rw.key(53, settle: 200) }
+    let restored = await rw.waitUntil {
+        w.attachedSheet == nil && w.firstResponder === terminal && terminal.foregroundPID == job
+    }
+    rw.r.check("cancelling Inspector ⌘W returns to the same busy shell with Ghostty quit confirmation off",
+               ready && busy && presented && restored && workspace.inspectorTerminal === terminal)
+    if restored { await rw.cmd("w", settle: 200) }
+    let presentedAgain = restored ? await rw.waitUntil { w.attachedSheet != nil } : false
+    if presentedAgain { await rw.key(36, settle: 200) }
+    let closed = presentedAgain ? await rw.waitUntil {
+        w.attachedSheet == nil && workspace.inspectorTerminal == nil &&
+            terminal.surface == nil && !ClaudeProcess.groupAlive(job) &&
+            firstResponderPane(c) === workspace.focusedPane
+    } : false
+    rw.r.check("confirming Inspector ⌘W ends the job and returns focus to the central pane",
+               busy && job > 0 && job != shellGroup && closed && c.model.selected === workspace)
 }
 
 struct SplitMix: RandomNumberGenerator {
