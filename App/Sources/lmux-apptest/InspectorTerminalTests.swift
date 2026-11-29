@@ -5,12 +5,12 @@ import AppKit
 func runInspectorTerminal(_ name: String?) async -> Int32 {
     let cases = ["reflow", "ownership", "directory", "launch", "workspace", "lifecycle", "collapse", "launch-focus", "preview",
                  "last-tab", "window", "close-confirmation", "cmux"]
-    if let name, !cases.contains(name) {
-        print("FAIL [inspector-terminal] unknown case; expected \(cases.joined(separator: ", "))")
+    guard let name, cases.contains(name) else {
+        print("FAIL [inspector-terminal] select one case: \(cases.joined(separator: ", ")); use App/scripts/apptest.sh --inspector-terminal for all cases")
         return 2
     }
     let report = Report()
-    report.section = "inspector-terminal/\(name ?? "reflow")"
+    report.section = "inspector-terminal/\(name)"
     switch name {
     case "directory": return await runInspectorTerminalDirectory(report)
     case "collapse": return await runInspectorTerminalCollapse()

@@ -21,7 +21,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 **檔案** `App/Sources/lmux-apptest/InspectorTerminalTests.swift`（新增）、`App/Sources/lmux-apptest/main.swift`、`App/scripts/apptest.sh`。
 
-- [x] 新增 `--inspector-terminal <case>`，不帶 case 時跑全部已登記案例。第一個 `reflow` 案例通過後再接入預設 App 測試，讓每個已提交階段都可執行。沿用 `makeController()`、`Report` 及 harness 的隔離目錄。用固定尺寸的離屏 `NSWindow` 和正式 `RootView`，透過 AppKit 送互動事件，等待 layout、view 掛載或 PTY 輸出達到測試條件。右側的互動測試用隔離 shell，中央在需要測試輸出時可沿用 `sink.sh`。
+- [x] 以 `App/scripts/apptest.sh --inspector-terminal` 跑全部已登記案例，或接 case 名稱只跑指定案例。腳本為每個案例建立隔離目錄，再呼叫 `lmux-apptest --inspector-terminal <case>`。用固定尺寸的離屏 `NSWindow` 和正式 `RootView`，透過 AppKit 送互動事件，等待 layout、view 掛載或 PTY 輸出達到測試條件。右側的互動測試用隔離 shell，中央在需要測試輸出時可沿用 `sink.sh`。
 - [x] 先登記 `reflow`。建立長度介於展開與收合欄寬間的普通路徑，經中央 PTY 輸出一次。以現有 Inspector 的收合動作觸發 resize，對照 `SurfaceView.viewportRows()` 的實際列，驗證同一份輸出從跨行變成一行。
 - [x] 執行 `App/scripts/apptest.sh --inspector-terminal reflow`，並以 `App/scripts/apptest.sh --inspector-terminal unknown` 檢查未知 ID 回傳非零。若 `reflow` 在乾淨基線失敗，先定位尺寸傳遞或終端機重排的原因。核心驗收維持待通過，超出本變更範圍的修正先回報。
 

@@ -1329,14 +1329,15 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     }
 
     func refreshPaneChrome() {
-        let canReadCentralPane = canReadCentralPaneAlerts
+        let inspectorFocused = inspectorTerminalHasFocus
+        let active = isAppActive
         let sel = model.selected
         if let sel { refreshHeaders(sel) }
         for ws in model.workspaces {
             for p in ws.panes {
-                let focused = ws === sel && ws.focusedPane === p
+                let focused = !inspectorFocused && ws === sel && ws.focusedPane === p
                 if p.isFocused != focused { p.isFocused = focused }
-                if focused && canReadCentralPane && p.unread > 0 { p.unread = 0 }
+                if focused && active && p.unread > 0 { p.unread = 0 }
                 if ws === sel {
                     p.view.isFocused = focused
                     p.view.ring.setShown(p.showsRing && settings.unreadRing, animated: !model.reduceMotion)
@@ -1629,10 +1630,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     public enum SendResult: Equatable { case sent, noSuchPane, notTerminal, crossPaneDenied, externalDenied, paneBusy }
 
-    func sendDenial(to target: Pane, tokenPane: Pane?, terminalGroup: pid_t?,
+    func sendDenial(to target: Pane, tokenPane: Pane?, peerPID: Int?,
                     allowExternal: Bool, allowCrossPane: Bool) -> SendResult? {
         if tokenPane == nil, !allowExternal { return .externalDenied }
         guard !allowCrossPane else { return nil }
+        let terminalGroup = tokenPane == nil ? peerPID.flatMap {
+            $0 > 0 ? Self.terminalForegroundGroup(pid_t($0)) : nil
+        } : nil
         if let caller = tokenPane ?? terminalGroup.flatMap(pane(inTerminalGroup:)) {
             return caller === target ? nil : .crossPaneDenied
         }
@@ -1647,14 +1651,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     /// is on, and then still not from inside another pane (its tty says which).
     public func send(text: String, toPane id: String, token: String? = nil, peerPID: Int? = nil) -> SendResult {
         guard let p = panesByID[id] else { return .noSuchPane }
-        let tokenPane = pane(token: token)
-        let external = allowExternalSend
-        let crossPane = allowCrossPaneSend
-        let terminalGroup = tokenPane == nil && external && !crossPane ? peerPID.flatMap {
-            $0 > 0 ? Self.terminalForegroundGroup(pid_t($0)) : nil
-        } : nil
-        if let denial = sendDenial(to: p, tokenPane: tokenPane, terminalGroup: terminalGroup,
-                                   allowExternal: external, allowCrossPane: crossPane) { return denial }
+        if let denial = sendDenial(to: p, tokenPane: pane(token: token), peerPID: peerPID,
+                                   allowExternal: allowExternalSend, allowCrossPane: allowCrossPaneSend) { return denial }
         // 預覽 tab 沒有終端機，不能打字進去（beat: preview-tab.feature）。
         guard let surface = p.surface else { return .notTerminal }
         // lmux is driving Claude Code's rewind menu there: typed text would land in it.

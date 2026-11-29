@@ -32,6 +32,11 @@ extension LmuxController {
         terminal.onFocusChange = { [weak self, weak terminal] focused in
             guard let terminal else { return }
             self?.updateSecureInputFocus(terminal, focused: focused)
+            // AppKit finalizes the responder change after the surface's notification.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.didShutdown else { return }
+                self.refreshPaneChrome()
+            }
         }
         terminal.focusDidChange(false)
         terminal.setOcclusion(visible: false)
