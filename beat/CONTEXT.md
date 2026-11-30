@@ -41,7 +41,7 @@ _Avoid_: inbox footer, notification drawer
 _Avoid_: toast, alert item
 
 **右側 Inspector**:
-停靠於視窗右側的可調寬面板（預設開啟），整合「即時預覽」、「變更 (Diff)」與「執行記錄」三個檢視分頁，並在 **focused tab** 有未完成的 **問答工作階段** 時動態顯示 **待確認面板**。
+停靠於視窗右側的可調寬面板（預設開啟），整合「即時預覽」、「變更 (Diff)」、「執行記錄」與「終端機」分頁，並在 **focused tab** 有未完成的 **問答工作階段** 時動態顯示 **待確認面板**。
 _Avoid_: right sidebar, inspector drawer, preview panel
 
 **問答工作階段**:

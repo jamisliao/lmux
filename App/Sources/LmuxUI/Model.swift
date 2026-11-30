@@ -90,13 +90,31 @@ public final class Pane: Identifiable {
 
     /// Terminal title (OSC 0/2).
     public var title: String = ""
-    /// Working directory (OSC 7 via Ghostty's pwd action).
+    /// Working directory seeded at launch and updated by terminal or preview activity.
     public var cwd: String?
+    /// Latest working directory reported by the terminal through OSC 7.
+    @ObservationIgnored var reportedWorkingDirectory: String?
     public var branch: String?
 
-    // Agent awareness
+    // Sidebar rows read the presentation separately from the trace's live tool history.
+    private struct AgentPresentation: Equatable {
+        let state: AgentState
+        let usageLimitResets: String?
+        let subagentCount: Int
+
+        init(_ agent: PaneAgent) {
+            state = agent.state
+            usageLimitResets = agent.usageLimitResets
+            subagentCount = state == .running ? agent.activeSubagents.count : 0
+        }
+    }
+
+    private var agentPresentation = AgentPresentation(PaneAgent())
+
     public var agent = PaneAgent() {
         didSet {
+            let presentation = AgentPresentation(agent)
+            if presentation != agentPresentation { agentPresentation = presentation }
             if agent.state != oldValue.state { agentStateChanged() }
         }
     }
@@ -266,7 +284,7 @@ public final class Pane: Identifiable {
         if hasPendingAsk {
             return .needsInput(pendingAskTitle ?? "待確認")
         }
-        switch agent.state {
+        switch agentPresentation.state {
         case .idle: return .idle
         case .running: return .running(runningDetail)
         case .needsInput: return .needsInput(alertDetail)
@@ -276,13 +294,15 @@ public final class Pane: Identifiable {
 
     /// Line 2 while running: waiting for a usage limit, else the quiet hint, else the last tool.
     var runningDetail: String? {
-        if let r = agent.usageLimitResets { return "waiting for usage limit · resets \(r)" }
+        if let r = agentPresentation.usageLimitResets { return "waiting for usage limit · resets \(r)" }
         if let m = quietMinutes { return "no output for \(m)m" }
         return lastTool
     }
 
     /// Subagents of the running turn (0 otherwise).
-    public var subagentCount: Int { agent.state == .running ? agent.activeSubagents.count : 0 }
+    public var subagentCount: Int { agentPresentation.subagentCount }
+
+    var waitsForUsageLimit: Bool { agentPresentation.usageLimitResets != nil }
 
     /// The header's badge for a mode in which the agent acts without asking: nil otherwise.
     public var modeBadge: String? {
@@ -308,7 +328,7 @@ public final class Pane: Identifiable {
 
     public var needsInput: Bool {
         if hasPendingAsk { return true }
-        if case .needsInput = agent.state { return true }
+        if case .needsInput = agentPresentation.state { return true }
         return false
     }
 
@@ -377,17 +397,24 @@ public final class Pane: Identifiable {
         return t
     }
 
+    private static let titlePrefixGlyphs = Set("·•*◐◓◑◒●○◔◕⏺◉⚡︎")
+    private static let titleWhitespace = CharacterSet.whitespaces
+
     /// A terminal title as lmux shows it: without the spinner / status glyphs programs put in
     /// front (Claude Code: `✳ Claude Code`, `⠋ Working`), trimmed.
     static func cleanTitle(_ raw: String) -> String {
-        let glyphs = Set("·•*◐◓◑◒●○◔◕⏺◉⚡︎")
         var s = Substring(raw)
-        while let ch = s.first, ch.isWhitespace || glyphs.contains(ch)
+        while let ch = s.first, ch.isWhitespace || titlePrefixGlyphs.contains(ch)
                 || ch.unicodeScalars.allSatisfy({ (0x2700...0x27BF).contains($0.value) || (0x2800...0x28FF).contains($0.value)
                     || $0.value == 0xFE0F }) {
             s = s.dropFirst()
         }
-        return s.trimmingCharacters(in: .whitespaces)
+        let scalars = s.unicodeScalars
+        if let first = scalars.first, let last = scalars.last,
+           titleWhitespace.contains(first) || titleWhitespace.contains(last) {
+            return s.trimmingCharacters(in: titleWhitespace)
+        }
+        return String(s)
     }
 
     /// `/x/y`, `~`, `~/x`, `…/x/y` (Ghostty's shell integration abbreviates long cwds), and
@@ -470,7 +497,13 @@ public final class SplitNode {
     }
 
     /// The leaf's tab strip (made the first time it shows).
-    private(set) lazy var strip = TabStripView(node: self)
+    private(set) var existingStrip: TabStripView?
+    var strip: TabStripView {
+        if let existingStrip { return existingStrip }
+        let strip = TabStripView(node: self)
+        existingStrip = strip
+        return strip
+    }
     /// More than one tab (saved as tabs, ⌘W closes a tab).
     var hasTabs: Bool { tabs.count > 1 }
     /// The strip shows on every leaf (cmux's default), or only on one with tabs (the setting off).
@@ -501,6 +534,8 @@ public final class Workspace: Identifiable {
     /// Left unattended past the reminder delay (the row's glyph breathes): since when.
     public internal(set) var unattendedSince: Date?
     public var focusedPane: Pane?
+    var inspectorTerminal: SurfaceView?
+    var startingDirectory: String?
     /// sidebar 是否展開這個 workspace 的 Tab 子列（beat: sidebar-tab-tree.feature）。存進 layout.json。
     /// 只剩 1 個 tab 時不顯示 Tab 子列，但這個值不變，所以 tab 數回到 2 個以上會回到原本的狀態。
     public var tabsExpanded = false
@@ -514,11 +549,16 @@ public final class Workspace: Identifiable {
     /// until toggled back. Saved in layout.json, so a relaunch comes back zoomed.
     public var zoomedPane: Pane?
 
-    init(id: String, accent: Int, root: SplitNode) {
+    init(id: String, accent: Int, root: SplitNode, startingDirectory: String? = nil) {
         self.id = id
         self.accent = accent
         self.root = root
         structureChanged()
+        self.startingDirectory = ([startingDirectory].compactMap { $0 } + panes.compactMap { $0.surface == nil ? nil : $0.cwd })
+            .first { path in
+                var directory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+            }
     }
 
     func structureChanged() {
@@ -693,7 +733,7 @@ public final class Workspace: Identifiable {
     /// The row's agent is running but waiting for a usage limit: a still clock, not the spinner.
     public var waitsForUsageLimit: Bool {
         guard case .running = rowState else { return false }
-        return statePane?.agent.usageLimitResets != nil
+        return statePane?.waitsForUsageLimit == true
     }
 
     public var unread: Int { panes.reduce(0) { $0 + $1.unread } }
@@ -765,6 +805,7 @@ public enum InspectorTab: String, Codable, CaseIterable {
     case preview
     case diff
     case trace
+    case terminal
 }
 
 public enum WorkspaceFilter: String, CaseIterable {
@@ -813,6 +854,7 @@ public final class AppModel {
         return workspaces.filter { workspaceFilter.matches($0) }
     }
     public var inspectorPreviewURLByWorkspace: [String: URL] = [:]
+    public var inspectorPreviewRootByWorkspace: [String: PreviewRoot] = [:]
     public var reduceMotionOverride: Bool?
     @ObservationIgnored var telemetryStore: AgentTelemetryStore?
     @ObservationIgnored public let gitDiffService = GitDiffService()
@@ -889,7 +931,7 @@ public final class AppModel {
     }
     /// The selected workspaces in sidebar order (the active one alone without a multi-selection).
     public var selectedWorkspaces: [Workspace] {
-        isMultiSelection ? workspaces.filter { selection.contains($0.id) } : (selected.map { [$0] } ?? [])
+        isMultiSelection ? filteredWorkspaces.filter { selection.contains($0.id) } : (selected.map { [$0] } ?? [])
     }
     public var totalUnread: Int { workspaces.reduce(0) { $0 + $1.unread } }
 

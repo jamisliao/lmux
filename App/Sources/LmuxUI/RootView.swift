@@ -302,18 +302,24 @@ final class RootView: FlippedView {
 
         // Right Inspector layout & narrow-window protection (keep >= 120pt center content)
         let wasInspectorHidden = rightInspectorHost.isHidden
-        let iw = model.inspectorWidth
-        let canFitInspector = model.inspectorVisible && (W - effectiveSw - iw >= 120)
-        let rw: CGFloat = canFitInspector ? iw : 0
+        let fittedWidth = min(model.inspectorWidth, W - effectiveSw - 120)
+        let canFitInspector = model.inspectorVisible && fittedWidth >= T.Layout.rightInspectorWidthMin
+        let rw: CGFloat = canFitInspector ? fittedWidth : 0
 
         rightInspectorBackdrop.isHidden = !canFitInspector
         rightInspectorEdge.isHidden = !canFitInspector
         rightInspectorHost.isHidden = !canFitInspector
         rightInspectorHandle.isHidden = !canFitInspector
 
-        if !wasInspectorHidden && rightInspectorHost.isHidden {
+        let inspectorJustHidden = !wasInspectorHidden && rightInspectorHost.isHidden
+        let terminalJustShown = wasInspectorHidden && !rightInspectorHost.isHidden &&
+            model.inspectorTab == .terminal && model.selected?.inspectorTerminal != nil
+        if inspectorJustHidden || terminalJustShown {
             DispatchQueue.main.async { [weak controller] in
-                MainActor.assumeIsolated { controller?.ensureFocus() }
+                MainActor.assumeIsolated {
+                    controller?.updateInspectorTerminalVisibility()
+                    if controller?.root.rightInspectorHost.isHidden == true { controller?.ensureFocus() }
+                }
             }
         }
 

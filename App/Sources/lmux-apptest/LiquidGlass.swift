@@ -316,7 +316,13 @@ func runLiquidGlass() async -> Int32 {
         let header = c.root.header
         let headerPoint = header.convert(NSPoint(x: header.title.frame.midX, y: header.bounds.midY), to: nil)
         let headerHit = frameView?.hitTest(headerPoint) === header
+        let zoomBeforeHeaderDoubleClick = w.isZoomed
         await press(at: headerPoint, clickCount: 2)
+        if w.isMiniaturized {
+            w.deminiaturize(nil)
+        } else if w.isZoomed != zoomBeforeHeaderDoubleClick {
+            w.performZoom(nil)
+        }
         let headerCount = renameRequests.count
 
         let chip = c.root.centerChipHost

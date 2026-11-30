@@ -5,6 +5,7 @@ public struct AgentTelemetrySnapshot: Sendable, Equatable {
     public var turnCount: Int
     public var contextUsedTokens: Int
     public var contextLimitTokens: Int
+    public internal(set) var hasReportedContextLimit = false
     public var inputTokens: Int
     public var outputTokens: Int
     public var cacheCreationTokens: Int
@@ -42,6 +43,32 @@ public struct AgentTelemetrySnapshot: Sendable, Equatable {
 }
 
 public enum ModelPricing: Sendable {
+    public static let maxTokenCount = 1_000_000_000_000
+
+    public static func clampedTokenCount(_ raw: Any?) -> Int {
+        guard let num = raw as? NSNumber,
+              CFGetTypeID(num) != CFBooleanGetTypeID() else {
+            return 0
+        }
+        let d = num.doubleValue
+        guard d.isFinite, d >= 0 else { return 0 }
+        if d >= Double(maxTokenCount) { return maxTokenCount }
+        return max(0, min(maxTokenCount, num.intValue))
+    }
+
+    public static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        let a = max(0, lhs)
+        let b = max(0, rhs)
+        let (sum, overflow) = a.addingReportingOverflow(b)
+        return overflow ? Int.max : sum
+    }
+
+    public static func clampedSub(_ lhs: Int, _ rhs: Int) -> Int {
+        let a = max(0, lhs)
+        let b = max(0, rhs)
+        return a > b ? (a - b) : 0
+    }
+
     private static let claude1MRegex = try? NSRegularExpression(
         pattern: #"(?:opus|sonnet|haiku|fable|mythos)[-.](?:[5-9]|[1-9]\d)(?:$|[-\.@\[])"#
     )
@@ -128,20 +155,26 @@ public enum ModelPricing: Sendable {
             (inputRate, write5mRate, write1hRate, readRate, outputRate) = (3.0, 3.75, 6.0, 0.30, 15.0)
         }
 
+        let safeInput = max(0, input)
+        let safeCacheCreation = max(0, cacheCreation)
+        let safeCacheRead = max(0, cacheRead)
+        let safeOutput = max(0, output)
+
         let writeCost: Double
         if cacheCreation5m != nil || cacheCreation1h != nil {
             let c5 = max(0, cacheCreation5m ?? 0)
             let c1h = max(0, cacheCreation1h ?? 0)
-            let unsplit = max(0, cacheCreation - c5 - c1h)
-            writeCost = Double(c5 + unsplit) * write5mRate + Double(c1h) * write1hRate
+            let splitSum = c5.addingReportingOverflow(c1h)
+            let unsplit = splitSum.overflow ? 0 : max(0, safeCacheCreation - splitSum.partialValue)
+            writeCost = (Double(c5) + Double(unsplit)) * write5mRate + Double(c1h) * write1hRate
         } else {
-            writeCost = Double(cacheCreation) * write5mRate
+            writeCost = Double(safeCacheCreation) * write5mRate
         }
 
-        let total = (Double(input) * inputRate +
+        let total = (Double(safeInput) * inputRate +
                      writeCost +
-                     Double(cacheRead) * readRate +
-                     Double(output) * outputRate) / 1_000_000.0
+                     Double(safeCacheRead) * readRate +
+                     Double(safeOutput) * outputRate) / 1_000_000.0
         return total
     }
 }

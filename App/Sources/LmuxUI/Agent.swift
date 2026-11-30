@@ -254,6 +254,7 @@ extension LmuxController {
 
         let focused = isPaneFocused(pane)
         var agent = pane.agent
+        let wasWaitingForUsageLimit = agent.usageLimitResets != nil
         // The restored agent resuming its own session: it still sits on the done turn it ended on.
         let resumed = e.kind == .sessionStart && e.source != "clear" && pane.restoredDoneSession != nil && e.sessionID == pane.restoredDoneSession
         if e.kind == .sessionStart { pane.restoredDoneSession = nil }
@@ -263,6 +264,14 @@ extension LmuxController {
             // A wait that ended or began: its deadline is computed afresh (even within one burst of events).
             if agent.usageLimitResets != pane.agent.usageLimitResets { pane.usageLimitDeadline = nil }
             pane.agent = agent
+        }
+        // Background tool activity updates the sidebar through observed fields. The existing
+        // attention timer can recalculate the later quiet deadline when it next fires.
+        if pane.workspace !== model.selected, attentionWork != nil,
+           !wasWaitingForUsageLimit, agent.usageLimitResets == nil,
+           let t, t.from == .running, t.to == .running, t.alert == nil, t.notify == nil,
+           e.kind == .preToolUse || e.kind == .postToolUse || e.kind == .postToolUseFailure {
+            return
         }
         apply(t, to: pane, focused: focused)
     }
@@ -330,12 +339,13 @@ extension LmuxController {
         chromeScheduled = false
         let ids = chromePending
         chromePending = []
+        let inspectorFocused = inspectorTerminalHasFocus
         let active = isAppActive
         let sel = model.selected
         var shown = false
         for id in ids {
             guard let p = pane(id: id), let ws = p.workspace else { continue }
-            let focused = ws === sel && ws.focusedPane === p
+            let focused = !inspectorFocused && ws === sel && ws.focusedPane === p
             if p.isFocused != focused { p.isFocused = focused }
             if focused && active && p.unread > 0 { p.unread = 0 }
             if ws === sel {
@@ -679,10 +689,10 @@ extension LmuxController {
         let fg = pane.foregroundPID
         let argv = foregroundArgv(pane, fg)
         if let argv, ProgramReporter.namesItself(app, argv: argv) {
-            if pane.programGroup != fg || pane.programExitWatch == nil || pane.programExitWatch?.isCancelled == true {
-                watchReporterExit(pane, fg)
+            if pane.programGroup != fg {
+                pane.programGroup = fg
+                watchReporterExit(pane, group: fg, member: fg)
             }
-            pane.programGroup = fg
             return true
         }
         let reporter: (app: String, group: pid_t)? = pane.programApp.map { ($0, pane.programGroup) } ?? pane.lastWords
@@ -743,56 +753,57 @@ extension LmuxController {
 
     /// The reporter's exit, from the kernel (no polling): its row doesn't stay running or waiting
     /// until the next title change. A moment later, so its last words (still in the pty) come first.
-    private func watchReporterExit(_ pane: Pane, _ pgid: pid_t) {
+    private func watchReporterExit(_ pane: Pane, group: pid_t, member: pid_t) {
         pane.programExitWatch?.cancel()
-        let pid = ClaudeProcess.representative(ofGroup: pgid) ?? pgid
-        let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        let src = DispatchSource.makeProcessSource(identifier: member, eventMask: .exit, queue: .main)
         let exited: () -> Void = { [weak self, weak pane, weak src] in
             guard let src, !src.isCancelled else { return }  // (once: a dead pid can also get the event)
             src.cancel()
-            DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane] in
-                MainActor.assumeIsolated {
-                    guard let self, let pane, self.pane(id: pane.id) === pane,
-                          pane.programGroup == pgid else { return }  // (closed or rebound meanwhile)
-                    self.reporterExited(pane, pgid: pgid, exitedPID: pid, retriesLeft: 3)
-                }
-            }
+            guard let self, let pane else { return }
+            self.reconcileReporterExit(pane, group: group, source: src, after: self.reporterExitGrace)
         }
         src.setEventHandler(handler: exited)
-        src.resume()
+        // Registration is asynchronous. The member might have gone before the kernel watch was installed.
+        src.setRegistrationHandler {
+            switch ClaudeProcess.groupStatus(group, preferring: member) {
+            case .gone: exited()
+            case .live(let current) where current != member: exited()
+            default: break
+            }
+        }
         pane.programExitWatch = src
-        if !ClaudeProcess.alive(pid) { exited() }  // (gone before the watch began: no event comes)
+        src.resume()
     }
 
     /// The reporter exited (a moment ago): gone as below, but its last words still count once
     /// until the next title change (a big burst of output can still be in the pty).
-    func reporterExited(_ pane: Pane, pgid: pid_t? = nil, exitedPID: pid_t? = nil, retriesLeft: Int = 3) {
-        let group = pgid ?? pane.programGroup
-        guard let app = pane.programApp, group > 0, pane.programGroup == group else { return }
-        if ClaudeProcess.groupAlive(group) {
-            // Leader exited while a different member survives: watch that member.
-            if let next = ClaudeProcess.representative(ofGroup: group), next != exitedPID, ClaudeProcess.alive(next) {
-                watchReporterExit(pane, group)
-            } else if retriesLeft > 0 {
-                // Group member may still be reaping (zombie): bounded re-check without indefinite polling.
-                DispatchQueue.main.asyncAfter(deadline: .now() + reporterExitGrace) { [weak self, weak pane] in
-                    MainActor.assumeIsolated {
-                        guard let self, let pane, self.pane(id: pane.id) === pane,
-                              pane.programGroup == group else { return }
-                        self.reporterExited(pane, pgid: group, exitedPID: exitedPID, retriesLeft: retriesLeft - 1)
-                    }
-                }
+    private func reconcileReporterExit(_ pane: Pane, group: pid_t, source: DispatchSourceProcess,
+                                       after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak pane, weak source] in
+            guard let self, let pane, let source, self.pane(id: pane.id) === pane,
+                  pane.programGroup == group, pane.programExitWatch === source,
+                  let app = pane.programApp else { return }
+            switch ClaudeProcess.groupStatus(group) {
+            case .live(let member):
+                self.watchReporterExit(pane, group: group, member: member)
+            case .gone:
+                self.clearExitedProgramReport(pane)
+                pane.lastWords = (app, group)
+            case .unknown:
+                // Retry only after an inconclusive snapshot, backing off to avoid busy polling.
+                self.reconcileReporterExit(pane, group: group, source: source, after: min(max(delay * 2, 0.25), 2))
             }
-            return
         }
-        programMayBeGone(pane)
-        pane.lastWords = (app, group)
     }
 
     /// The reporter is gone without a clear: a done or failed turn stays (as Claude's does), a
     /// running or waiting one ends.
     func programMayBeGone(_ pane: Pane) {
         guard pane.programApp != nil, !ClaudeProcess.groupAlive(pane.programGroup) else { return }
+        clearExitedProgramReport(pane)
+    }
+
+    private func clearExitedProgramReport(_ pane: Pane) {
         log("program gone without a clear: pane=\(pane.id.prefix(8))")
         forgetProgramReport(pane)
         if pane.agent.state != .done { pane.agent = PaneAgent() }

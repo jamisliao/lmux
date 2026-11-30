@@ -174,9 +174,9 @@ public struct WindowFooterView: View {
         let branch = (isRepo ? git?.branch : nil) ?? "—"
         let added = git?.totalAdded ?? 0
         let deleted = git?.totalDeleted ?? 0
-        let changes = isRepo ? "+\(added) -\(deleted)" : "—"
-        let addedText = isRepo ? "+\(added)" : nil
+        let addedText = isRepo ? "+\(added)\(git?.hasDeferredAdditions == true ? "…" : "")" : nil
         let deletedText = isRepo ? "-\(deleted)" : nil
+        let changes = addedText.map { "\($0) -\(deleted)" } ?? "—"
 
         return FooterPresentation(
             modelText: model,
@@ -420,7 +420,7 @@ public struct WindowFooterView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(FooterHoverButtonStyle())
-                .accessibilityLabel("Git 變更：\(pres.gitBranchText)")
+                .accessibilityLabel("Git 變更：\(pres.gitBranchText)，\(pres.gitChangesText)")
 
                 Rectangle()
                     .fill(T.Colors.glassBorder.color)

@@ -26,18 +26,20 @@ public final class WorkspacePreviewCoordinator {
         self.window = window
     }
 
-    public func load(url: URL, workspaceID: String) {
+    public func load(url: URL, workspaceID: String, approvedRoot: PreviewRoot? = nil) {
         guard url.isFileURL,
               !PreviewTarget.hasUnsafeScalar(url.path),
-              let resolved = PreviewTarget.resolve(url.path, cwd: nil) else {
+              let resolved = Self.resolveApprovedPreviewURL(url, approvedRoot: approvedRoot) else {
             if self.workspaceID != workspaceID {
                 closeCurrent()
                 self.workspaceID = workspaceID
             }
             return
         }
-        if self.workspaceID == workspaceID, let existing = previewView {
-            if self.currentURL == resolved { return }
+        if self.workspaceID == workspaceID, let existing = previewView, existing.approvedRoot == approvedRoot {
+            if self.currentURL == resolved {
+                return
+            }
             self.currentURL = resolved
             existing.show(resolved)
             return
@@ -45,7 +47,7 @@ public final class WorkspacePreviewCoordinator {
         closeCurrent()
         self.workspaceID = workspaceID
         self.currentURL = resolved
-        let pv = PreviewView(fileURL: resolved)
+        let pv = PreviewView(fileURL: resolved, approvedRoot: approvedRoot)
         pv.openExternal = { [weak self] target in
             self?.openExternalTarget(target)
         }
@@ -62,12 +64,27 @@ public final class WorkspacePreviewCoordinator {
         self.previewView = pv
     }
 
-    public func switchWorkspace(to newID: String?, targetURL: URL? = nil) {
+    private static func resolveApprovedPreviewURL(_ url: URL, approvedRoot: PreviewRoot?) -> URL? {
+        if let approvedRoot {
+            guard let opened = PreviewTarget.openContainedFile(url: url, inRoot: approvedRoot) else {
+                return nil
+            }
+            guard !PreviewTarget.hasUnsafeScalar(opened.resolvedURL.path),
+                  PreviewTarget.kind(url) != nil,
+                  PreviewTarget.kind(opened.resolvedURL) == PreviewTarget.kind(url) else {
+                return nil
+            }
+            return opened.resolvedURL
+        }
+        return PreviewTarget.resolve(url.path, cwd: nil)
+    }
+
+    public func switchWorkspace(to newID: String?, targetURL: URL? = nil, approvedRoot: PreviewRoot? = nil) {
         if workspaceID != newID || previewView == nil {
             closeCurrent()
             self.workspaceID = newID
             if let targetURL, let newID {
-                load(url: targetURL, workspaceID: newID)
+                load(url: targetURL, workspaceID: newID, approvedRoot: approvedRoot)
             }
         }
     }

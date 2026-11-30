@@ -71,6 +71,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     @ViewBuilder let previewContent: () -> PreviewContent
     @ViewBuilder let diffContent: () -> DiffContent
     @ViewBuilder let traceContent: () -> TraceContent
+    let terminalContent: () -> AnyView
     @ViewBuilder let askContent: () -> AskContent
 
     public init(
@@ -80,6 +81,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         @ViewBuilder previewContent: @escaping () -> PreviewContent,
         @ViewBuilder diffContent: @escaping () -> DiffContent,
         @ViewBuilder traceContent: @escaping () -> TraceContent,
+        terminalContent: @escaping () -> AnyView = { AnyView(EmptyView()) },
         @ViewBuilder askContent: @escaping () -> AskContent
     ) {
         self.model = model
@@ -88,11 +90,12 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         self.previewContent = previewContent
         self.diffContent = diffContent
         self.traceContent = traceContent
+        self.terminalContent = terminalContent
         self.askContent = askContent
     }
 
     public static func visibleTabs(hasAsk: Bool) -> [InspectorTab] {
-        hasAsk ? [.ask, .preview, .diff, .trace] : [.preview, .diff, .trace]
+        hasAsk ? [.ask, .preview, .diff, .trace, .terminal] : [.preview, .diff, .trace, .terminal]
     }
 
     public static func tabLabel(_ tab: InspectorTab, compact: Bool) -> String {
@@ -100,6 +103,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         case .ask: return "待確認"
         case .preview: return compact ? "預覽" : "即時預覽"
         case .diff: return compact ? "Diff" : "變更 (Diff)"
+        case .terminal: return "終端機"
         case .trace: return compact ? "記錄" : "執行記錄"
         }
     }
@@ -110,11 +114,12 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     }
 
     private var hasAsk: Bool { activeAskSession != nil }
-    private var compactTabs: Bool { hasAsk || model.inspectorWidth < 340 }
-
     public var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            GeometryReader { geometry in
+                headerBar(width: geometry.size.width)
+            }
+            .frame(height: 38)
             Divider()
                 .overlay(T.Colors.glassBorder.color)
 
@@ -130,6 +135,8 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
                     previewContent()
                 case .diff:
                     diffContent()
+                case .terminal:
+                    terminalContent()
                 case .trace:
                     traceContent()
                 }
@@ -143,22 +150,25 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     private var nonAskFallbackContent: some View {
         switch model.lastNonAskInspectorTab {
         case .diff: diffContent()
+        case .terminal: terminalContent()
         case .trace: traceContent()
         case .preview, .ask: previewContent()
         }
     }
 
-    private var headerBar: some View {
+    private func headerBar(width: CGFloat) -> some View {
         let tabs = Self.visibleTabs(hasAsk: hasAsk)
         let unanswered = activeAskSession.map { max(0, $0.spec.questions.count - $0.answeredCount) } ?? 0
+        let narrow = width < 300
         return HStack(spacing: 2) {
             ForEach(tabs, id: \.self) { tab in
                 tabButton(
                     tab,
-                    label: Self.tabLabel(tab, compact: compactTabs),
+                    label: Self.tabLabel(tab, compact: hasAsk || width < 440),
                     icon: iconName(for: tab),
                     badgeCount: tab == .ask ? unanswered : 0,
-                    compactMode: hasAsk
+                    showIcon: !narrow && (!hasAsk || model.inspectorTab == tab),
+                    compactMode: hasAsk || narrow
                 )
             }
         }
@@ -180,6 +190,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         case .ask: return "questionmark.bubble"
         case .preview: return "eye"
         case .diff: return "doc.badge.plus"
+        case .terminal: return "terminal"
         case .trace: return "list.bullet.rectangle"
         }
     }
@@ -189,8 +200,9 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         _ tab: InspectorTab,
         label: String,
         icon: String,
-        badgeCount: Int = 0,
-        compactMode: Bool = false
+        badgeCount: Int,
+        showIcon: Bool,
+        compactMode: Bool
     ) -> some View {
         let isSelected = model.inspectorTab == tab
         Button {
@@ -209,7 +221,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
             }
         } label: {
             HStack(spacing: 4) {
-                if !compactMode || isSelected {
+                if showIcon {
                     Image(systemName: icon)
                         .font(.system(size: 10, weight: .medium))
                 }
@@ -286,7 +298,9 @@ public struct InspectorContainerView: View {
     }
 
     public var body: some View {
-        RightInspectorView(
+        let workspace = model.selected
+        let snapshot = model.gitDiffService.snapshot
+        return RightInspectorView(
             model: model,
             onSelectTab: { [weak controller] tab in
                 controller?.showInspectorTab(tab)
@@ -294,29 +308,30 @@ public struct InspectorContainerView: View {
             onLeavePreview: { [weak controller] in
                 controller?.focusCurrent()
             },
-            previewContent: { [weak controller] in
-                if let controller {
-                    InspectorPreviewPane(
-                        coordinator: controller.previewCoordinator,
-                        workspaceCwd: model.gitDiffService.snapshot.repoRoot ?? model.gitDiffService.snapshot.cwd ?? model.selected?.focusedPane?.cwd
-                    )
+            previewContent: {
+                InspectorPreviewPane(
+                    coordinator: controller.previewCoordinator,
+                    workspaceCwd: snapshot.repoRoot ?? snapshot.cwd ?? workspace?.focusedPane?.cwd,
+                    candidates: snapshot.previewRoot == nil ? [] : snapshot.previewCandidates
+                ) { [weak controller] url in
+                    controller?.openScopedGitPreview(url, from: snapshot, workspace: workspace)
                 }
             },
             diffContent: { [weak controller] in
-                InspectorDiffView(
-                    snapshot: model.gitDiffService.snapshot,
-                    onOpenPreview: { [weak controller] url in
-                        if let sel = controller?.model.selected {
-                            controller?.openInInspectorPreview(url, workspace: sel)
-                        }
-                    }
-                )
+                if model.gitDiffService.isLoading && !snapshot.isGitRepo {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    InspectorDiffView(snapshot: snapshot, onOpenPreviewWithRoot: { url, _ in
+                        controller?.openScopedGitPreview(url, from: snapshot, workspace: workspace)
+                    })
+                }
             },
             traceContent: { [weak controller] in
                 let disp = controller?.model.telemetryStore?.display(for: model.selected?.focusedPane)
                     ?? PaneTelemetryDisplay(model: nil, turnCount: 0, contextUsedTokens: 0, contextLimitTokens: 200_000, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, estimatedCostUSD: nil, contextPercent: 0, toolCalls: [], isActiveAgent: false)
                 InspectorTraceView(display: disp)
             },
+            terminalContent: { AnyView(InspectorTerminalView(workspace: workspace, controller: controller)) },
             askContent: { [weak controller] in
                 if let paneID = model.selected?.focusedPane?.id,
                    let session = model.askStore.activeSession(for: paneID) {
@@ -326,6 +341,11 @@ public struct InspectorContainerView: View {
                         onOpenPreview: { [weak controller] url in
                             if let sel = controller?.model.selected {
                                 controller?.openInInspectorPreview(url, workspace: sel)
+                            }
+                        },
+                        onOpenPreviewWithRoot: { [weak controller] url, root in
+                            if let sel = controller?.model.selected {
+                                controller?.openInInspectorPreview(url, workspace: sel, approvedRoot: root)
                             }
                         },
                         onSubmit: { [weak controller] in

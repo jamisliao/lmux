@@ -5,6 +5,7 @@ extension LmuxController {
     public var askStore: AskSessionStore { model.askStore }
 
     private static let askWaitUnauthorizedError = "unknown or unauthorized ask session"
+    private static let crossPaneAskOff = "asking another pane from inside lmux is off (defaults write dev.lmux.app allowCrossPaneSend -bool true)"
 
     /// Synchronously validates tenant permissions and creates a pending `AskSession`.
     public func handleAskCreate(_ req: [String: Any]) -> [String: Any] {
@@ -29,10 +30,7 @@ extension LmuxController {
                     return ["ok": false, "error": "no such pane: \(namedPane)"]
                 }
                 if named !== tokenPane && !allowCrossPaneSend {
-                    return [
-                        "ok": false,
-                        "error": "asking another pane from inside lmux is off (defaults write dev.lmux.app allowCrossPaneSend -bool true)"
-                    ]
+                    return ["ok": false, "error": Self.crossPaneAskOff]
                 }
                 targetPane = named
             } else {
@@ -45,6 +43,9 @@ extension LmuxController {
             }
             guard allowExternalSend else {
                 return ["ok": false, "error": Self.externalSendOff]
+            }
+            if !allowCrossPaneSend, isInspectorPeer(peerPID) {
+                return ["ok": false, "error": Self.crossPaneAskOff]
             }
             if let namedPane, !namedPane.isEmpty {
                 guard let named = pane(id: namedPane) else {
@@ -77,6 +78,7 @@ extension LmuxController {
             return ["ok": false, "error": "\(error)"]
         }
 
+        let wasFocused = isPaneFocused(target)
         let sessionID = Self.randomToken()
         let session: AskSession
         do {
@@ -92,7 +94,7 @@ extension LmuxController {
 
         populateSessionDetails(session, for: target)
         syncAskStates()
-        recordAskNotification(for: session, target: target)
+        recordAskNotification(for: session, target: target, wasFocused: wasFocused)
 
         return [
             "ok": true,
@@ -133,13 +135,20 @@ extension LmuxController {
         }
 
         if hasAsk {
+            // Keep the current terminal as the keyboard recipient until the user selects Ask.
+            if focusedInspectorTerminal != nil {
+                root?.needsLayout = true
+                return
+            }
             if !model.inspectorVisible {
                 model.inspectorVisible = true
                 model.inspectorAutoOpenedByAsk = true
             }
             if model.inspectorTab != .ask {
                 let wasPreview = model.inspectorTab == .preview
+                pendingInspectorTerminalFocus = nil
                 model.inspectorTab = .ask
+                updateInspectorTerminalVisibility()
                 if wasPreview { focusCurrent() }
             }
         } else {
@@ -152,6 +161,7 @@ extension LmuxController {
                 model.inspectorAutoOpenedByAsk = false
                 clearInspectorTextFocusIfNeeded()
             }
+            refreshDiffHunksIfVisible()
         }
         root?.needsLayout = true
     }
@@ -167,12 +177,11 @@ extension LmuxController {
         focusCurrent()
     }
 
-    private func recordAskNotification(for session: AskSession, target: Pane) {
-        let focused = isPaneFocused(target)
+    private func recordAskNotification(for session: AskSession, target: Pane, wasFocused: Bool) {
         let titleText = session.spec.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let summaryTitle = titleText.isEmpty ? "待確認問題" : titleText
         target.lastAlertAt = Date()
-        if !focused {
+        if !wasFocused {
             target.unread += 1
             noteAttentionNeeded(target)
             notifier.post(
@@ -188,25 +197,15 @@ extension LmuxController {
             title: target.workspace?.title ?? "lmux",
             message: summaryTitle,
             kind: "needsInput",
-            read: focused
+            read: wasFocused
         ))
         refreshPaneChrome()
     }
 
-    /// Attaches a long-lived `ask-wait` responder after strict tenant authorization checks.
-    public func startAskWait(
-        _ req: [String: Any],
-        reply: @escaping ([String: Any]) -> Void
-    ) -> () -> Void {
-        guard let sessionID = req["sessionId"] as? String, !sessionID.isEmpty else {
-            reply(["ok": false, "error": Self.askWaitUnauthorizedError])
-            return {}
-        }
-
-        let token = req["token"] as? String
+    private func authorizeAskSessionAccess(sessionID: String?, token: String?) -> String? {
+        guard let sessionID, !sessionID.isEmpty else { return nil }
         if let token, !token.isEmpty, pane(token: token) == nil {
-            reply(["ok": false, "error": Self.askWaitUnauthorizedError])
-            return {}
+            return nil
         }
 
         let meta: (paneID: String, createdInsidePane: Bool)?
@@ -215,40 +214,53 @@ extension LmuxController {
         } else {
             meta = askStore.cachedOutcomeMeta(sessionID: sessionID)
         }
-        guard let meta else {
+        guard let meta else { return nil }
+
+        let callerTokenPane = pane(token: token)
+        if meta.createdInsidePane {
+            // External callers can NEVER access a pane-originated session, even with allowExternalSend or allowCrossPaneSend.
+            guard let callerTokenPane else { return nil }
+            if callerTokenPane.id != meta.paneID && !allowCrossPaneSend { return nil }
+        } else {
+            if let callerTokenPane {
+                if callerTokenPane.id != meta.paneID && !allowCrossPaneSend && !allowExternalSend { return nil }
+            } else {
+                guard allowExternalSend else { return nil }
+            }
+        }
+        return sessionID
+    }
+
+    /// Attaches a long-lived `ask-wait` responder after strict tenant authorization checks.
+    public func startAskWait(
+        _ req: [String: Any],
+        reply: @escaping ([String: Any]) -> Void
+    ) -> () -> Void {
+        guard let sessionID = authorizeAskSessionAccess(
+            sessionID: req["sessionId"] as? String,
+            token: req["token"] as? String
+        ) else {
             reply(["ok": false, "error": Self.askWaitUnauthorizedError])
             return {}
         }
 
-        let callerTokenPane = pane(token: token)
-        if meta.createdInsidePane {
-            // External callers can NEVER wait for a pane-originated session, even with allowExternalSend or allowCrossPaneSend.
-            guard let callerTokenPane else {
-                reply(["ok": false, "error": Self.askWaitUnauthorizedError])
-                return {}
-            }
-            if callerTokenPane.id != meta.paneID && !allowCrossPaneSend {
-                reply(["ok": false, "error": Self.askWaitUnauthorizedError])
-                return {}
-            }
-        } else {
-            if let callerTokenPane {
-                if callerTokenPane.id != meta.paneID && !allowCrossPaneSend && !allowExternalSend {
-                    reply(["ok": false, "error": Self.askWaitUnauthorizedError])
-                    return {}
-                }
-            } else {
-                guard allowExternalSend else {
-                    reply(["ok": false, "error": Self.askWaitUnauthorizedError])
-                    return {}
-                }
-            }
-        }
-
-        let cancel = askStore.attachWaiter(sessionID: sessionID) { outcome in
+        let requireAck = (req["ack"] as? Bool) == true
+        let cancel = askStore.attachWaiter(sessionID: sessionID, requireAck: requireAck) { outcome in
             reply(Self.formatAskWaitOutcome(outcome, sessionID: sessionID))
         }
         return cancel ?? {}
+    }
+
+    /// Acknowledges receipt of a terminal Ask outcome so the bounded cache entry can be retired.
+    public func handleAskAck(_ req: [String: Any]) -> [String: Any] {
+        guard let sessionID = authorizeAskSessionAccess(
+            sessionID: req["sessionId"] as? String,
+            token: req["token"] as? String
+        ) else {
+            return ["ok": false, "error": Self.askWaitUnauthorizedError]
+        }
+        askStore.acknowledgeOutcome(sessionID: sessionID)
+        return ["ok": true]
     }
 
     private func populateSessionDetails(_ session: AskSession, for target: Pane) {
@@ -268,30 +280,34 @@ extension LmuxController {
 
             if hasRefs {
                 var repoRoot: String?
-                if let cwd, !cwd.isEmpty {
+                let hasFileRefs = session.spec.questions.contains { !$0.refs.isEmpty }
+                if hasFileRefs, let cwd, !cwd.isEmpty {
                     let top = await GitDiffService.runGitHardened(["rev-parse", "--show-toplevel"], cwd: cwd)
                     let trimmed = top.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
                     if top.status == 0, !trimmed.isEmpty { repoRoot = trimmed }
+                }
+                let refDirectory = AskRefLoader.fileRefDirectory(baseDir: cwd, repoRoot: repoRoot)
+
+                let allDiffPaths = Array(Set(session.spec.questions.flatMap(\.gitDiff)))
+                var diffResultsByPath: [String: AskGitDiffRefResult] = [:]
+                if !allDiffPaths.isEmpty {
+                    let loadedDiffs = await AskRefLoader.loadGitDiffs(allDiffPaths, cwd: cwd)
+                    for item in loadedDiffs {
+                        diffResultsByPath[item.id] = item
+                    }
                 }
 
                 for q in session.spec.questions {
                     guard self.askStore.session(id: session.id) != nil else { return }
                     if !q.refs.isEmpty {
-                        let rootPath = repoRoot
                         let loadedRefs = await Task.detached(priority: .utility) {
-                            q.refs.map { AskRefLoader.loadFileRef($0, baseDir: cwd, repoRoot: rootPath) }
+                            q.refs.map { AskRefLoader.loadFileRef($0, directory: refDirectory) }
                         }.value
                         guard self.askStore.session(id: session.id) != nil else { return }
                         session.loadedFileRefs[q.id] = loadedRefs
                     }
                     if !q.gitDiff.isEmpty {
-                        var diffs: [AskGitDiffRefResult] = []
-                        for rel in q.gitDiff {
-                            guard self.askStore.session(id: session.id) != nil else { return }
-                            diffs.append(await AskRefLoader.loadGitDiff(rel, cwd: cwd))
-                        }
-                        guard self.askStore.session(id: session.id) != nil else { return }
-                        session.loadedGitDiffs[q.id] = diffs
+                        session.loadedGitDiffs[q.id] = q.gitDiff.compactMap { diffResultsByPath[$0] }
                     }
                 }
             }

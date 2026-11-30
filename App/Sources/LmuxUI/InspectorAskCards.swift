@@ -35,12 +35,12 @@ public struct AskContextCardView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                         Text("Session 上下文補充")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                         if let branch = context?.gitBranch {
                             Text(branch)
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(.system(size: 14, design: .monospaced))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(T.Colors.glassSurfaceRecessed.color))
@@ -48,7 +48,7 @@ public struct AskContextCardView: View {
                         }
                         if let count = context?.gitChangedCount, count > 0 {
                             Text("\(count) 變更")
-                                .font(.system(size: 10))
+                                .font(.system(size: 14))
                                 .foregroundColor(T.Colors.stateNeedsInput.color)
                         }
                         Spacer()
@@ -63,7 +63,7 @@ public struct AskContextCardView: View {
                         expandedDetails(ctx)
                     } else if isLoading {
                         Text("正在抽取本地對話與工作區脈絡…")
-                            .font(.system(size: 11))
+                            .font(.system(size: 15))
                             .foregroundColor(T.Colors.textTertiary.color)
                     }
                 }
@@ -78,30 +78,30 @@ public struct AskContextCardView: View {
     private func expandedDetails(_ ctx: AskSessionContext) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             if let title = ctx.sessionTitle {
-                Text("任務：\(title)").font(.system(size: 11, weight: .medium)).foregroundColor(T.Colors.textPrimary.color)
+                Text("任務：\(title)").font(.system(size: 15, weight: .medium)).foregroundColor(T.Colors.textPrimary.color)
             }
             if let goal = ctx.initialGoal {
-                Text("目標：\(goal)").font(.system(size: 11)).foregroundColor(T.Colors.textSecondary.color).lineLimit(3)
+                Text("目標：\(goal)").font(.system(size: 15)).foregroundColor(T.Colors.textSecondary.color).lineLimit(3)
             }
             if !ctx.touchedFiles.isEmpty {
                 Text("異動檔：\(ctx.touchedFiles.prefix(6).joined(separator: "、"))")
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 14.5, design: .monospaced))
                     .foregroundColor(T.Colors.textSecondary.color)
             }
             if !ctx.recentTools.isEmpty {
                 Text("近期工具：\(ctx.recentTools.joined(separator: " · "))")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 14.5))
                     .foregroundColor(T.Colors.textTertiary.color)
                     .lineLimit(2)
             }
             ForEach(ctx.recentTurns, id: \.index) { turn in
                 VStack(alignment: .leading, spacing: 1) {
                     Text("#\(turn.index) \(turn.promptSummary)")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 14.5, weight: .medium))
                         .foregroundColor(T.Colors.textSecondary.color)
                         .lineLimit(2)
                     if let reply = turn.replySummary {
-                        Text(reply).font(.system(size: 10)).foregroundColor(T.Colors.textTertiary.color).lineLimit(2)
+                        Text(reply).font(.system(size: 14)).foregroundColor(T.Colors.textTertiary.color).lineLimit(2)
                     }
                 }
             }
@@ -156,33 +156,33 @@ public struct AskMarkdownBlocksView: View {
         switch block {
         case .heading(let level, let text):
             inlineText(text)
-                .font(.system(size: level <= 2 ? 12.5 : 11.5, weight: .semibold))
+                .font(.system(size: level <= 2 ? 16.5 : 15.5, weight: .semibold))
                 .foregroundColor(T.Colors.textPrimary.color)
         case .paragraph(let text):
             inlineText(text)
-                .font(.system(size: 11.5))
+                .font(.system(size: 15.5))
                 .foregroundColor(T.Colors.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
         case .bulletItem(let text):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("•").font(.system(size: 11, weight: .bold)).foregroundColor(T.Colors.textTertiary.color)
-                inlineText(text).font(.system(size: 11.5)).foregroundColor(T.Colors.textSecondary.color)
+                Text("•").font(.system(size: 15, weight: .bold)).foregroundColor(T.Colors.textTertiary.color)
+                inlineText(text).font(.system(size: 15.5)).foregroundColor(T.Colors.textSecondary.color)
             }
         case .numberedItem(let prefix, let text):
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(prefix).font(.system(size: 11, design: .monospaced)).foregroundColor(T.Colors.textTertiary.color)
-                inlineText(text).font(.system(size: 11.5)).foregroundColor(T.Colors.textSecondary.color)
+                Text(prefix).font(.system(size: 15, design: .monospaced)).foregroundColor(T.Colors.textTertiary.color)
+                inlineText(text).font(.system(size: 15.5)).foregroundColor(T.Colors.textSecondary.color)
             }
         case .blockquote(let text):
             HStack(spacing: 8) {
                 Rectangle().fill(T.Colors.accent.color.opacity(0.6)).frame(width: 2)
-                inlineText(text).font(.system(size: 11)).foregroundColor(T.Colors.textSecondary.color)
+                inlineText(text).font(.system(size: 15)).foregroundColor(T.Colors.textSecondary.color)
             }
         case .codeBlock(let lang, let code):
             VStack(alignment: .leading, spacing: 4) {
-                if let lang { Text(lang).font(.system(size: 9.5, design: .monospaced)).foregroundColor(T.Colors.textTertiary.color) }
+                if let lang { Text(lang).font(.system(size: 13.5, design: .monospaced)).foregroundColor(T.Colors.textTertiary.color) }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(code).font(.system(size: 10.5, design: .monospaced)).foregroundColor(T.Colors.textPrimary.color)
+                    Text(code).font(.system(size: 14.5, design: .monospaced)).foregroundColor(T.Colors.textPrimary.color)
                 }
             }
             .padding(8)
@@ -209,7 +209,7 @@ struct AskDiffLinesView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(lines) { line in
                     Text(line.text)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 14.5, design: .monospaced))
                         .foregroundColor(fg(line.kind))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
@@ -245,24 +245,40 @@ public struct AskRefCardView: View {
     public let fileRef: AskFileRefResult?
     public let gitDiffRef: AskGitDiffRefResult?
     public var onOpenPreview: ((URL) -> Void)?
+    public var onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)?
     @State private var unsupportedHint = false
 
-    public init(fileRef: AskFileRefResult, onOpenPreview: ((URL) -> Void)? = nil) {
+    public init(
+        fileRef: AskFileRefResult,
+        onOpenPreview: ((URL) -> Void)? = nil,
+        onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)? = nil
+    ) {
         self.fileRef = fileRef
         self.gitDiffRef = nil
         self.onOpenPreview = onOpenPreview
+        self.onOpenPreviewWithRoot = onOpenPreviewWithRoot
     }
 
     public init(gitDiffRef: AskGitDiffRefResult) {
         self.fileRef = nil
         self.gitDiffRef = gitDiffRef
         self.onOpenPreview = nil
+        self.onOpenPreviewWithRoot = nil
     }
 
     @discardableResult
-    public static func handlePreviewTap(for ref: AskFileRefResult, onOpenPreview: ((URL) -> Void)?) -> Bool {
+    public static func handlePreviewTap(
+        for ref: AskFileRefResult,
+        onOpenPreview: ((URL) -> Void)?,
+        onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)? = nil
+    ) -> Bool {
         guard let url = ref.resolvedURL, PreviewTarget.kind(url) != nil else { return false }
-        onOpenPreview?(url)
+        if let onOpenPreviewWithRoot {
+            onOpenPreviewWithRoot(url, ref.approvedRoot)
+        } else {
+            guard ref.approvedRoot == nil else { return false }
+            onOpenPreview?(url)
+        }
         return true
     }
 
@@ -271,10 +287,14 @@ public struct AskRefCardView: View {
             if let fileRef {
                 HStack {
                     Button {
-                        unsupportedHint = !Self.handlePreviewTap(for: fileRef, onOpenPreview: onOpenPreview)
+                        unsupportedHint = !Self.handlePreviewTap(
+                            for: fileRef,
+                            onOpenPreview: onOpenPreview,
+                            onOpenPreviewWithRoot: onOpenPreviewWithRoot
+                        )
                     } label: {
                         Text(fileRef.raw)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: 14.5, weight: .medium, design: .monospaced))
                             .foregroundColor(fileRef.resolvedURL != nil ? T.Colors.accent.color : T.Colors.textSecondary.color)
                             .lineLimit(1)
                     }
@@ -282,31 +302,31 @@ public struct AskRefCardView: View {
                     Spacer()
                 }
                 if let err = fileRef.errorMessage {
-                    Text(err).font(.system(size: 10.5)).foregroundColor(T.Colors.stateNeedsInput.color)
+                    Text(err).font(.system(size: 14.5)).foregroundColor(T.Colors.stateNeedsInput.color)
                 } else {
                     if unsupportedHint {
-                        Text("此檔案格式不支援右側預覽").font(.system(size: 10)).foregroundColor(T.Colors.textTertiary.color)
+                        Text("此檔案格式不支援右側預覽").font(.system(size: 14)).foregroundColor(T.Colors.textTertiary.color)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(fileRef.lines.enumerated()), id: \.offset) { idx, line in
                                 let lineNo = (fileRef.startLine ?? 1) + idx
                                 Text("\(lineNo)  \(line)")
-                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .font(.system(size: 14.5, design: .monospaced))
                                     .foregroundColor(T.Colors.textPrimary.color)
                             }
                         }
                     }
                     if fileRef.truncated {
-                        Text("已截斷至前 120 行").font(.system(size: 9.5)).foregroundColor(T.Colors.textTertiary.color)
+                        Text("已截斷至前 120 行").font(.system(size: 13.5)).foregroundColor(T.Colors.textTertiary.color)
                     }
                 }
             } else if let gitDiffRef {
                 Text("diff: \(gitDiffRef.relativePath)")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 14.5, weight: .medium, design: .monospaced))
                     .foregroundColor(T.Colors.textSecondary.color)
                 if let err = gitDiffRef.errorMessage {
-                    Text(err).font(.system(size: 10.5)).foregroundColor(T.Colors.stateNeedsInput.color)
+                    Text(err).font(.system(size: 14.5)).foregroundColor(T.Colors.stateNeedsInput.color)
                 } else {
                     AskDiffLinesView(lines: gitDiffRef.lines)
                 }
@@ -338,8 +358,8 @@ public struct AskMermaidCardView: View {
             HStack {
                 Button { isExpanded.toggle() } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right").font(.system(size: 9.5))
-                        Text("Mermaid 圖表語法").font(.system(size: 10.5, weight: .medium))
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right").font(.system(size: 13.5))
+                        Text("Mermaid 圖表語法").font(.system(size: 14.5, weight: .medium))
                     }
                     .foregroundColor(T.Colors.textSecondary.color)
                 }
@@ -350,14 +370,14 @@ public struct AskMermaidCardView: View {
                     copied = true
                 } label: {
                     Text(copied ? "已複製" : "複製語法")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundColor(T.Colors.accent.color)
                 }
                 .buttonStyle(.plain)
             }
             if isExpanded {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(code).font(.system(size: 10.5, design: .monospaced)).foregroundColor(T.Colors.textPrimary.color)
+                    Text(code).font(.system(size: 14.5, design: .monospaced)).foregroundColor(T.Colors.textPrimary.color)
                 }
             }
         }

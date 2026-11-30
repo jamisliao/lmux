@@ -19,6 +19,11 @@ BIN="$(swift build --show-bin-path)/lmux-imetest"
 # Everything the harness writes to the temp dir (sink scripts, pasted images) goes in one run dir.
 export TMPDIR="$(mktemp -d /tmp/lmux-imetest-run.XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
+# Isolate HOME so any unexpected shell fallback lands in $TMPDIR/home/.zsh_history instead of the user's real history.
+REAL_HOME="$HOME"
+mkdir -p "$TMPDIR/home"
+[ -e "$REAL_HOME/Library" ] && ln -s "$REAL_HOME/Library" "$TMPDIR/home/Library"
+export HOME="$TMPDIR/home"
 # Its panes are byte sinks, never a shell; anything that does start one gets an isolated zsh.
 source "$APP_DIR/scripts/isolated-shell.sh"
 HIST0="$(history_stamp)"
@@ -26,6 +31,8 @@ lmux_isolated_shell "$TMPDIR/shell"
 # Fonts are normally registered from lmux.app/Contents/Resources/Fonts.
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts"
 export LMUX_HEADLESS=1
+# The checklist supplies its own font, theme, and keybind fixtures.
+export LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$TMPDIR/lmux-config"
 # Theme files as bundled in lmux.app (Contents/Resources/ghostty/themes).
 RES="$APP_DIR/build/test-resources/ghostty"
 mkdir -p "$RES/themes" && cp "$APP_DIR/Resources/themes/"* "$RES/themes/"
@@ -66,6 +73,9 @@ if ls -d "$TMPDIR"/lmux-imetest-* >/dev/null 2>&1; then
 else
   echo "PASS  [hygiene] the harness removed its temp dir"
 fi
-if [ "$(history_stamp)" != "$HIST0" ]; then echo "FAIL  [hygiene] ~/.zsh_history changed during the run"; st=1
-else echo "PASS  [hygiene] ~/.zsh_history untouched"; fi
+if [ "$(history_stamp)" != "$HIST0" ] || [ -e "$TMPDIR/home/.zsh_history" ]; then
+  echo "FAIL  [hygiene] isolated ~/.zsh_history changed during the run"; st=1
+else
+  echo "PASS  [hygiene] isolated ~/.zsh_history untouched (no writes to real ~/.zsh_history)"
+fi
 exit $st

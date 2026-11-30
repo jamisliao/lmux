@@ -187,6 +187,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runPolishShots(URL(fileURLWithPath: args[i + 1]))
             } else if let i = args.firstIndex(of: "--screenshots"), i + 1 < args.count {
                 code = await runScreenshots(URL(fileURLWithPath: args[i + 1]))
+            } else if let index = args.firstIndex(of: "--inspector-terminal") {
+                code = await runInspectorTerminal(args.dropFirst(index + 1).first)
             } else if args.contains("--inspector-ask") {
                 code = await runInspectorAsk()
             } else {

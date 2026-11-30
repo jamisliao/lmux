@@ -15,7 +15,8 @@ func runEscIdle() async -> Int32 {
     let w = c.window!
     r.section = "esc idle"
     let base = await idleCost(5)
-    let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lmux-escidle-\(getpid())")
+    let dir = URL(fileURLWithPath: env["TMPDIR"] ?? NSTemporaryDirectory())
+        .appendingPathComponent("lmux-escidle-\(getpid())")
     let projects = dir.appendingPathComponent("claude/projects/-tmp-escidle")
     try? FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }

@@ -64,7 +64,9 @@ public final class AgentTelemetryStore {
         case .agy: fallbackLabel = "antigravity"
         }
         let model = snap.model ?? pane.hookModel ?? (hasLiveAgent ? fallbackLabel : nil)
-        let contextLimit = snap.model != nil ? snap.contextLimitTokens : ModelPricing.contextLimit(for: model)
+        let contextLimit = snap.model != nil || snap.hasReportedContextLimit
+            ? snap.contextLimitTokens : ModelPricing.contextLimit(for: model)
+        let contextPercent = contextLimit > 0 ? Double(snap.contextUsedTokens) / Double(contextLimit) : 0
         let turns = max(snap.turnCount, toolStream.turnCount)
         let isActive = hasLiveAgent
 
@@ -77,7 +79,7 @@ public final class AgentTelemetryStore {
             outputTokens: snap.outputTokens,
             cacheReadTokens: snap.cacheReadTokens,
             estimatedCostUSD: snap.estimatedCostUSD,
-            contextPercent: snap.contextPercent,
+            contextPercent: contextPercent,
             toolCalls: toolStream.entries,
             isActiveAgent: isActive,
             agentDisplay: pane.display,

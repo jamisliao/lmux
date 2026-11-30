@@ -243,7 +243,7 @@ struct WorkspaceRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(inSelection ? [.isSelected, .isButton] : [.isButton])
             .accessibilityValue([inSelection && controller.model.isMultiSelection
-                                    ? "\(controller.model.selection.count) workspaces selected" : nil,
+                                    ? "\(controller.model.selectedWorkspaces.count) workspaces selected" : nil,
                                  ws.unattendedSince == nil ? nil : controller.waitingLabel(ws)]
                                     .compactMap { $0 }.joined(separator: ", "))
             .accessibilityAction(named: "Close \(ws.title)") { controller.closeFromRow(ws) }

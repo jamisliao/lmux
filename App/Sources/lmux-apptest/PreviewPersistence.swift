@@ -143,52 +143,57 @@ func runPreviewPersistenceChecks(_ r: Report, _ c: LmuxController, _ fx: Preview
         defer { c.setTabBarWithOneTab(prevOneTabBar) }
 
         let clickHTML = docs.appendingPathComponent("clickhit.html")
-        try? "<html><body><a id=\"ext\" href=\"https://example.com/apptest\">go</a></body></html>"
-            .write(to: clickHTML, atomically: true, encoding: .utf8)
+        try? """
+        <html><body style="margin:0"><a id="ext" href="https://example.com/apptest"
+          style="position:fixed;left:0;top:0;width:100vw;height:100vh;display:block">go</a></body></html>
+        """.write(to: clickHTML, atomically: true, encoding: .utf8)
         let (ws, a, p) = previewSetup(c, dir: fx.root, file: clickHTML)
         defer { c.closeWorkspace(ws) }
         c.moveTab(p, splitting: a, .right)
         c.focus(p)
         c.window!.layoutIfNeeded()
         _ = await waitFor(5) { p.preview?.webView.url?.lastPathComponent == "clickhit.html" && p.preview?.webView.isLoading == false }
+        _ = await waitPreviewJS(p.preview?.webView, "Boolean(document.getElementById('ext'))")
         c.window!.layoutIfNeeded()
 
-        @MainActor func sendClick(windowPoint: NSPoint) {
-            let win = c.window!
-            let down = NSEvent.mouseEvent(
-                with: .leftMouseDown, location: windowPoint, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            )!
-            let up = NSEvent.mouseEvent(
-                with: .leftMouseUp, location: windowPoint, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 0
-            )!
-            NSApp.postEvent(down, atStart: false)
-            NSApp.postEvent(up, atStart: false)
-            while let ev = NSApp.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) {
-                NSApp.sendEvent(ev)
+        @MainActor func sendClick(_ view: NSView, at point: NSPoint) async {
+            guard let win = view.window else { return }
+            win.contentView?.superview?.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            await sleepMs(16)
+            let loc = view.convert(point, to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let e = NSEvent.mouseEvent(
+                    with: type, location: loc, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+                )!
+                if let ev = SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp], drop: MouseQueue.simulateDrop) {
+                    NSApp.sendEvent(ev)
+                } else {
+                    MouseQueue.misses += 1
+                    // Direct window dispatch bypasses AppKit's local event monitors.
+                    p.preview?.handleMonitorEvent(e)
+                    win.sendEvent(e)
+                }
+                await sleepMs(30)
             }
+            await sleepMs(120)
         }
 
         let web = p.preview!.webView
-        let webCenter = web.convert(NSPoint(x: web.bounds.midX, y: web.bounds.midY), to: nil)
         let hdr = p.view.header
         r.check("分割後的預覽 pane 顯示 header 且具高度", !hdr.isHidden && hdr.bounds.height > 0, "\(hdr.bounds)")
 
         // 1) 正例：split + header 偏移 + RingView / 空 PaneOverlayView 下，點擊 webView 內應觸發 openURL
         opened.removeAll()
-        sendClick(windowPoint: webCenter)
-        _ = try? await web.evaluateJavaScript("document.getElementById('ext').click(); true")
+        await sendClick(web, at: NSPoint(x: web.bounds.midX, y: web.bounds.midY))
         let hitOK = await waitFor(3) { opened == [URL(string: "https://example.com/apptest")!] }
         r.check("split + header 下在 webView 內真實點擊會觸發 openExternal", hitOK, "\(opened)")
 
         // 2) 反例：點擊在 PaneHeader 上不觸發 openURL
         opened.removeAll()
-        let hdrCenter = hdr.convert(NSPoint(x: hdr.bounds.midX, y: hdr.bounds.midY), to: nil)
-        sendClick(windowPoint: hdrCenter)
-        _ = try? await web.evaluateJavaScript("document.getElementById('ext').click(); true")
+        await sendClick(hdr, at: NSPoint(x: hdr.bounds.midX, y: hdr.bounds.midY))
         try? await Task.sleep(for: .milliseconds(200))
         r.check("點擊在 PaneHeader 上不會觸發預覽外部連結", opened.isEmpty, "\(opened)")
 
@@ -204,9 +209,7 @@ func runPreviewPersistenceChecks(_ r: Report, _ c: LmuxController, _ fx: Preview
         p.view.overlay.layoutSubtreeIfNeeded()
         if let card = p.view.overlay.card {
             opened.removeAll()
-            let cardCenter = card.convert(NSPoint(x: card.bounds.midX, y: card.bounds.midY), to: nil)
-            sendClick(windowPoint: cardCenter)
-            _ = try? await web.evaluateJavaScript("document.getElementById('ext').click(); true")
+            await sendClick(card, at: NSPoint(x: card.bounds.midX, y: card.bounds.midY))
             try? await Task.sleep(for: .milliseconds(200))
             r.check("點擊 ConfirmCard 遮罩區域不會觸發底下預覽外部連結", opened.isEmpty, "\(opened)")
         } else {

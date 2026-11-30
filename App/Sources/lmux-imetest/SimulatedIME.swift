@@ -187,14 +187,17 @@ final class SimulatedKoreanIMEView: RecordingSurfaceView {
     }
 }
 
-/// The 2-Set layout's character for a letter key (ㅊ for C, ㅃ for Shift+Q), for events at a
-/// SimulatedKoreanIMEView: what `characters(byApplyingModifiers:)` gives on a Mac with the Korean
-/// source selected, whatever source this machine has selected right now. Other keys: nil (AppKit).
+/// The 2-Set layout's letters and brackets for events at a SimulatedKoreanIMEView,
+/// independent of the machine's selected input source.
 func simulatedKoreanLayout(_ e: NSEvent, _ mods: NSEvent.ModifierFlags) -> String? {
     guard e.window?.firstResponder is SimulatedKoreanIMEView,
           mods.intersection([.shift, .control, .option, .command]).isSubset(of: [.shift]),
-          let c = KC.map.first(where: { $0.value == e.keyCode })?.key, c.isLetter else { return nil }
-    return Key.jamo(c, shift: mods.contains(.shift))
+          let c = KC.map.first(where: { $0.value == e.keyCode })?.key else { return nil }
+    let shift = mods.contains(.shift)
+    if c.isLetter { return Key.jamo(c, shift: shift) }
+    if c == "[" { return shift ? "{" : "[" }
+    if c == "]" { return shift ? "}" : "]" }
+    return nil
 }
 
 // MARK: - Chinese (Pinyin) and Japanese (Romaji / Kana Typing)

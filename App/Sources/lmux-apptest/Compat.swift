@@ -602,6 +602,15 @@ func runCompat() async -> Int32 {
     // ------------------------------------- ⌘ shortcuts with the Korean IME (cmux #1790 #1945 #2215)
     if want("imecmd") {
         r.section = "imecmd"
+        let previousLayout = NSEvent.layoutCharactersOverride
+        NSEvent.layoutCharactersOverride = { event, modifiers in
+            if modifiers.isEmpty {
+                if event.keyCode == 33 { return "[" }
+                if event.keyCode == 30 { return "]" }
+            }
+            return previousLayout?(event, modifiers)
+        }
+        defer { NSEvent.layoutCharactersOverride = previousLayout }
         // The Korean 2-Set source: ⌘ events carry the Latin character, the key's own character is the jamo.
         let jamo: [String: String] = ["n": "ㅜ", "d": "ㅇ", "D": "ㅇ", "w": "ㅈ", "W": "ㅉ", "f": "ㄹ", "s": "ㄴ"]
         func press(_ ch: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags) async {
