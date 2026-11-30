@@ -20,6 +20,7 @@ func runTitlebar() async -> Int32 {
     func offScreen() -> Bool { !NSScreen.screens.contains { $0.frame.intersects(w.frame) } }
     r.check("titled window, on no display, never key, app never active",
             w.styleMask.contains(.titled) && offScreen() && !w.isKeyWindow && !NSApp.isActive, "\(w.frame)")
+    r.check("the headless main window is excluded from Mission Control", w.collectionBehavior.contains(.transient))
     guard let host = root.titlebarHost else {
         r.check("the window has a titlebar view for the buttons", false)
         return finish(r, c)
@@ -90,6 +91,8 @@ func runTitlebar() async -> Int32 {
     await click(root.cluster, at: point(1))
     _ = await waitFor(2) { c.notificationsPanel.isOpen }
     r.check("bell (clicked) opens the notification list", c.notificationsPanel.isOpen, bellDiag())
+    r.check("the headless notification window is excluded from Mission Control",
+            c.notificationsView?.window?.collectionBehavior.contains(.transient) == true)
     await click(root.cluster, at: point(1))
     _ = await waitFor(2) { !c.notificationsPanel.isOpen }
     r.check("…clicked again, closes it", !c.notificationsPanel.isOpen, bellDiag())

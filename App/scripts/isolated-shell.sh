@@ -11,10 +11,14 @@
 
 lmux_isolated_shell() {
   local d="$1"
+  # Ghostty starts commands through a noninteractive Bash before running the fixture.
+  unset BASH_ENV ENV
   mkdir -p "$d/zdot"
   : > "$d/zsh_history"
   cat > "$d/zdot/.zshrc" <<RC
 HISTFILE='$d/zsh_history'
+HISTSIZE=2000
+SAVEHIST=1000
 PROMPT='%~ %# '
 if [ -n "\$GHOSTTY_RESOURCES_DIR" ] && [ -r "\$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration" ]; then
   source "\$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration"
@@ -22,10 +26,11 @@ fi
 RC
   # Ghostty starts the pane through login(1), which keeps the environment but not every
   # variable a shell reads early: the isolation is set again right here.
+  # macOS's global zshrc rewrites HISTFILE. Use only the generated startup files.
   cat > "$d/pane-shell" <<SH
 #!/bin/sh
 export ZDOTDIR='$d/zdot' HISTFILE='$d/zsh_history' SHELL_SESSIONS_DISABLE=1
-exec /bin/zsh "\$@"
+exec /bin/zsh -d "\$@"
 SH
   chmod +x "$d/pane-shell"
   export LMUX_PANE_COMMAND="$d/pane-shell" SHELL_SESSIONS_DISABLE=1 HISTFILE="$d/zsh_history"

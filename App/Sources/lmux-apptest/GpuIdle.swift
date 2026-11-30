@@ -273,13 +273,16 @@ func runGpuIdle() async -> Int32 {
     r.section = "gpu idle: open-close"
     var openClose: [Double] = []
     for _ in 0..<6 {
-        let w = c.newWorkspace(program: prog)
-        let q0 = w.panes[0]
-        let qs = [q0] + [c.split(q0, .right, program: prog), c.split(q0, .down, program: prog)].compactMap { $0 }
-        for q in qs { _ = await sinks.waitReady(q.id); band(q) }
-        unfocusAll()
-        _ = await waitFor(3) { qs.allSatisfy { (stats($0)?.red ?? 0) > 0 } }
-        c.closeWorkspace(w)
+        // Drop the harness's references to the closed panes and their layers before measuring.
+        do {
+            let w = c.newWorkspace(program: prog)
+            let q0 = w.panes[0]
+            let qs = [q0] + [c.split(q0, .right, program: prog), c.split(q0, .down, program: prog)].compactMap { $0 }
+            for q in qs { _ = await sinks.waitReady(q.id); band(q) }
+            unfocusAll()
+            _ = await waitFor(3) { qs.allSatisfy { (stats($0)?.red ?? 0) > 0 } }
+            c.closeWorkspace(w)
+        }
         c.select(wsA)
         await sleepMs(300); unfocusAll()  // (focus can come back on the next turn)
         await sleepMs(idleRelease)

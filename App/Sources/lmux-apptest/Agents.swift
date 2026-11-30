@@ -157,23 +157,29 @@ func runAgents() async -> Int32 {
     chmod(zlaunch.path, 0o755)
     let zws = c.newWorkspace(select: false, program: zlaunch.path)
     let zp = zws.panes[0]
-    _ = await waitFor(15) { c.foregroundIs(zp, app: "my-agent") }
-    c.programStatus(zp, report(.working))
-    let zGroup = zp.surface!.foregroundPID
-    kill(-zGroup, SIGSTOP)  // (what ⌃Z's SIGTSTP does, and can't be ignored)
-    let stopped = await waitFor(5) { zp.surface!.foregroundPID != zGroup && c.runningProcess(zp) == nil }
-    let n4 = c.notifier.postedCount
-    c.programStatus(zp, report(.blocked, "question"))
-    c.programStatus(zp, report(.clear, app: ""))
-    c.checkClaudeStillRunning(zp)
-    r.check("stopped with Ctrl-Z, the shell in front: its name (a cat-ed file, say) can't block or clear it, and it isn't forgotten",
-            stopped && zp.programApp == "my-agent" && zp.agent.state == .running && c.notifier.postedCount == n4,
-            "stopped \(stopped) fg \(foregroundName(zp) ?? "-") \(zp.display) " + c.actionLog.filter { $0.contains("pane=\(zp.id.prefix(8))") }.joined(separator: " | "))
-    kill(-zGroup, SIGKILL)
-    kill(-zGroup, SIGCONT)
-    _ = await waitFor(3) { !ClaudeProcess.groupAlive(zGroup) }
-    c.checkClaudeStillRunning(zp)
-    r.check("…killed: forgotten at the next title check (a running row goes idle)", zp.programApp == nil && zp.agent.state == .idle)
+    let registered = await waitFor(15) {
+        guard c.foregroundIs(zp, app: "my-agent") else { return false }
+        c.programStatus(zp, report(.working))
+        return zp.programGroup > 1 && zp.programApp == "my-agent" && zp.agent.state == .running
+    }
+    r.check("(setup) the foreground reporter is running before Ctrl-Z", registered, foregroundName(zp) ?? "-")
+    if registered {
+        let zGroup = zp.programGroup
+        kill(-zGroup, SIGSTOP)  // (what ⌃Z's SIGTSTP does, and can't be ignored)
+        let stopped = await waitFor(5) { zp.surface!.foregroundPID != zGroup && c.runningProcess(zp) == nil }
+        let n4 = c.notifier.postedCount
+        c.programStatus(zp, report(.blocked, "question"))
+        c.programStatus(zp, report(.clear, app: ""))
+        c.checkClaudeStillRunning(zp)
+        r.check("stopped with Ctrl-Z, the shell in front: its name (a cat-ed file, say) can't block or clear it, and it isn't forgotten",
+                stopped && zp.programApp == "my-agent" && zp.agent.state == .running && c.notifier.postedCount == n4,
+                "stopped \(stopped) fg \(foregroundName(zp) ?? "-") \(zp.display) " + c.actionLog.filter { $0.contains("pane=\(zp.id.prefix(8))") }.joined(separator: " | "))
+        kill(-zGroup, SIGKILL)
+        kill(-zGroup, SIGCONT)
+        _ = await waitFor(3) { !ClaudeProcess.groupAlive(zGroup) }
+        c.checkClaudeStillRunning(zp)
+        r.check("…killed: forgotten at the next title check (a running row goes idle)", zp.programApp == nil && zp.agent.state == .idle)
+    }
     c.closeWorkspace(zws)
 
     // A reporter killed while working, nothing printed after (no clear, no title change): its exit,
