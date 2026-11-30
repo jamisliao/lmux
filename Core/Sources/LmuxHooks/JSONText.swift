@@ -124,6 +124,14 @@ struct JSONText {
         }
     }
 
+    /// Replace the value at `path` in place using type-safe `JSONValue`, keeping surrounding whitespace,
+    /// indentation, line endings, and sibling keys untouched.
+    mutating func replaceValue(_ path: [Step], _ value: JSONValue) throws {
+        guard let target = span(path) else { return }
+        let lv = level(at: target.start)
+        try replace(target.start..<target.end, render(value, level: lv))
+    }
+
     private mutating func insertBefore(_ offset: Int, _ item: [UInt8]) throws {
         let sep: [UInt8] = compact ? [UInt8(ascii: ",")] : [UInt8(ascii: ",")] + newline + indent(level(at: offset))
         try replace(offset..<offset, item + sep)

@@ -74,6 +74,11 @@ public struct AgentTransition: Sendable, Equatable {
 public struct PaneAgent: Sendable, Equatable {
     public private(set) var state: AgentState = .idle
     public private(set) var activeSubagents: Set<String> = []
+    private var subagentActivity = SubagentActivities()
+    public var subagentActivities: [SubagentActivity] { subagentActivity.activities }
+    public var runningSubagentCountForHUD: Int {
+        subagentActivity.isTracking ? subagentActivity.runningCount : activeSubagents.count
+    }
     /// The main agent is paused for background subagents: its last Stop listed some, and no prompt
     /// (usually one of them reporting back) has come since.
     public private(set) var awaitingBackgroundSubagents = false
@@ -96,6 +101,11 @@ public struct PaneAgent: Sendable, Equatable {
 
     public mutating func recordToolEvent(_ event: HookEvent) {
         toolStream.record(event)
+        subagentActivity.record(event)
+    }
+
+    public mutating func recordSubagentUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?) {
+        subagentActivity.recordUsage(sessionID: sessionID, id: id, inputTokens: inputTokens, outputTokens: outputTokens)
     }
 
     public mutating func resetToolStream() {
@@ -111,7 +121,7 @@ public struct PaneAgent: Sendable, Equatable {
 
     @discardableResult
     public mutating func handle(_ e: HookEvent, focused: Bool) -> AgentTransition {
-        toolStream.record(e)
+        recordToolEvent(e)
         let from = state
         var alert: AgentAlert?
         let agent = e.agentID ?? ""
@@ -214,6 +224,7 @@ public struct PaneAgent: Sendable, Equatable {
                     state = .done
                     // Claude Code sends it only once no background agent runs: a pause is over too.
                     awaitingBackgroundSubagents = false
+                    subagentActivity.finishRunning()
                     alert = .done(lastMessage: nil)
                 }
             case "quota_auto_resume_fired":
@@ -330,6 +341,7 @@ public struct PaneAgent: Sendable, Equatable {
             toolStream.finalizeRunning(as: .succeeded)
             blockingAgent = nil
             activeSubagents.removeAll()
+            subagentActivity.finishRunning()
             if state != .done {
                 state = .done
                 alert = .done(lastMessage: lastMessage)
@@ -346,6 +358,7 @@ public struct PaneAgent: Sendable, Equatable {
             alert = .failed(errorType: nil)
         case .clear:
             reset()
+            subagentActivity = SubagentActivities()
         }
         return AgentTransition(from: from, to: state, alert: alert, notify: focused ? nil : alert)
     }
@@ -411,6 +424,7 @@ public struct PaneAgent: Sendable, Equatable {
         blockingAgent = nil
         stateBeforeCompaction = nil
         activeSubagents.removeAll()
+        subagentActivity.finishRunning()
         awaitingBackgroundSubagents = false
         clearUsageLimit()
     }

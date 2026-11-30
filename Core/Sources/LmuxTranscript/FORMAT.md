@@ -93,3 +93,11 @@ incrementally alongside turn indexing:
   `info.last_token_usage.{input_tokens, cached_input_tokens, output_tokens}`). Explicit
   `model_context_window` overrides heuristic defaults from `ModelPricing` until a different
   model is reported.
+- **Codex weekly quota** comes from `token_count.payload.rate_limits` even if `info` is absent.
+  The parser identifies a seven-day window by `window_minutes: 10080` and preserves its
+  `limit_id`, event timestamp and byte position. A rollout identifies the session. Sharing
+  across sessions requires a separate verified account and group association.
+- **Claude Code child JSONL**: on an attributable `SubagentStop`, `ClaudeSubagentTranscript`
+  reads the matching `subagents/agent-<id>.jsonl`. Assistant rows must carry the expected
+  `sessionId` and `agentId`. Input and output counts are summed independently from each
+  distinct `message.id`. A missing field remains unknown.

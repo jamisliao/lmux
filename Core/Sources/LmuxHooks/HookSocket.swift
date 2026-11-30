@@ -164,6 +164,40 @@ public enum HookClient {
         return out
     }
 
+    /// Wraps raw Claude Code `statusLine` JSON stdin into one wire line (`{"type":"statusline",...}\n`).
+    /// Strictly validates that `payload` is a single well-formed JSON object to prevent envelope key injection.
+    /// Process origin omits `environment` (`penv`) since statusline updates never trigger session replay.
+    public static func statusLineEnvelope(pane: String, payload: [UInt8], sentNanos: UInt64,
+                                          origin: Origin? = nil, token: String? = nil) -> [UInt8]? {
+        guard !pane.isEmpty, payload.count <= StatusLineMessage.maxLineBytes else { return nil }
+        var body = payload
+        while let l = body.last, l == 0x20 || l == 0x0A || l == 0x0D || l == 0x09 { body.removeLast() }
+        guard let first = body.firstIndex(where: { !($0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09) }) else { return nil }
+        let slice = Array(body[first...])
+        guard let span = try? JSONText.parse(slice), span.kind == .object,
+              (try? JSONSerialization.jsonObject(with: Data(slice))) is [String: Any] else { return nil }
+
+        var out: [UInt8] = []
+        out.reserveCapacity(slice.count + pane.utf8.count + 96)
+        out += Array(#"{"type":"statusline","lmux":1,"pane":""#.utf8)
+        appendEscaped(pane, to: &out)
+        if let token {
+            out += Array(#"","token":""#.utf8)
+            appendEscaped(token, to: &out)
+        }
+        out += Array(#"","sent_ns":"#.utf8)
+        out += Array(String(sentNanos).utf8)
+        if let origin {
+            out += Array(#","ppid":\#(origin.pid),"ppgid":\#(origin.pgid),"pgroups":["#.utf8)
+            out += Array(origin.ancestorGroups.map(String.init).joined(separator: ",").utf8)
+            out.append(UInt8(ascii: "]"))
+        }
+        out += Array(#","statusline":"#.utf8)
+        for b in slice { out.append(b == 0x0A || b == 0x0D ? 0x20 : b) }
+        out += Array("}\n".utf8)
+        return out
+    }
+
     static func appendEscaped(_ s: String, to out: inout [UInt8]) {
         let hex = Array("0123456789abcdef".utf8)
         for b in s.utf8 {
@@ -242,6 +276,7 @@ public final class HookSocketServer: @unchecked Sendable {
     public let path: String
     private let queue: DispatchQueue
     private let onEvent: @Sendable (HookEvent) -> Void
+    private let onStatusLine: (@Sendable (StatusLineMessage) -> Void)?
     private let onError: (@Sendable (String) -> Void)?
     private let maxLineBytes = 8 << 20
     private let maxClients = 64
@@ -254,10 +289,12 @@ public final class HookSocketServer: @unchecked Sendable {
     public init(path: String = HookSocket.defaultPath(),
                 queue: DispatchQueue = DispatchQueue(label: "lmux.hook-server"),
                 onEvent: @escaping @Sendable (HookEvent) -> Void,
+                onStatusLine: (@Sendable (StatusLineMessage) -> Void)? = nil,
                 onError: (@Sendable (String) -> Void)? = nil) {
         self.path = path
         self.queue = queue
         self.onEvent = onEvent
+        self.onStatusLine = onStatusLine
         self.onError = onError
     }
 
@@ -364,12 +401,30 @@ public final class HookSocketServer: @unchecked Sendable {
         }
     }
 
+    private static let statusLineMarker = Data(#""type":"statusline""#.utf8)
+
     private func deliver(_ line: Data) {
         guard line.contains(where: { $0 != 0x20 && $0 != 0x0D && $0 != 0x09 }) else { return }
+        // Fast prefix check protects against allocating/decoding oversized statusline packets.
+        if line.count > StatusLineMessage.maxLineBytes {
+            if line.prefix(128).range(of: Self.statusLineMarker) != nil {
+                onError?("statusline exceeds \(StatusLineMessage.maxLineBytes) bytes (\(line.count) bytes)")
+                return
+            }
+        }
         do {
-            var event = try HookEvent.parse(line: line)
-            event.receivedAtNanos = unixNanosNow()
-            onEvent(event)
+            guard let envelope = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                throw HookEvent.ParseError.notJSONObject
+            }
+            if envelope["type"] as? String == "statusline" {
+                var msg = try StatusLineMessage.parse(line: line)
+                msg.receivedAtNanos = unixNanosNow()
+                onStatusLine?(msg)
+            } else {
+                var event = try HookEvent.parse(envelope: envelope)
+                event.receivedAtNanos = unixNanosNow()
+                onEvent(event)
+            }
         } catch {
             onError?("malformed line (\(error), \(line.count) bytes)")
         }

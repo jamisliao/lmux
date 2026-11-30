@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 /// Codex CLI session files ("rollouts"): `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<id>.jsonl`,
@@ -28,12 +29,24 @@ public final class CodexRollout: @unchecked Sendable {
         public var isSubagent = false
     }
 
+    public struct WeeklyQuotaReport: Sendable, Equatable {
+        public let sessionID: String
+        public let groupID: String
+        public let usedPercentage: Double?
+        public let resetsAt: Date?
+        public let reportedAt: Date
+        public let byteOffset: Int
+    }
+
     public let url: URL
     public private(set) var meta = Meta()
     /// Codex's own title for the session (`thread_name_updated`), if this file has one.
     public private(set) var threadName: String?
     public private(set) var turns: [TranscriptIndex.Turn] = []
     public private(set) var telemetry = AgentTelemetrySnapshot()
+    public private(set) var weeklyQuota: WeeklyQuotaReport?
+    public private(set) var weeklyQuotaAmbiguityAt: Date?
+    public var hasAmbiguousWeeklyQuota: Bool { weeklyQuotaAmbiguityAt != nil }
     public private(set) var bytesParsed = 0
     public private(set) var fullReads = 0
 
@@ -122,6 +135,8 @@ public final class CodexRollout: @unchecked Sendable {
         threadName = acc.threadName
         turns = acc.indexTurns()
         telemetry = acc.telemetry
+        weeklyQuota = acc.weeklyQuota
+        weeklyQuotaAmbiguityAt = acc.weeklyQuotaAmbiguityAt
         return true
     }
 
@@ -161,6 +176,7 @@ public final class CodexRollout: @unchecked Sendable {
         /// Byte offset of the last turn's prompt line.
         public var lastTurnOffset: Int?
         public var telemetry: AgentTelemetrySnapshot
+        public var weeklyQuota: WeeklyQuotaReport?
     }
 
     /// Streams the file (one chunk at a time; a big rollout of tool output never sits in memory whole).
@@ -186,7 +202,8 @@ public final class CodexRollout: @unchecked Sendable {
         }
         return Parsed(meta: acc.meta, threadName: acc.threadName, turns: acc.transcriptTurns(),
                       firstTimestamp: acc.firstTimestamp, lastTimestamp: acc.lastTimestamp, bytes: bytes,
-                      lastTurnOffset: acc.recs.last?.promptLine.lowerBound, telemetry: acc.telemetry)
+                      lastTurnOffset: acc.recs.last?.promptLine.lowerBound, telemetry: acc.telemetry,
+                      weeklyQuota: acc.weeklyQuota)
     }
 
     /// Complete lines already in memory, starting at byte `offset` of the file.
@@ -195,7 +212,8 @@ public final class CodexRollout: @unchecked Sendable {
         acc.consumeLines(data, at: offset)
         return Parsed(meta: acc.meta, threadName: acc.threadName, turns: acc.transcriptTurns(),
                       firstTimestamp: acc.firstTimestamp, lastTimestamp: acc.lastTimestamp, bytes: offset + data.count,
-                      lastTurnOffset: acc.recs.last?.promptLine.lowerBound, telemetry: acc.telemetry)
+                      lastTurnOffset: acc.recs.last?.promptLine.lowerBound, telemetry: acc.telemetry,
+                      weeklyQuota: acc.weeklyQuota)
     }
 
     // MARK: - Lines
@@ -254,6 +272,10 @@ public final class CodexRollout: @unchecked Sendable {
         var telemetry = AgentTelemetrySnapshot()
         var firstTimestamp: Date?
         var lastTimestamp: Date?
+        var weeklyQuota: WeeklyQuotaReport?
+        var otherWeeklyGroupAt: Date?
+        var ambiguousWeeklyWindowsAt: Date?
+        var weeklyQuotaAmbiguityAt: Date? { [otherWeeklyGroupAt, ambiguousWeeklyWindowsAt].compactMap { $0 }.max() }
         nonisolated(unsafe) static let iso: ISO8601DateFormatter = {
             let f = ISO8601DateFormatter()
             f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -289,7 +311,8 @@ public final class CodexRollout: @unchecked Sendable {
 
         mutating func consume(_ o: [String: Any], _ range: Range<Int>) {
             let ts = o["timestamp"] as? String
-            if let ts, let d = Self.iso.date(from: ts) ?? ISO8601DateFormatter().date(from: ts) {
+            let eventTime = ts.flatMap { Self.iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
+            if let d = eventTime {
                 if firstTimestamp == nil { firstTimestamp = d }
                 lastTimestamp = d
             }
@@ -306,6 +329,10 @@ public final class CodexRollout: @unchecked Sendable {
             if o["type"] as? String == "turn_context", let p = o["payload"] as? [String: Any] {
                 if let model = p["model"] as? String { recordModel(model) }
                 return
+            }
+            if o["type"] as? String == "event_msg", let p, p["type"] as? String == "token_count",
+               let limits = p["rate_limits"] as? [String: Any], let eventTime {
+                recordWeeklyQuota(limits, at: eventTime, offset: range.lowerBound)
             }
             if p?["type"] as? String == "token_count", let info = p?["info"] as? [String: Any] {
                 let limit = ModelPricing.clampedTokenCount(info["model_context_window"])
@@ -365,6 +392,41 @@ public final class CodexRollout: @unchecked Sendable {
                 recs[recs.count - 1].replyHead = String(text.prefix(TranscriptIndex.replyHeadCap))
                 if keepText { recs[recs.count - 1].reply = text }
             }
+        }
+
+        private mutating func recordWeeklyQuota(_ limits: [String: Any], at time: Date, offset: Int) {
+            guard let session = meta.id, !session.isEmpty,
+                  let group = limits["limit_id"] as? String, !group.isEmpty, group.utf8.count <= 256 else { return }
+            let windows = ["primary", "secondary"].compactMap { limits[$0] as? [String: Any] }
+                .filter { Self.number($0["window_minutes"]) == 10_080 }
+                .compactMap { window -> WeeklyQuotaReport? in
+                    let used = Self.number(window["used_percent"]).flatMap { (0...100).contains($0) ? $0 : nil }
+                    let reset = Self.number(window["resets_at"]).flatMap { seconds in
+                        seconds > 0 && seconds < 253_402_300_800 ? Date(timeIntervalSince1970: seconds) : nil
+                    }
+                    guard used != nil || reset != nil else { return nil }
+                    return WeeklyQuotaReport(sessionID: session, groupID: group, usedPercentage: used,
+                                             resetsAt: reset, reportedAt: time, byteOffset: offset)
+                }
+            if windows.count > 1 {
+                ambiguousWeeklyWindowsAt = max(ambiguousWeeklyWindowsAt ?? time, time)
+                return
+            }
+            guard let report = windows.first else { return }
+            if let previous = weeklyQuota {
+                if previous.groupID != group {
+                    let other = min(previous.reportedAt, time)
+                    otherWeeklyGroupAt = max(otherWeeklyGroupAt ?? other, other)
+                }
+                guard previous.reportedAt <= time else { return }
+            }
+            weeklyQuota = report
+        }
+
+        private static func number(_ value: Any?) -> Double? {
+            guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                  value.doubleValue.isFinite else { return nil }
+            return value.doubleValue
         }
 
         mutating func recordResponseItemFiles(_ payload: [String: Any]) {

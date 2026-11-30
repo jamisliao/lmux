@@ -101,6 +101,19 @@ guard let sub = args.first else { runHookMode() }
 if sub == AgentKind.codex.rawValue { runHookMode(agent: .codex) }
 if sub == AgentKind.agy.rawValue { runHookMode(agent: .agy, event: args.dropFirst().first) }
 
+if sub == "statusline" {
+    let rest = Array(args.dropFirst())
+    let downstream: String?
+    if rest.isEmpty {
+        downstream = nil
+    } else if rest.count == 2, rest[0] == "--", !rest[1].isEmpty {
+        downstream = rest[1]
+    } else {
+        downstream = nil
+    }
+    exit(StatusLineBridge.run(downstream: downstream, installSignalForwarders: true))
+}
+
 let isCodex = args.contains("--codex")
 let isAgy = args.contains("--agy")
 if isCodex && isAgy { fail("--codex and --agy cannot be used together") }
@@ -148,8 +161,39 @@ do {
             }
         }
         exit(s.isComplete ? 0 : 3)
+    case "statusline-install", "statusline-uninstall":
+        let slSettings = option("--settings", in: args) ?? HookInstaller.defaultSettingsPath()
+        let change = sub == "statusline-install"
+            ? try StatusLineInstaller.planInstall(settingsPath: slSettings, hookPath: option("--hook-path", in: args) ?? selfPath())
+            : try StatusLineInstaller.planUninstall(settingsPath: slSettings)
+        if !change.changed {
+            print("\(slSettings): no changes (\(sub == "statusline-install" ? "already installed" : "nothing to remove"))")
+            exit(0)
+        }
+        if dryRun { showDiff(change); exit(0) }
+        try StatusLineInstaller.apply(change)
+        print("\(slSettings): lmux statusline \(sub == "statusline-install" ? "installed" : "removed")")
+    case "statusline-status":
+        let slSettings = option("--settings", in: args) ?? HookInstaller.defaultSettingsPath()
+        let currentHook = option("--hook-path", in: args) ?? selfPath()
+        let st = try StatusLineInstaller.status(of: try? HookInstaller.read(slSettings), currentHookPath: currentHook)
+        print("settings: \(slSettings)")
+        switch st {
+        case .notInstalled:
+            print("status:   not installed")
+            exit(3)
+        case .installed(let path, let downstream):
+            print("status:   installed")
+            print("hook:     \(path)")
+            if let downstream { print("downstream: \(downstream)") }
+        case .stale(let path, let downstream):
+            print("status:   stale")
+            print("hook:     \(path)")
+            if let downstream { print("downstream: \(downstream)") }
+            exit(4)
+        }
     case "-h", "--help", "help":
-        print("usage: lmux-hook [install|uninstall|status] [--codex|--agy] [--settings <path>] [--hook-path <path>] [--dry-run]")
+        print("usage: lmux-hook [install|uninstall|status|statusline|statusline-install|statusline-uninstall|statusline-status] [--codex|--agy] [--settings <path>] [--hook-path <path>] [--dry-run]")
     default:
         // Unknown args in hook context must still never break claude.
         runHookMode()

@@ -1,0 +1,175 @@
+import Foundation
+
+/// Activity explicitly attributed to a child and its parent session.
+public struct SubagentActivity: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let sessionID: String
+    public internal(set) var name: String
+    public internal(set) var startedAt: Date?
+    public internal(set) var endedAt: Date?
+    public internal(set) var isRunning = true
+    public internal(set) var inputTokens: Int?
+    public internal(set) var outputTokens: Int?
+
+    public func elapsed(at now: Date) -> TimeInterval? {
+        guard let startedAt, let end = isRunning ? now : endedAt else { return nil }
+        return max(0, end.timeIntervalSince(startedAt))
+    }
+}
+
+struct SubagentActivities: Sendable, Equatable {
+    private static let recentLimit = 16
+
+    private struct Entry: Sendable, Equatable {
+        var activity: SubagentActivity
+        var start: UInt64?
+        var finish: UInt64?
+    }
+
+    private var provider: AgentKind?
+    private var sessionID: String?
+    private var sessionStart: UInt64?
+    private var sessionEnded = false
+    private var parentStop: UInt64?
+    private var evictedThrough: UInt64?
+    private var entries: [String: Entry] = [:]
+    private var recent: [String] = []
+    private(set) var isTracking = false
+
+    var activities: [SubagentActivity] {
+        let running = entries.values.filter(\.activity.isRunning).sorted {
+            ($0.start ?? 0, $0.activity.id) < ($1.start ?? 0, $1.activity.id)
+        }
+        let completed = recent.reversed().compactMap { entries[$0] }.sorted {
+            ($0.finish ?? 0) > ($1.finish ?? 0)
+        }
+        return (running + completed).map(\.activity)
+    }
+
+    var runningCount: Int { entries.values.count(where: \.activity.isRunning) }
+
+    mutating func record(_ event: HookEvent) {
+        guard let sid = event.sessionID, !sid.isEmpty else { return }
+        let sent = event.sentAtNanos
+        if let sent, let sessionStart, sent < sessionStart { return }
+        let sameSession = sid == sessionID && event.agent == provider
+        if !event.isSubagent, event.kind == .sessionStart, !sameSession || sessionEnded || event.source == "clear" {
+            self = Self()
+            sessionID = sid
+            provider = event.agent
+            sessionStart = sent
+        } else if sessionID == nil, event.kind != .sessionEnd {
+            sessionID = sid
+            provider = event.agent
+            // A first observed child can be delivered ahead of its older matching start.
+            if !event.isSubagent { sessionStart = sent }
+        }
+        guard sid == sessionID, event.agent == provider, !sessionEnded else { return }
+
+        switch event.kind {
+        case .sessionEnd where !event.isSubagent:
+            entries.removeAll()
+            recent.removeAll()
+            sessionEnded = true
+        case .subagentStart, .subagentStop:
+            guard let id = event.agentID, !id.isEmpty else { return }
+            isTracking = true
+            if event.kind == .subagentStart {
+                start(id, sessionID: sid, name: event.agentType, sent: sent)
+            } else {
+                finish(id, sessionID: sid, name: event.agentType, sent: sent, exact: true)
+            }
+        case .stop where !event.isSubagent && event.fullyIdle != false:
+            reconcile(event.backgroundSubagentIDs ?? [], sessionID: sid, sent: sent)
+        case .stopFailure, .interrupt:
+            if !event.isSubagent { reconcile([], sessionID: sid, sent: sent) }
+        default:
+            break
+        }
+    }
+
+    mutating func finishRunning() {
+        guard let sessionID else { return }
+        for id in Array(entries.keys) where entries[id]?.activity.isRunning == true {
+            finish(id, sessionID: sessionID, name: nil, sent: nil, exact: false)
+        }
+    }
+
+    mutating func recordUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?) {
+        guard sessionID == self.sessionID, var entry = entries[id], !entry.activity.isRunning else { return }
+        if let inputTokens, inputTokens >= 0 { entry.activity.inputTokens = inputTokens }
+        if let outputTokens, outputTokens >= 0 { entry.activity.outputTokens = outputTokens }
+        entries[id] = entry
+    }
+
+    private func initial(_ id: String, sessionID: String, name: String?) -> Entry {
+        Entry(activity: SubagentActivity(id: id, sessionID: sessionID, name: name.flatMap { $0.isEmpty ? nil : $0 } ?? id))
+    }
+
+    private mutating func start(_ id: String, sessionID: String, name: String?, sent: UInt64?) {
+        if var entry = entries[id] {
+            if !entry.activity.isRunning, let sent, let finish = entry.finish, sent > finish {
+                // A replay cannot reopen it. The tracker retains one row for each child ID.
+                return
+            }
+            guard entry.start == nil, let sent else { return }
+            entry.start = sent
+            entry.activity.startedAt = Self.date(sent)
+            if let name, !name.isEmpty { entry.activity.name = name }
+            entries[id] = entry
+            return
+        }
+        if let sent, let evictedThrough, sent <= evictedThrough { return }
+        if let sent, let parentStop, sent <= parentStop { return }
+        guard runningCount < PaneAgent.subagentCap else { return }
+        var entry = initial(id, sessionID: sessionID, name: name)
+        entry.activity.startedAt = Self.date(sent)
+        entry.start = sent
+        entries[id] = entry
+    }
+
+    private mutating func finish(_ id: String, sessionID: String, name: String?, sent: UInt64?, exact: Bool) {
+        if entries[id] == nil, let sent, let evictedThrough, sent <= evictedThrough { return }
+        var entry = entries[id] ?? initial(id, sessionID: sessionID, name: name)
+        if let sent, let start = entry.start, sent < start { return }
+        if !entry.activity.isRunning {
+            // The explicit Stop may arrive after a newer parent list already inferred it finished.
+            if exact, entry.activity.endedAt == nil { entry.activity.endedAt = Self.date(sent) }
+            entries[id] = entry
+            return
+        }
+        entry.activity.isRunning = false
+        entry.activity.endedAt = exact ? Self.date(sent) : nil
+        entry.finish = sent
+        if let name, !name.isEmpty { entry.activity.name = name }
+        entries[id] = entry
+        recent.append(id)
+        if recent.count > Self.recentLimit,
+           let oldest = recent.min(by: { (entries[$0]?.finish ?? 0) < (entries[$1]?.finish ?? 0) }) {
+            recent.removeAll { $0 == oldest }
+            if let discarded = entries.removeValue(forKey: oldest)?.finish {
+                evictedThrough = max(evictedThrough ?? 0, discarded)
+            }
+        }
+    }
+
+    private mutating func reconcile(_ running: [String], sessionID: String, sent: UInt64?) {
+        // A list older than the evicted completions cannot distinguish their IDs from new children.
+        if let sent, let evictedThrough, sent <= evictedThrough { return }
+        if let sent, let parentStop, sent <= parentStop { return }
+        if let sent { parentStop = sent }
+        let ids = Set(running.prefix(PaneAgent.subagentCap))
+        if !ids.isEmpty { isTracking = true }
+        guard isTracking else { return }
+        for (id, entry) in entries where entry.activity.isRunning && !ids.contains(id) {
+            finish(id, sessionID: sessionID, name: nil, sent: sent, exact: false)
+        }
+        for id in ids.sorted() where entries[id] == nil && runningCount < PaneAgent.subagentCap {
+            entries[id] = initial(id, sessionID: sessionID, name: nil)
+        }
+    }
+
+    private static func date(_ nanos: UInt64?) -> Date? {
+        nanos.map { Date(timeIntervalSince1970: Double($0) / 1_000_000_000) }
+    }
+}

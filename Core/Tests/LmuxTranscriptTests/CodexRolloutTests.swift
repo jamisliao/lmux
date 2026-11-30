@@ -11,6 +11,47 @@ import Testing
         return u
     }
 
+    @Test func weeklyQuotaTracksTheOriginalRolloutReport() throws {
+        let meta = #"{"type":"session_meta","payload":{"id":"fixture-session"}}"#
+        let report = #"{"type":"event_msg","timestamp":"2026-02-01T10:00:00.123Z","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"fixture-group","primary":{"used_percent":0.0,"resets_at":1770000000,"window_minutes":10080}}}}"#
+        let url = try write([meta, report].joined(separator: "\n"))
+        let rollout = CodexRollout(url: url)
+        try rollout.update()
+        let first = try #require(rollout.weeklyQuota)
+        #expect(first.sessionID == "fixture-session")
+        #expect(first.groupID == "fixture-group")
+        #expect(first.usedPercentage == 0)
+        #expect(first.resetsAt == Date(timeIntervalSince1970: 1_770_000_000))
+        #expect(first.byteOffset == meta.utf8.count + 1)
+        #expect(first.reportedAt.timeIntervalSince1970 == 1_769_940_000.123)
+
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        let unrelated = #"{"type":"event_msg","timestamp":"2026-02-01T10:00:01.000Z","payload":{"type":"token_count","info":{"model_context_window":10000}}}"#
+        try handle.write(contentsOf: Data((unrelated + "\n").utf8))
+        try rollout.update()
+        #expect(rollout.weeklyQuota == first)
+        #expect(rollout.telemetry.contextLimitTokens == 10_000)
+
+        let update = #"{"type":"event_msg","timestamp":"2026-02-01T10:00:02.000Z","payload":{"type":"token_count","rate_limits":{"limit_id":"other-group","primary":{"window_minutes":300,"used_percent":90},"secondary":{"window_minutes":10080,"used_percent":17.5}}}}"#
+        try handle.write(contentsOf: Data((update + "\n").utf8))
+        try rollout.update()
+        #expect(rollout.weeklyQuota?.groupID == "other-group")
+        #expect(rollout.weeklyQuota?.usedPercentage == 17.5)
+        #expect(rollout.weeklyQuota?.resetsAt == nil)
+        #expect(rollout.hasAmbiguousWeeklyQuota)
+        #expect(try CodexRollout.parse(url).weeklyQuota == rollout.weeklyQuota)
+    }
+
+    @Test func nonWeeklyOrAmbiguousWindowsDoNotBecomeWeeklyQuota() throws {
+        let report = #"{"type":"event_msg","timestamp":"2026-02-01T10:00:00Z","payload":{"type":"token_count","rate_limits":{"limit_id":"fixture-group","primary":{"window_minutes":300,"used_percent":90},"secondary":null}}}"#
+        let meta = #"{"type":"session_meta","payload":{"id":"fixture-session"}}"#
+        let rollout = CodexRollout(url: try write([meta, report].joined(separator: "\n")))
+        try rollout.update()
+        #expect(rollout.weeklyQuota == nil)
+    }
+
     /// A Codex ≤ 0.12x rollout: `user_message` / `agent_message` events (commentary, then the
     /// final answer), `thread_name_updated`, injected context as `response_item`s, two turns.
     static let older = [
