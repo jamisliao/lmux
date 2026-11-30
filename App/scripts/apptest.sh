@@ -300,7 +300,7 @@ run_inspector_terminal_suite() {
   if [ "$#" -eq 0 ]; then set -- reflow ownership directory launch workspace lifecycle collapse launch-focus preview last-tab window close-confirmation cmux; fi
   for case_name in "$@"; do
     state="$(mktemp -d "$T/inspector-terminal.XXXXXX")"
-    # Use a predictable shell for the actual Inspector Open button.
+    # Give the central fallback a predictable shell. The headless Inspector selects its shell independently.
     echo 'command = /bin/sh' > "$state/lmux-config"
     pane_command="$T/sink.sh"
     if [ "$case_name" = last-tab ]; then pane_command=""; fi

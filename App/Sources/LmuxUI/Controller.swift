@@ -1486,13 +1486,33 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             }
             return true
         case GHOSTTY_ACTION_CLOSE_WINDOW, GHOSTTY_ACTION_CLOSE_TAB:
-            if action.tag == GHOSTTY_ACTION_CLOSE_TAB, action.action.close_tab_mode == GHOSTTY_ACTION_CLOSE_TAB_MODE_THIS,
-               target.tag == GHOSTTY_TARGET_SURFACE, pane == nil, let view {
-                onMain { self.requestCloseInspectorTerminal(view) }
+            if action.tag == GHOSTTY_ACTION_CLOSE_TAB, target.tag == GHOSTTY_TARGET_SURFACE,
+               pane == nil, let view {
+                if action.action.close_tab_mode == GHOSTTY_ACTION_CLOSE_TAB_MODE_THIS {
+                    onMain { self.requestCloseInspectorTerminal(view) }
+                }
                 return true
             }
             guard let ws = pane?.workspace ?? model.selected else { return false }
             onMain { self.requestCloseWorkspaces(self.model.isMultiSelection ? self.model.selectedWorkspaces : [ws]) }
+            return true
+        case GHOSTTY_ACTION_SHOW_CHILD_EXITED:
+            guard pane == nil, let view,
+                  model.workspaces.contains(where: { $0.inspectorTerminal === view }),
+                  let config = runtime.config else { return nil }
+            var keepOpen = false
+            let waitKey = "wait-after-command"
+            _ = ghostty_config_get(config, &keepOpen, waitKey, UInt(waitKey.utf8.count))
+            var abnormalRuntime: UInt32 = 250
+            let runtimeKey = "abnormal-command-exit-runtime"
+            _ = ghostty_config_get(config, &abnormalRuntime, runtimeKey, UInt(runtimeKey.utf8.count))
+            guard !keepOpen, action.action.child_exited.timetime_ms > UInt64(abnormalRuntime) else { return nil }
+            // Explicit commands make libghostty keep their surfaces after exit. Honor the
+            // user's wait setting for the interactive Inspector shell.
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view, view.processExited else { return }
+                self.closeInspectorTerminal(view)
+            }
             return true
         case GHOSTTY_ACTION_PWD:
             guard let pane, let c = action.action.pwd.pwd else { return false }
@@ -1641,6 +1661,15 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     public enum SendResult: Equatable { case sent, noSuchPane, notTerminal, crossPaneDenied, externalDenied, paneBusy }
 
+    private func ownsInspectorTTY(_ deviceID: UInt32) -> Bool {
+        model.workspaces.contains { $0.inspectorTerminal?.ttyDeviceID == deviceID }
+    }
+
+    func isInspectorPeer(_ peerPID: Int?) -> Bool {
+        guard let peerPID, let pid = pid_t(exactly: peerPID), let peer = Self.terminalPeer(pid) else { return false }
+        return ownsInspectorTTY(peer.deviceID)
+    }
+
     func sendDenial(to target: Pane, tokenPane: Pane?, peerPID: Int?,
                     allowExternal: Bool, allowCrossPane: Bool) -> SendResult? {
         if tokenPane == nil, !allowExternal { return .externalDenied }
@@ -1649,7 +1678,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         guard let peerPID, let pid = pid_t(exactly: peerPID), let peer = Self.terminalPeer(pid) else { return nil }
         // The Inspector is an input origin, not a CLI target. Its tty device stays
         // the same when the foreground job changes.
-        if model.workspaces.contains(where: { $0.inspectorTerminal?.ttyDeviceID == peer.deviceID }) {
+        if ownsInspectorTTY(peer.deviceID) {
             return .crossPaneDenied
         }
         if let caller = peer.foregroundGroup.flatMap(pane(inTerminalGroup:)) {

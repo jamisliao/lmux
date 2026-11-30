@@ -5,6 +5,7 @@ extension LmuxController {
     public var askStore: AskSessionStore { model.askStore }
 
     private static let askWaitUnauthorizedError = "unknown or unauthorized ask session"
+    private static let crossPaneAskOff = "asking another pane from inside lmux is off (defaults write dev.lmux.app allowCrossPaneSend -bool true)"
 
     /// Synchronously validates tenant permissions and creates a pending `AskSession`.
     public func handleAskCreate(_ req: [String: Any]) -> [String: Any] {
@@ -29,10 +30,7 @@ extension LmuxController {
                     return ["ok": false, "error": "no such pane: \(namedPane)"]
                 }
                 if named !== tokenPane && !allowCrossPaneSend {
-                    return [
-                        "ok": false,
-                        "error": "asking another pane from inside lmux is off (defaults write dev.lmux.app allowCrossPaneSend -bool true)"
-                    ]
+                    return ["ok": false, "error": Self.crossPaneAskOff]
                 }
                 targetPane = named
             } else {
@@ -45,6 +43,9 @@ extension LmuxController {
             }
             guard allowExternalSend else {
                 return ["ok": false, "error": Self.externalSendOff]
+            }
+            if !allowCrossPaneSend, isInspectorPeer(peerPID) {
+                return ["ok": false, "error": Self.crossPaneAskOff]
             }
             if let namedPane, !namedPane.isEmpty {
                 guard let named = pane(id: namedPane) else {
@@ -77,6 +78,7 @@ extension LmuxController {
             return ["ok": false, "error": "\(error)"]
         }
 
+        let wasFocused = isPaneFocused(target)
         let sessionID = Self.randomToken()
         let session: AskSession
         do {
@@ -92,7 +94,7 @@ extension LmuxController {
 
         populateSessionDetails(session, for: target)
         syncAskStates()
-        recordAskNotification(for: session, target: target)
+        recordAskNotification(for: session, target: target, wasFocused: wasFocused)
 
         return [
             "ok": true,
@@ -133,8 +135,8 @@ extension LmuxController {
         }
 
         if hasAsk {
-            // A pending Ask must not send the rest of a password to another terminal.
-            if focusedInspectorTerminal?.passwordInput == true {
+            // Keep the current terminal as the keyboard recipient until the user selects Ask.
+            if focusedInspectorTerminal != nil {
                 root?.needsLayout = true
                 return
             }
@@ -175,12 +177,11 @@ extension LmuxController {
         focusCurrent()
     }
 
-    private func recordAskNotification(for session: AskSession, target: Pane) {
-        let focused = isPaneFocused(target)
+    private func recordAskNotification(for session: AskSession, target: Pane, wasFocused: Bool) {
         let titleText = session.spec.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let summaryTitle = titleText.isEmpty ? "待確認問題" : titleText
         target.lastAlertAt = Date()
-        if !focused {
+        if !wasFocused {
             target.unread += 1
             noteAttentionNeeded(target)
             notifier.post(
@@ -196,7 +197,7 @@ extension LmuxController {
             title: target.workspace?.title ?? "lmux",
             message: summaryTitle,
             kind: "needsInput",
-            read: focused
+            read: wasFocused
         ))
         refreshPaneChrome()
     }

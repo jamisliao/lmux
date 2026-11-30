@@ -133,7 +133,12 @@ private func checkInspectorShellDirectory(_ controller: LmuxController, _ worksp
     defer { controller.closeInspectorTerminal(right) }
     controller.root.layoutSubtreeIfNeeded()
     let focused = await inspectorTerminalWait {
-        controller.window.firstResponder === right && right.foregroundPID > 0
+        guard controller.window.firstResponder === right,
+              let name = ClaudeProcess.name(right.foregroundPID), ClaudeProcess.shells.contains(name) else { return false }
+        return right.viewportRows().rows.contains {
+            let text = $0.text.trimmingCharacters(in: .whitespaces)
+            return text.hasSuffix("$") || text.hasSuffix("#")
+        }
     }
     report.check("shell for \(description) is attached, focused and running", focused)
     let output = expected.appendingPathComponent("inspector-pwd-" + UUID().uuidString)

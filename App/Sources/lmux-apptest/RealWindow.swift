@@ -709,6 +709,7 @@ private func checkInspectorCloseSheet(_ rw: RW, in workspace: Workspace) async {
         c.closeInspectorTerminal(terminal)
     }
     let ready = await rw.waitUntil { c.visibleInspectorTerminal === terminal && terminal.foregroundPID > 0 }
+    if ready { await checkOccludedInspectorInput(rw, terminal: terminal) }
     let shellGroup = terminal.foregroundPID
     terminal.sendText("/bin/sleep 20\n")
     let busy = await rw.waitUntil {
@@ -735,6 +736,37 @@ private func checkInspectorCloseSheet(_ rw: RW, in workspace: Workspace) async {
     } : false
     rw.r.check("confirming Inspector ⌘W ends the job and returns focus to the central pane",
                busy && job > 0 && job != shellGroup && closed && c.model.selected === workspace)
+}
+
+@MainActor
+private func checkOccludedInspectorInput(_ rw: RW, terminal: SurfaceView) async {
+    let c = rw.c
+    let w = rw.w
+    let cover = NSWindow(contentRect: w.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    cover.isOpaque = true
+    cover.backgroundColor = .black
+    cover.level = .floating
+    cover.ignoresMouseEvents = true
+    let originalInput = terminal.onUserInput
+    c.setAutomaticSecureInput(true, for: terminal)
+    w.makeFirstResponder(terminal)
+    defer {
+        cover.orderOut(nil)
+        terminal.onUserInput = originalInput
+        c.setAutomaticSecureInput(false, for: terminal)
+    }
+    cover.orderFrontRegardless()
+    guard await rw.waitUntil(3, { !w.occlusionState.contains(.visible) && w.isKeyWindow }) else {
+        print("INFO [real-window] macOS did not report a fully occluded key window for the Inspector probe")
+        return
+    }
+    let protected = c.secureInputEngaged && w.firstResponder === terminal
+    var delivered = false
+    terminal.onUserInput = { delivered = true }
+    await rw.key(CGKeyCode(KC.map["f"]!), .maskControl, settle: 200)
+    rw.r.check("the occluded key Inspector suspends rendering and keeps Secure Keyboard Entry engaged",
+               !terminal.occlusionVisible && protected && c.secureInputEngaged)
+    rw.r.check("the occluded key Inspector still receives keyboard events", delivered)
 }
 
 struct SplitMix: RandomNumberGenerator {

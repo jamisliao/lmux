@@ -1,6 +1,8 @@
 # lmux App
 
-One window: a SwiftUI sidebar of workspaces, a unified 44pt glass titlebar, an optional Right Inspector (`即時預覽` / `變更 (Diff)` / `執行記錄`), and a 32pt full-width Window Footer, surrounding a split tree of libghostty surfaces (AppKit). SwiftUI renders chrome and inspector panels (never in the terminal path); `WKWebView` powers both `.md` / `.html` / plain-text preview tabs (`PreviewView`, non-persistent data store) and the Right Inspector's Live Preview pane (`WorkspacePreviewCoordinator`); a spare WebKit process starts when the open menu pops up (no page, no network) so previews open fast.
+The window surrounds a split tree of AppKit libghostty surfaces with a SwiftUI sidebar of workspaces, a unified 44pt glass titlebar, an optional Right Inspector (`即時預覽` / `變更 (Diff)` / `執行記錄` / `終端機`), and a 32pt full-width Window Footer. The Inspector starts one interactive account shell per workspace and gives it keyboard focus. Collapsing the Inspector returns its keyboard focus to the previously focused central pane while the shell keeps running. When the Inspector terminal holds focus, central pane notifications stay unread and incoming Ask requests wait in the Ask tab for manual selection.
+
+SwiftUI renders the chrome and Inspector panels. `WKWebView` powers both `.md` / `.html` / plain-text preview tabs (`PreviewView`, non-persistent data store) and the Right Inspector's Live Preview pane (`WorkspacePreviewCoordinator`). A spare WebKit process starts when the open menu pops up (no page, no network) so previews open fast.
 
 **Build from source**: `App/Frameworks/GhosttyKit.xcframework` links into `vendor/ghostty`, which a fresh
 checkout doesn't have. `scripts/bootstrap.sh` clones Ghostty at the commit in `GHOSTTY_COMMIT`, fetches Zig
@@ -52,7 +54,7 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
 | `LmuxTerminal` | libghostty runtime + `SurfaceView` (adapted from Ghostty, MIT) |
 | `LmuxTokens` | design tokens (`App/Sources/LmuxTokens/Tokens.swift`) |
 | `LmuxNotificationBar` | sidebar bottom Inbox & notification cards (`NotificationBarPlugin`, `BarLayout`, collapse/drag-threshold persistence, card rendering) |
-| `LmuxUI` | window, unified glass titlebar, sidebar, workspaces/splits (`Pane Tab Strip`), Right Inspector (`InspectorPreviewPane` / `InspectorDiffView` / `InspectorTraceView`), Window Footer, optional-`surface` panes (`Pane.Content`: terminal or Markdown/HTML/plain-text `PreviewView`), dual-track `⌘`-click open menu, `AgentTelemetryStore`, `GitDiffService`, persistence, CLI socket, hooks onboarding |
+| `LmuxUI` | window, unified glass titlebar, sidebar, workspaces/splits (`Pane Tab Strip`), Right Inspector (`InspectorPreviewPane` / `InspectorDiffView` / `InspectorTraceView` / Terminal), keyboard focus routing between the Inspector shell and the central pane, Window Footer, optional-`surface` panes (`Pane.Content`: terminal or Markdown/HTML/plain-text `PreviewView`), dual-track `⌘`-click open menu, `AgentTelemetryStore`, `GitDiffService`, persistence, CLI socket, hooks onboarding |
 | `lmux` | the app (`main.swift` only) |
 | `lmux-cli` | the `lmux` command, bundled as `Contents/Resources/bin/lmux` (on PATH inside panes) |
 | `lmux-apptest`, `lmux-imetest` | headless harnesses |
@@ -68,7 +70,7 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   splitting while zoomed unzooms first; each workspace's zoom is saved in `layout.json` and comes back on relaunch).
   lmux's own: **⇧⌘J next pane that needs input** (cycles; Ghostty's default ⇧⌘J binding is unbound unless your
   config binds it), ⇧⌘U latest unread (= bell), ⌘B / ⌃⌘S sidebar, ⌥⌘B Right Inspector,
-  ⌃⌘T opens or focuses the Inspector Terminal, ⌘W closes it when focused, ⇧⌘H History search,
+  ⌃⌘T opens or focuses the Inspector Terminal when the window is wide enough to show it, ⌘W closes it when focused, ⇧⌘H History search,
   ⌥⌘C copy Claude's last reply as markdown, ⌘Z undo send (while the toast is up; Ghostty's `undo` routes here).
   Ghostty's own: ⌘F find in scrollback (⌘G / ⇧⌘G next / previous, esc closes), Secure Keyboard Entry (app menu).
   With a non-Latin input source (Korean 2-Set: ⌃⌘S arrives as ㄴ), a ⌘/⌃ key the menus miss is retried as the
@@ -228,6 +230,8 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   Without a token, the caller's controlling terminal (socket peer pid -> its tty's foreground group) still names
   the pane. This guards against mistakes (an agent typing into the wrong pane), it is not a security boundary: a
   process that leaves the pane's terminal (`setsid`) counts as outside.
+  The Inspector terminal has no pane token. Its controlling TTY identifies it for both `send` and
+  `ask-create`. Requests from that TTY to a central pane require both external-send and cross-pane permission.
 
 ## Environment
 

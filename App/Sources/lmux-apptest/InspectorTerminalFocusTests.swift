@@ -1,6 +1,7 @@
 // @feature: inspector-terminal.feature
 
 import AppKit
+import GhosttyKit
 import LmuxTerminal
 @testable import LmuxUI
 
@@ -156,6 +157,10 @@ func runInspectorTerminalLaunchFocus() async -> Int32 {
     let remounted = await waitFor { controller.visibleInspectorTerminal === right }
     await click(right, at: NSPoint(x: right.bounds.midX, y: right.bounds.midY))
     report.check("the first workspace's Inspector terminal owns focus before Ask", remounted && window.firstResponder === right)
+    for selector in [#selector(LmuxController.menuRenameTab(_:)), #selector(LmuxController.menuCloseOtherTabs(_:))] {
+        let item = NSMenuItem(title: "", action: selector, keyEquivalent: "")
+        report.check("Inspector focus disables \(NSStringFromSelector(selector))", !controller.validateMenuItem(item))
+    }
     controller.showInspectorTab(.terminal)
     controller.root.layoutSubtreeIfNeeded()
     func createAsk() -> [String: Any] {
@@ -166,12 +171,22 @@ func runInspectorTerminalLaunchFocus() async -> Int32 {
     }
     controller.setAutomaticSecureInput(true, for: right)
     let protectedAsk = createAsk()
+    controller.windowShownOverride = false
+    controller.syncOcclusion()
+    report.check("occluding a key Inspector preserves secure keyboard input while suspending rendering",
+                 !right.occlusionVisible && controller.wantsSecureInput && window.firstResponder === right)
+    controller.windowShownOverride = nil
+    controller.syncOcclusion()
     await type("echo askheld\r", window: window)
     let stayedInInspector = await waitFor { right.viewportRows().rows.contains { $0.text == "askheld" } }
     report.check("Ask remains pending without redirecting input during an Inspector password prompt",
                  protectedAsk["sessionId"] is String && pane.hasPendingAsk &&
                  controller.model.inspectorTab == .terminal && window.firstResponder === right &&
                  stayedInInspector && !sinks.text(pane.id).contains("askheld"))
+    controller.setAutomaticSecureInput(false, for: right)
+    controller.syncInspectorForFocusedPane()
+    report.check("ending protected input leaves Ask pending with the same terminal focused",
+                 pane.hasPendingAsk && controller.model.inspectorTab == .terminal && window.firstResponder === right)
     if let protectedID = protectedAsk["sessionId"] as? String {
         let host = controller.root.rightInspectorHost
         controller.root.layoutSubtreeIfNeeded()
@@ -181,37 +196,50 @@ func runInspectorTerminalLaunchFocus() async -> Int32 {
             controller.model.inspectorTab == .ask &&
             controller.askStore.activeSession(for: pane.id)?.id == protectedID && right.window == nil
         }
-        report.check("the pending Ask can be opened manually during protected Inspector input", selectedAsk)
+        report.check("the pending Ask can be opened manually after protected Inspector input", selectedAsk)
         controller.askStore.cancel(sessionID: protectedID)
     }
-    controller.setAutomaticSecureInput(false, for: right)
     controller.syncAskStates()
     let readyForOrdinaryAsk = await waitFor { controller.visibleInspectorTerminal === right }
     if readyForOrdinaryAsk { window.makeFirstResponder(right) }
 
+    controller.assumeAppActive = true
     let created = createAsk()
     guard let sessionID = created["sessionId"] as? String else {
         report.check("opened Ask over the Inspector terminal", false, "\(created)")
         return finish(report, controller)
     }
-    let askShown = await waitFor {
-        controller.model.inspectorTab == .ask && !controller.root.rightInspectorHost.isHidden
-            && right.window == nil && !right.occlusionVisible
-    }
-    await type("askfocus\r", window: window)
-    let askReceived = await sinks.wait(pane.id, contains: "askfocus")
-    report.check("a queued Inspector terminal focus request cannot steal input while Ask is open",
-                 askShown && askReceived && window.firstResponder === central)
+    await type("echo asknormal\r", window: window)
+    let ordinaryInput = await waitFor { right.viewportRows().rows.contains { $0.text == "asknormal" } }
+    let entry = controller.model.notifications.first
+    report.check("ordinary Inspector input continues while an unread Ask waits for selection",
+                 controller.model.inspectorTab == .terminal && window.firstResponder === right &&
+                 ordinaryInput && !sinks.text(pane.id).contains("asknormal") &&
+                 entry?.paneID == pane.id && entry?.read == false)
 
     controller.askStore.cancel(sessionID: sessionID)
     controller.syncAskStates()
     let restored = await waitFor {
         controller.model.inspectorTab == .terminal && controller.visibleInspectorTerminal === right
     }
+    controller.focus(pane)
     await type("afterask\r", window: window)
     let resumedCentral = await sinks.wait(pane.id, contains: "afterask")
     report.check("resolving Ask restores the same terminal without stealing central focus",
                  restored && resumedCentral && window.firstResponder === central)
+    if restored { window.makeFirstResponder(right) }
+    var target = ghostty_target_s()
+    target.tag = GHOSTTY_TARGET_SURFACE
+    var action = ghostty_action_s()
+    action.tag = GHOSTTY_ACTION_CLOSE_TAB
+    for mode in [GHOSTTY_ACTION_CLOSE_TAB_MODE_OTHER, GHOSTTY_ACTION_CLOSE_TAB_MODE_RIGHT] {
+        action.action.close_tab_mode = mode
+        guard workspace.inspectorTerminal === right else { break }
+        let handled = controller.runtime.actionHandler?(target, action, right)
+        report.check("Inspector consumes unsupported close-tab mode without closing its workspace",
+                     handled == true && controller.model.selected === workspace && workspace.inspectorTerminal === right &&
+                     pane.view.overlay.card == nil)
+    }
     return finish(report, controller)
 }
 

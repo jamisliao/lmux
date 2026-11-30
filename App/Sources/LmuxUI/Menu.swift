@@ -248,9 +248,12 @@ extension LmuxController {
     @objc func menuMoveTabRight(_ s: Any?) { moveFocusedTab(1) }
     @objc func menuMoveTabLeft(_ s: Any?) { moveFocusedTab(-1) }
     @objc func menuSelectTab(_ s: Any?) { if let tag = (s as? NSMenuItem)?.tag { selectTab(number: tag) } }
-    @objc func menuRenameTab(_ s: Any?) { if let p = focusedPane { promptRenamePane(p) } }
+    @objc func menuRenameTab(_ s: Any?) {
+        guard !inspectorTerminalHasFocus, let p = focusedPane else { return }
+        promptRenamePane(p)
+    }
     @objc func menuCloseOtherTabs(_ s: Any?) {
-        guard let p = focusedPane, let leaf = p.workspace?.root.find(p) else { return }
+        guard !inspectorTerminalHasFocus, let p = focusedPane, let leaf = p.workspace?.root.find(p) else { return }
         requestCloseTabs(leaf.tabs, anchor: p)
     }
     /// The focused pane is one of several tabs (⌘W says "Close Tab").
