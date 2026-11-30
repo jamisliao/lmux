@@ -64,10 +64,11 @@ func runInspectorTerminal(_ name: String?) async -> Int32 {
         report.check("returning to the first workspace remounts its original shell", remounted)
         if let original {
             controller.window.makeFirstResponder(original)
-            controller.menuClosePane(nil)
+            await cmd("w", option: true, window: controller.window)
         }
-        report.check("Close Pane leaves both central workspaces in place",
-                     controller.model.workspaces.contains { $0 === first } && first.panes.count == 1)
+        report.check("⌥⌘W from the Inspector leaves both central workspaces in place",
+                     controller.model.workspaces.contains { $0 === first } &&
+                     controller.model.workspaces.contains { $0 === second } && first.panes.count == 1)
         report.check("explicit close frees the first surface", original?.surface == nil && first.inspectorTerminal == nil)
         report.check("closing one shell preserves the other", second.inspectorTerminal?.surface != nil)
         controller.openInspectorTerminal(in: first, command: "/bin/sh")

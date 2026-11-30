@@ -1532,6 +1532,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             }
             return true
         case GHOSTTY_ACTION_CLOSE_WINDOW, GHOSTTY_ACTION_CLOSE_TAB:
+            if action.tag == GHOSTTY_ACTION_CLOSE_TAB, action.action.close_tab_mode == GHOSTTY_ACTION_CLOSE_TAB_MODE_THIS,
+               target.tag == GHOSTTY_TARGET_SURFACE, pane == nil, let view {
+                onMain { self.requestCloseInspectorTerminal(view) }
+                return true
+            }
             guard let ws = pane?.workspace ?? model.selected else { return false }
             onMain { self.requestCloseWorkspaces(self.model.isMultiSelection ? self.model.selectedWorkspaces : [ws]) }
             return true

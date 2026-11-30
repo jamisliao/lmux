@@ -133,6 +133,11 @@ extension LmuxController {
         }
 
         if hasAsk {
+            // A pending Ask must not send the rest of a password to another terminal.
+            if focusedInspectorTerminal?.passwordInput == true {
+                root?.needsLayout = true
+                return
+            }
             if !model.inspectorVisible {
                 model.inspectorVisible = true
                 model.inspectorAutoOpenedByAsk = true
