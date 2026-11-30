@@ -158,10 +158,25 @@ func runInspectorTerminalLaunchFocus() async -> Int32 {
     report.check("the first workspace's Inspector terminal owns focus before Ask", remounted && window.firstResponder === right)
     controller.showInspectorTab(.terminal)
     controller.root.layoutSubtreeIfNeeded()
-    let created = controller.handleControl(["cmd": "ask-create", "token": token, "lenient": true, "spec": [
-        "intro": "Confirm while the Inspector terminal is open.",
-        "questions": [["id": "focus", "question": "Keep keyboard focus?", "options": ["Yes"]]]
-    ]])
+    func createAsk() -> [String: Any] {
+        controller.handleControl(["cmd": "ask-create", "token": token, "lenient": true, "spec": [
+            "intro": "Confirm while the Inspector terminal is open.",
+            "questions": [["id": "focus", "question": "Keep keyboard focus?", "options": ["Yes"]]]
+        ]])
+    }
+    controller.setAutomaticSecureInput(true, for: right)
+    let protectedAsk = createAsk()
+    await type("echo askheld\r", window: window)
+    let stayedInInspector = await waitFor { right.viewportRows().rows.contains { $0.text == "askheld" } }
+    report.check("Ask remains pending without redirecting input during an Inspector password prompt",
+                 protectedAsk["sessionId"] is String && pane.hasPendingAsk &&
+                 controller.model.inspectorTab == .terminal && window.firstResponder === right &&
+                 stayedInInspector && !sinks.text(pane.id).contains("askheld"))
+    if let protectedID = protectedAsk["sessionId"] as? String { controller.askStore.cancel(sessionID: protectedID) }
+    controller.setAutomaticSecureInput(false, for: right)
+    controller.syncAskStates()
+
+    let created = createAsk()
     guard let sessionID = created["sessionId"] as? String else {
         report.check("opened Ask over the Inspector terminal", false, "\(created)")
         return finish(report, controller)

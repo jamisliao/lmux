@@ -58,7 +58,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 
 - [x] 登記 `collapse`。由兩個中央終端機中非預設的那一個開啟右側 shell。從右側發送第一次 `⌥⌘B`，確認中央的實際 frame 變寬，且原本的中央終端機收到 AppKit 路由的鍵盤輸入。用檔案握手控制右側 shell，在 Inspector 隱藏後放行，等它輸出並回報確認，再從中央按第二次 `⌥⌘B`，確認回到「終端機」分頁且看到前後標記。
 - [x] 依 Root 實際排版、選取的 workspace、分頁及 surface 是否已掛載，統一更新遮蔽與鍵盤焦點。讓 `ensureFocus()` 保留符合這些條件的右側第一回應者，中央仍以原本 `focusedPane` 為收合時的焦點目標。開始 shell 或明確選擇終端機分頁時，等 view 掛載後再給焦點。作業前重查當前顯示狀態與 surface 身分，避免延遲工作搶走焦點。
-- [x] 以 `launch-focus` 重跑開啟操作並經視窗送鍵，確認開啟後立即可用。在 `collapse` 補測縮到無法顯示 Inspector 時右側指令照常進行，放寬後仍取得到輸出。快速切換分頁／workspace 並讓 Ask 暫時蓋過終端機，檢查舊 surface 無法搶走焦點。
+- [x] 以 `launch-focus` 驗證開啟後可立即送鍵，並檢查 Ask 顯示時舊 surface 無法搶走焦點。右側終端機偵測到密碼輸入時保留焦點，使用者仍可自行切入待確認的 Ask 分頁。以 `collapse` 驗證窄視窗隱藏 Inspector 時右側指令照常進行，放寬後可查看輸出。
 - [x] 執行 `App/scripts/apptest.sh --inspector-terminal collapse`、`App/scripts/apptest.sh --inspector-terminal launch-focus` 及 `App/scripts/apptest.sh --liquid-glass-workbench`、`App/scripts/apptest.sh --inspector-ask`。
 
 ### Task 6 — 關閉快捷鍵辨識右側終端機
