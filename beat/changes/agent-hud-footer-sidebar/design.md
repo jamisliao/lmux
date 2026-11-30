@@ -6,7 +6,7 @@
 
 ```text
 既有 Hook 與對話紀錄 ──→ tab 遙測、子 agent 狀態
-已驗證的用量來源 ───────→ 依使用者身分快取的用量週期
+已驗證的用量來源 ───────→ 依 session 或帳號與配額群組快取的用量週期
                                  ↓
                         WindowFooterView
                         InspectorTraceView
@@ -24,13 +24,15 @@
 
 | 產品 | 顯示週期 | 來源與限制 |
 | --- | --- | --- |
-| Claude Code | 5 小時、每週 | 官方 status line JSON 可提供比例與重置時間。只接收已授權的結構化資料。保留既有 Claude HUD／status line 設定與輸出。 |
-| Codex | 每週 | 優先讀取既有 rollout 中經本機樣本確認的用量欄位。官方 App Server 可提供帳號限額。只有在已有連線且帳號可核對時才接收該來源。依週期長度識別每週用量。 |
-| Antigravity | 5 小時、每週 | 官方 CLI 有 /usage。可自動取得各週期比例與重置時間的結構化來源尚未確認。驗證到來源後才接入。缺值一律顯示「無資料」。 |
+| Claude Code | 5 小時、每週 | 先整合 `feat/claude-statusline-telemetry` 的 status line bridge、用量解析與顯示。官方 JSON 的 `rate_limits.five_hour` 和 `rate_limits.seven_day` 提供比例與重置時間，`session_id` 可用於核對目前綁定的 session。保留既有 Claude HUD／status line 設定與輸出。 |
+| Codex | 每週 | 優先讀取既有 rollout 中經本機樣本確認的用量欄位。僅在已有 App Server 連線且帳號可核對時，接受其帳號限額。以來源的 `limit_id` 識別配額群組，再依週期長度選取七天的用量。 |
+| Antigravity | 5 小時、每週 | 首版驗收兩個週期在「執行記錄」顯示「無資料」。官方 `/usage` 會開啟互動面板，按模型群組顯示配額。待確認能提供群組、比例與重置時間的結構化來源，再另行接入並驗收真實配額。 |
 
-比對本機來源版本、身分與欄位後才接入。可確認共用配額身分時才跨 tab 共用。登出、換帳號或 session 重新綁定時清除舊關聯。各欄位獨立處理缺值，0% 只在來源回報 0 時顯示。用量到期時顯示「等待更新」。重置後的用量由下一次有效回報更新。
+比對本機來源版本、身分與欄位後才接入。跨 tab 共用的快取以供應商、已核對的帳號、配額群組和用量週期為範圍。畫面只取目前 agent 所屬群組的資料。來源明確回報 session 的單一配額、但無法核對帳號時，只在目前綁定的 session 顯示，例如 Claude status line 只有 `session_id` 時。來源有多個群組且無法辨識目前群組時，顯示「無資料」。
 
-來源：[Claude Code status line](https://code.claude.com/docs/en/statusline#available-data)、[Codex 帳號用量協定](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/account.rs)、[Antigravity CLI 指令](https://antigravity.google/docs/cli-reference?hl=en)。
+收到登出、換帳號或 session 重新綁定的訊號時，清除該 tab 的舊關聯與 session 用量。重新綁定後只接受可歸屬於新綁定的回報。各欄位獨立處理缺值，0% 只在來源回報 0 時顯示。用量到期時顯示「等待更新」。重置後的用量由下一次有效回報更新。
+
+參考文件：[Claude Code status line](https://code.claude.com/docs/en/statusline#available-data)、[Codex 帳號用量協定](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/account.rs)、[Antigravity 用量面板](https://antigravity.google/docs/cli/commands/usage)。
 
 ### 子 agent
 
@@ -45,7 +47,7 @@
 | 元件 | 職責 |
 | --- | --- |
 | `Core/Sources/LmuxHooks`、`Core/Sources/LmuxTranscript` | 從既有事件與紀錄取得可歸屬的狀態、時間和 token。將可驗證的用量回報轉成共同的週期資料。 |
-| `AgentTelemetryStore` | 依 tab 和 session 管理遙測與子 agent。按已核對的身分選取最新有效用量。 |
+| `AgentTelemetryStore` | 依 tab 和 session 管理遙測與子 agent。依目前綁定選取 session 用量，或依已核對的帳號與配額群組選取可共用的用量。 |
 | `WindowFooterView` | 依視窗寬度收起次要欄位。維持約定字級和現有 Inspector 控制。 |
 | `InspectorTraceView` | 顯示活動、子 agent、用量、Context 明細和工具記錄。 |
 
