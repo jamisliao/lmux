@@ -21,14 +21,20 @@ struct PreviewRepresentable: NSViewRepresentable {
 public struct InspectorPreviewPane: View {
     @Bindable var coordinator: WorkspacePreviewCoordinator
     let workspaceCwd: String?
+    let candidates: [URL]
+    let onSelectCandidate: (URL) -> Void
     private let resolvedBasePath: String?
 
     public init(
         coordinator: WorkspacePreviewCoordinator,
-        workspaceCwd: String? = nil
+        workspaceCwd: String? = nil,
+        candidates: [URL] = [],
+        onSelectCandidate: @escaping (URL) -> Void = { _ in }
     ) {
         self.coordinator = coordinator
         self.workspaceCwd = workspaceCwd
+        self.candidates = candidates
+        self.onSelectCandidate = onSelectCandidate
         self.resolvedBasePath = workspaceCwd.flatMap {
             $0.isEmpty ? nil : URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
         }
@@ -54,6 +60,8 @@ public struct InspectorPreviewPane: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
+            if !candidates.isEmpty { quickFiles }
+
             Group {
                 if let pv = coordinator.previewView {
                     PreviewRepresentable(previewView: pv)
@@ -78,6 +86,32 @@ public struct InspectorPreviewPane: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var quickFiles: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(candidates, id: \.self) { file in
+                    Button {
+                        onSelectCandidate(file)
+                    } label: {
+                        Label(file.lastPathComponent, systemImage: fileIconName(for: file))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(T.Colors.textSecondary.color)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .background(Capsule().fill(T.Colors.glassCard.color))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("預覽 \(file.lastPathComponent)")
+                    .help(file.path)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .frame(height: 24)
+        .accessibilityLabel("常用預覽檔案")
     }
 
     private var browserBar: some View {

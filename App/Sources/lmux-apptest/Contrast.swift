@@ -72,35 +72,36 @@ enum P3 {
 
 /// The pixels of a pane as the renderer left them (BGRA8, Display P3), copied straight from its IOSurface.
 struct PanePixels {
-    let width: Int, height: Int, bpr: Int
-    let bytes: [UInt8]
+    let width: Int, height: Int, pixelsPerRow: Int
+    let pixels: [UInt32]
     init?(_ s: SurfaceView) {
         guard let contents = s.layer?.contents else { return nil }
         let surf = unsafeBitCast(contents as AnyObject, to: IOSurfaceRef.self)
         IOSurfaceLock(surf, .readOnly, nil)
         defer { IOSurfaceUnlock(surf, .readOnly, nil) }
-        width = IOSurfaceGetWidth(surf); height = IOSurfaceGetHeight(surf); bpr = IOSurfaceGetBytesPerRow(surf)
-        let size = bpr * height
-        let source = IOSurfaceGetBaseAddress(surf)
-        bytes = [UInt8](unsafeUninitializedCapacity: size) { buffer, initializedCount in
-            if size > 0 { memcpy(buffer.baseAddress!, source, size) }
-            initializedCount = size
-        }
+        width = IOSurfaceGetWidth(surf)
+        height = IOSurfaceGetHeight(surf)
+        let raw = UnsafeRawBufferPointer(start: IOSurfaceGetBaseAddress(surf),
+                                         count: IOSurfaceGetBytesPerRow(surf) * height)
+        pixelsPerRow = IOSurfaceGetBytesPerRow(surf) / MemoryLayout<UInt32>.stride
+        pixels = Array(raw.bindMemory(to: UInt32.self))
     }
+
+    /// Compare the full snapshots in bulk. Array equality scans byte by byte in debug builds.
     func matches(_ other: PanePixels) -> Bool {
-        guard width == other.width, height == other.height, bpr == other.bpr else { return false }
-        return bytes.withUnsafeBytes { first in
-            other.bytes.withUnsafeBytes { second in
-                guard let a = first.baseAddress, let b = second.baseAddress else { return first.isEmpty }
-                return memcmp(a, b, first.count) == 0
+        guard width == other.width, height == other.height, pixelsPerRow == other.pixelsPerRow,
+              pixels.count == other.pixels.count else { return false }
+        guard !pixels.isEmpty else { return true }
+        return pixels.withUnsafeBytes { lhs in
+            other.pixels.withUnsafeBytes { rhs in
+                memcmp(lhs.baseAddress!, rhs.baseAddress!, lhs.count) == 0
             }
         }
     }
 
     /// 0xRRGGBB at (x, y), top-left origin, as stored (Display P3).
     subscript(x x: Int, y y: Int) -> UInt32 {
-        let i = y * bpr + x * 4
-        return UInt32(bytes[i + 2]) << 16 | UInt32(bytes[i + 1]) << 8 | UInt32(bytes[i])
+        UInt32(littleEndian: pixels[y * pixelsPerRow + x]) & 0x00FF_FFFF
     }
     /// The same pixel in sRGB.
     @MainActor func srgb(x: Int, y: Int) -> UInt32 { P3.srgb(self[x: x, y: y]) }

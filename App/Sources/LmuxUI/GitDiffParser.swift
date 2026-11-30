@@ -28,6 +28,8 @@ public struct GitDiffFile: Equatable, Identifiable, Sendable {
     public var lines: [GitDiffLine]
     public var truncated: Bool
     public var previewURL: URL?
+    public var oldMode: String?
+    public var newMode: String?
 
     public init(
         path: String,
@@ -36,7 +38,9 @@ public struct GitDiffFile: Equatable, Identifiable, Sendable {
         deleted: Int = 0,
         lines: [GitDiffLine] = [],
         truncated: Bool = false,
-        previewURL: URL? = nil
+        previewURL: URL? = nil,
+        oldMode: String? = nil,
+        newMode: String? = nil
     ) {
         self.path = path
         self.status = status
@@ -45,6 +49,8 @@ public struct GitDiffFile: Equatable, Identifiable, Sendable {
         self.lines = lines
         self.truncated = truncated
         self.previewURL = previewURL
+        self.oldMode = oldMode
+        self.newMode = newMode
     }
 }
 
@@ -55,8 +61,10 @@ public struct GitDiffSnapshot: Equatable, Sendable {
     public var branch: String?
     public var totalAdded: Int
     public var totalDeleted: Int
+    public var hasDeferredAdditions: Bool
     public var files: [GitDiffFile]
     public var previewCandidates: [URL]
+    var previewRoot: PreviewRoot?
 
     public init(
         cwd: String? = nil,
@@ -65,6 +73,7 @@ public struct GitDiffSnapshot: Equatable, Sendable {
         branch: String? = nil,
         totalAdded: Int = 0,
         totalDeleted: Int = 0,
+        hasDeferredAdditions: Bool = false,
         files: [GitDiffFile] = [],
         previewCandidates: [URL] = []
     ) {
@@ -74,6 +83,7 @@ public struct GitDiffSnapshot: Equatable, Sendable {
         self.branch = branch
         self.totalAdded = totalAdded
         self.totalDeleted = totalDeleted
+        self.hasDeferredAdditions = hasDeferredAdditions
         self.files = files
         self.previewCandidates = previewCandidates
     }
@@ -178,18 +188,21 @@ enum GitDiffParser {
                 } else if line.hasPrefix("deleted file mode") {
                     currentFile?.status = "D"
                     continue
+                } else if line.hasPrefix("old mode ") {
+                    currentFile?.oldMode = String(line.dropFirst("old mode ".count)).trimmingCharacters(in: .whitespaces)
+                    continue
+                } else if line.hasPrefix("new mode ") {
+                    currentFile?.newMode = String(line.dropFirst("new mode ".count)).trimmingCharacters(in: .whitespaces)
+                    continue
                 } else if line.hasPrefix("rename from ") {
                     currentFile?.status = "R"
                     continue
-                } else if line.hasPrefix("--- a/") && !sawPlusPath {
-                    let p = PreviewTarget.replacingUnsafeScalars(String(line.dropFirst(6)))
-                    if !p.isEmpty { currentFile?.path = p }
-                    continue
-                } else if line.hasPrefix("+++ b/") {
-                    let p = PreviewTarget.replacingUnsafeScalars(String(line.dropFirst(6)))
-                    if !p.isEmpty {
-                        currentFile?.path = p
-                        sawPlusPath = true
+                } else if line.hasPrefix("--- ") || line.hasPrefix("+++ ") {
+                    let destination = line.hasPrefix("+++ ")
+                    if (destination || !sawPlusPath),
+                       let path = patchPath(line.dropFirst(4), prefix: destination ? "b/" : "a/") {
+                        currentFile?.path = path
+                        if destination { sawPlusPath = true }
                     }
                     continue
                 } else if line.hasPrefix("---") || line.hasPrefix("+++") {
@@ -229,7 +242,13 @@ enum GitDiffParser {
     /// Extract the `b/<path>` part of a `diff --git a/<p> b/<p>` header, handling spaces in paths.
     static func extractGitHeaderPath(from line: String) -> String {
         guard line.hasPrefix("diff --git ") else { return "" }
-        let rest = String(line.dropFirst("diff --git ".count))
+        let rest = line.dropFirst("diff --git ".count)
+        if rest.hasPrefix("\""), let end = quotedPathEnd(rest) {
+            return patchPath(rest[rest.index(after: end)...].drop(while: { $0 == " " }), prefix: "b/") ?? ""
+        }
+        if let separator = rest.range(of: " \"b/", options: .backwards) {
+            return patchPath(rest[rest.index(after: separator.lowerBound)...], prefix: "b/") ?? ""
+        }
         if rest.hasPrefix("a/") {
             let afterA = String(rest.dropFirst(2))
             if let range = afterA.range(of: " b/") {
@@ -250,5 +269,49 @@ enum GitDiffParser {
             return PreviewTarget.replacingUnsafeScalars(raw)
         }
         return ""
+    }
+
+    private static func quotedPathEnd(_ path: Substring) -> String.Index? {
+        var escaped = false
+        for index in path.indices.dropFirst() {
+            if escaped { escaped = false }
+            else if path[index] == "\\" { escaped = true }
+            else if path[index] == "\"" { return index }
+        }
+        return nil
+    }
+
+    private static func patchPath(_ field: Substring, prefix: String) -> String? {
+        let decoded: String
+        if field.hasPrefix("\"") {
+            guard let end = quotedPathEnd(field) else { return nil }
+            var input = field[field.index(after: field.startIndex)..<end].utf8.makeIterator()
+            var bytes: [UInt8] = []
+            while let byte = input.next() {
+                guard byte == 92 else { bytes.append(byte); continue }
+                guard let escaped = input.next() else { return nil }
+                switch escaped {
+                case 34, 92: bytes.append(escaped)
+                case 97: bytes.append(7) // \a
+                case 98: bytes.append(8) // \b
+                case 102: bytes.append(12) // \f
+                case 110: bytes.append(10) // \n
+                case 114: bytes.append(13) // \r
+                case 116: bytes.append(9) // \t
+                case 118: bytes.append(11) // \v
+                case 48...51:
+                    guard let second = input.next(), (48...55).contains(second),
+                          let third = input.next(), (48...55).contains(third) else { return nil }
+                    bytes.append((escaped - 48) * 64 + (second - 48) * 8 + (third - 48))
+                default: return nil
+                }
+            }
+            decoded = String(decoding: bytes, as: UTF8.self)
+        } else {
+            decoded = String(field.prefix { $0 != "\t" })
+        }
+        guard decoded.hasPrefix(prefix) else { return nil }
+        let path = PreviewTarget.replacingUnsafeScalars(String(decoded.dropFirst(prefix.count)))
+        return path.isEmpty ? nil : path
     }
 }

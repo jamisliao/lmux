@@ -119,6 +119,7 @@ open class SurfaceView: NSView, NSTextInputClient {
 
     /// lmux: called when this surface gains or loses keyboard focus.
     public var onFocusChange: ((Bool) -> Void)?
+    public var passwordInput = false
     /// lmux: called on every key press / IME commit the user sends to this
     /// surface (one closure call; used to clear "needs input").
     public var onUserInput: (() -> Void)?
@@ -182,8 +183,16 @@ open class SurfaceView: NSView, NSTextInputClient {
         }
         self.surface = surface
         // The renderer sets the layer's contents (on the main queue) once per frame it draws.
-        frameObservation = layer?.observe(\.contents) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.onFrame?() }
+        frameObservation = layer?.observe(\.contents) { [weak self] layer, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.occlusionVisible {
+                    self.onFrame?()
+                } else if layer.contents != nil {
+                    // A draw queued before occlusion can finish after the layer was cleared.
+                    layer.contents = nil
+                }
+            }
         }
         terminalBackground = GhosttyRuntime.from(app)?.background
         updateTrackingAreas()
@@ -254,6 +263,7 @@ open class SurfaceView: NSView, NSTextInputClient {
         // thread blocked pushing to a full mailbox (only the main thread empties it), and the free
         // below joins that thread: it would wait forever.
         if let surface, let app = ghostty_surface_app(surface) { ghostty_app_tick(app) }
+        focusDidChange(false)
         if let surface { ghostty_surface_free(surface) }
         surface = nil
 
@@ -1141,6 +1151,22 @@ open class SurfaceView: NSView, NSTextInputClient {
         return pid_t(truncatingIfNeeded: ghostty_surface_foreground_pid(surface))
     }
 
+    private var ttyPath: String? {
+        guard let surface else { return nil }
+        let name = ghostty_surface_tty_name(surface)
+        defer { ghostty_string_free(name) }
+        guard let ptr = name.ptr, name.len > 0 else { return nil }
+        let path = String(decoding: UnsafeRawBufferPointer(start: ptr, count: Int(name.len)), as: UTF8.self)
+        return path.hasPrefix("/") ? path : "/dev/" + path
+    }
+
+    public var ttyDeviceID: UInt32? {
+        guard let ttyPath else { return nil }
+        var info = stat()
+        guard ttyPath.withCString({ stat($0, &info) }) == 0, info.st_mode & S_IFMT == S_IFCHR else { return nil }
+        return UInt32(bitPattern: info.st_rdev)
+    }
+
     /// lmux: Ghostty's own "closing this would kill something" check.
     /// lmux: the terminal has a selection (tests).
     public var hasSelection: Bool {
@@ -1151,6 +1177,11 @@ open class SurfaceView: NSView, NSTextInputClient {
     public var needsConfirmQuit: Bool {
         guard let surface else { return false }
         return ghostty_surface_needs_confirm_quit(surface)
+    }
+
+    public var processExited: Bool {
+        guard let surface else { return true }
+        return ghostty_surface_process_exited(surface)
     }
 
     /// lmux: left offset of column 0 in points (window padding), learned from `viewportRows`.
@@ -1257,19 +1288,13 @@ open class SurfaceView: NSView, NSTextInputClient {
     /// IO thread just after the surface is made: waited for up to `timeout`.
     @discardableResult
     public func printOutput(_ text: String, timeout: TimeInterval = 1) -> Bool {
-        guard let surface else { return false }
-        var tty = ""
         let end = Date().addingTimeInterval(timeout)
-        while tty.isEmpty {
-            let s = ghostty_surface_tty_name(surface)
-            if let p = s.ptr, s.len > 0 { tty = String(decoding: UnsafeRawBufferPointer(start: p, count: Int(s.len)), as: UTF8.self) }
-            ghostty_string_free(s)
-            if tty.isEmpty {
-                guard Date() < end else { return false }
-                usleep(500)
-            }
+        var tty = ttyPath
+        while tty == nil && surface != nil && Date() < end {
+            usleep(500)
+            tty = ttyPath
         }
-        if !tty.hasPrefix("/") { tty = "/dev/" + tty }
+        guard let tty else { return false }
         let fd = Darwin.open(tty, O_WRONLY | O_NOCTTY | O_CLOEXEC)
         guard fd >= 0 else { return false }
         // Off the main thread: a write blocks until libghostty's IO thread drains the pty, which

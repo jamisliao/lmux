@@ -96,18 +96,34 @@ func socketPath() -> String {
 
 /// A connection to the app's control socket with `obj` sent on it.
 func connectAndSend(_ obj: [String: Any]) -> Int32 {
+    switch tryConnectAndSendResult(obj) {
+    case .ok(let fd): return fd
+    case .socketPathTooLong(let path): fail("socket path too long: \(path)")
+    case .socketFailed: fail("socket failed")
+    case .notRunning(let path): fail("lmux is not running (\(path))")
+    }
+}
+
+private enum ConnectResult {
+    case ok(Int32)
+    case socketPathTooLong(String)
+    case socketFailed
+    case notRunning(String)
+}
+
+private func tryConnectAndSendResult(_ obj: [String: Any]) -> ConnectResult {
     let path = socketPath()
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
     let bytes = Array(path.utf8)
-    guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { fail("socket path too long: \(path)") }
+    guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { return .socketPathTooLong(path) }
     withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: bytes); $0[bytes.count] = 0 }
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else { fail("socket failed") }
+    guard fd >= 0 else { return .socketFailed }
     let rc = withUnsafePointer(to: &addr) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
     }
-    guard rc == 0 else { fail("lmux is not running (\(path))") }
+    guard rc == 0 else { close(fd); return .notRunning(path) }
     // A connection lmux refused (too many clients) is closed before the request is written: an
     // EPIPE then, never a SIGPIPE that kills the CLI with no message.
     var one: Int32 = 1
@@ -130,7 +146,7 @@ func connectAndSend(_ obj: [String: Any]) -> Int32 {
             break
         }
     }
-    return fd
+    return .ok(fd)
 }
 
 /// One response line, waiting up to `timeout` seconds for it (nil: as long as it takes).
@@ -215,6 +231,14 @@ func printJSON(_ obj: [String: Any]) {
     print(String(decoding: data, as: UTF8.self))
 }
 
+func tryAcknowledgeAsk(sessionID: String, token: String?) {
+    var req: [String: Any] = ["cmd": "ask-ack", "sessionId": sessionID]
+    if let token { req["token"] = token }
+    guard case .ok(let fd) = tryConnectAndSendResult(req) else { return }
+    _ = readResponse(fd, timeout: 0.5)
+    close(fd)
+}
+
 func readBoundedSpecData(_ path: String, maxBytes: Int = 1 << 20) -> Data {
     if path == "-" {
         var data = Data()
@@ -288,7 +312,7 @@ func ask(_ args: ArraySlice<String>) -> Never {
         usage()
     }
 
-    var waitReq: [String: Any] = ["cmd": "ask-wait", "sessionId": sessionID]
+    var waitReq: [String: Any] = ["cmd": "ask-wait", "sessionId": sessionID, "ack": true]
     if let token { waitReq["token"] = token }
 
     let fd = connectAndSend(waitReq)
@@ -313,8 +337,13 @@ func ask(_ args: ArraySlice<String>) -> Never {
     }
     guard r["ok"] as? Bool == true else { fail(r["error"] as? String ?? "ask-wait failed") }
 
+    let status = r["status"] as? String ?? "unknown"
+    if ["submitted", "cancelled", "lost"].contains(status) {
+        tryAcknowledgeAsk(sessionID: sessionID, token: token)
+    }
+
     var out: [String: Any] = [
-        "status": r["status"] as? String ?? "unknown",
+        "status": status,
         "sessionId": sessionID
     ]
     if let answers = r["answers"] { out["answers"] = answers }

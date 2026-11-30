@@ -43,12 +43,17 @@ extension LmuxController {
         return model.workspaces.contains { $0 === ws }
     }
 
-    public func openInInspectorPreview(_ file: URL, workspace: Workspace? = nil) {
+    public func openInInspectorPreview(_ file: URL, workspace: Workspace? = nil, approvedRoot: PreviewRoot? = nil) {
         let ws = workspace ?? model.selected
         if let ws {
             model.inspectorPreviewURLByWorkspace[ws.id] = file
+            if let approvedRoot {
+                model.inspectorPreviewRootByWorkspace[ws.id] = approvedRoot
+            } else {
+                model.inspectorPreviewRootByWorkspace.removeValue(forKey: ws.id)
+            }
             if ws === model.selected {
-                previewCoordinator.load(url: file, workspaceID: ws.id)
+                previewCoordinator.load(url: file, workspaceID: ws.id, approvedRoot: approvedRoot)
                 model.inspectorTab = .preview
                 model.inspectorVisible = true
                 scheduleSave()
@@ -58,6 +63,16 @@ extension LmuxController {
             model.inspectorVisible = true
             scheduleSave()
         }
+    }
+
+    func openScopedGitPreview(_ file: URL, from snapshot: GitDiffSnapshot, workspace: Workspace?) {
+        guard let workspace, model.selected === workspace,
+              let cwd = workspace.focusedPane?.cwd ?? workspace.panes.first?.cwd,
+              GitDiffService.sameDirectory(snapshot.cwd, cwd),
+              GitDiffService.sameDirectory(model.gitDiffService.snapshot.cwd, cwd),
+              let root = snapshot.previewRoot, root == model.gitDiffService.snapshot.previewRoot,
+              PreviewTarget.openContainedFile(url: file, inRoot: root) != nil else { return }
+        openInInspectorPreview(file, workspace: workspace, approvedRoot: root)
     }
 
     /// 跳出開啟選單，執行使用者選的項目。

@@ -118,6 +118,7 @@ enum PreviewWebKitCheck {
             await schemeChecks(root)
             await watcherChecks(root)
             await viewChecks(root)
+            await approvedHTMLChecks(root)
             await securityChecks(root)
             await regressionChecks(root)
             await boundaryChecks(root)

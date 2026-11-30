@@ -19,6 +19,7 @@ public struct InspectorAskView: View {
     @Bindable public var session: AskSession
     public let queueCount: Int
     public var onOpenPreview: ((URL) -> Void)?
+    public var onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)?
     public var onSubmit: () -> Void
     public var onCancel: () -> Void
 
@@ -26,12 +27,14 @@ public struct InspectorAskView: View {
         session: AskSession,
         queueCount: Int,
         onOpenPreview: ((URL) -> Void)? = nil,
+        onOpenPreviewWithRoot: ((URL, PreviewRoot?) -> Void)? = nil,
         onSubmit: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.session = session
         self.queueCount = queueCount
         self.onOpenPreview = onOpenPreview
+        self.onOpenPreviewWithRoot = onOpenPreviewWithRoot
         self.onSubmit = onSubmit
         self.onCancel = onCancel
     }
@@ -109,7 +112,7 @@ public struct InspectorAskView: View {
             HStack(spacing: 6) {
                 if !session.spec.eyebrow.isEmpty {
                     Text(session.spec.eyebrow)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(T.Colors.accent.color)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -117,7 +120,7 @@ public struct InspectorAskView: View {
                 }
                 if pres.queueCount > 1 {
                     Text("佇列 \(pres.queuePosition) / \(pres.queueCount)")
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .font(.system(size: 14, weight: .medium).monospacedDigit())
                         .foregroundColor(T.Colors.textSecondary.color)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -125,12 +128,12 @@ public struct InspectorAskView: View {
                 }
                 Spacer()
                 Text("\(pres.answeredCount)/\(pres.totalCount)")
-                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(T.Colors.textSecondary.color)
             }
 
             Text(session.spec.title.isEmpty ? "待確認問題" : session.spec.title)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: 17.5, weight: .semibold))
                 .foregroundColor(T.Colors.textPrimary.color)
 
             AskMarkdownBlocksView(session.spec.intro)
@@ -153,10 +156,10 @@ public struct InspectorAskView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 9.5))
+                                .font(.system(size: 13.5))
                                 .foregroundColor(done ? T.Colors.diffAddedFg.color : T.Colors.textTertiary.color)
                             Text(q.header.isEmpty ? "Q\(idx + 1)" : q.header)
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: 14.5, weight: .medium))
                                 .foregroundColor(T.Colors.textPrimary.color)
                                 .lineLimit(1)
                         }
@@ -181,21 +184,21 @@ public struct InspectorAskView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("Q\(index)")
-                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .font(.system(size: 14, weight: .bold).monospacedDigit())
                     .foregroundColor(T.Colors.textSecondary.color)
                 if !question.header.isEmpty {
                     Text(question.header)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(T.Colors.accent.color)
                 }
                 Spacer()
                 Text(question.multiSelect ? "多選" : (question.options.isEmpty ? "開放" : "單選"))
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 13.5))
                     .foregroundColor(T.Colors.textTertiary.color)
             }
 
             Text(question.question)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 16.5, weight: .semibold))
                 .foregroundColor(T.Colors.textPrimary.color)
 
             if !question.detail.isEmpty {
@@ -205,7 +208,7 @@ public struct InspectorAskView: View {
                 AskMermaidCardView(code: mermaid)
             }
             ForEach(session.loadedFileRefs[question.id] ?? []) { ref in
-                AskRefCardView(fileRef: ref, onOpenPreview: onOpenPreview)
+                AskRefCardView(fileRef: ref, onOpenPreview: onOpenPreview, onOpenPreviewWithRoot: onOpenPreviewWithRoot)
             }
             ForEach(session.loadedGitDiffs[question.id] ?? []) { diff in
                 AskRefCardView(gitDiffRef: diff)
@@ -224,10 +227,10 @@ public struct InspectorAskView: View {
             if question.allowFreeText {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("補充說明")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundColor(T.Colors.textSecondary.color)
                     TextEditor(text: freeBinding)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 15.5))
                         .frame(minHeight: 54, maxHeight: 110)
                         .padding(4)
                         .background(RoundedRectangle(cornerRadius: 6).fill(T.Colors.glassSurfaceRecessed.color))
@@ -252,18 +255,18 @@ public struct InspectorAskView: View {
                 Image(systemName: multiSelect
                       ? (selected ? "checkmark.square.fill" : "square")
                       : (selected ? "largecircle.fill.circle" : "circle"))
-                    .font(.system(size: 12))
+                    .font(.system(size: 16))
                     .foregroundColor(selected ? T.Colors.accent.color : T.Colors.textTertiary.color)
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(opt.label)
-                            .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                            .font(.system(size: 15.5, weight: selected ? .semibold : .regular))
                             .foregroundColor(T.Colors.textPrimary.color)
                         if opt.recommended {
                             Text("推薦")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(T.Colors.accent.color.opacity(0.18)))
@@ -272,7 +275,7 @@ public struct InspectorAskView: View {
                     }
                     if !opt.description.isEmpty {
                         Text(opt.description)
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 14.5))
                             .foregroundColor(T.Colors.textSecondary.color)
                     }
                 }
@@ -297,13 +300,13 @@ public struct InspectorAskView: View {
         HStack(spacing: 8) {
             Button("取消", role: .cancel, action: onCancel)
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(.regular)
 
             Spacer()
 
             Button(pres.submitLabel, action: onSubmit)
                 .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .controlSize(.regular)
                 .disabled(!pres.canSubmit)
         }
         .padding(.horizontal, 12)

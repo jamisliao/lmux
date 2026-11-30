@@ -7,6 +7,7 @@
 #   App/scripts/apptest.sh                  run the checks (panes that run a shell get an isolated zsh:
 #                                           temp ZDOTDIR / HISTFILE, see isolated-shell.sh)
 #   App/scripts/apptest.sh --quick          only the main pass (no restore / 50MB transcript / latency runs)
+#   App/scripts/apptest.sh --inspector-terminal [CASE ...]   all Inspector cases, or the named subset
 #   App/scripts/apptest.sh --rewind         only ✎ × ⌘Z on the fake rewind menu (part of the main pass too)
 #   App/scripts/apptest.sh --preview        only the preview suite (preview-check, preview-webkit-check, --preview, --preview-restore)
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
@@ -175,7 +176,8 @@ esac
 if [ "${1:-}" = "--real-window" ]; then
   unset LMUX_HEADLESS
   [ -n "${2:-}" ] && export LMUX_SHOTS_DIR="$2"
-  LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --real-window 2>/dev/null | filter || phase_failed $?
+  LMUX_CONFIG_FILE="$T/state/lmux-config" LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --real-window 2>/dev/null | filter || phase_failed $?
   exit $status
 fi
 if [ "${1:-}" = "--rewind" ]; then
@@ -325,6 +327,8 @@ fi
 if [ "${1:-}" = "--liquid-glass-restore" ]; then
   mkdir -p "$T/liquid-glass-workbench"
   LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass-workbench 2>/dev/null | filter || phase_failed $?
+  LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
     "$BIN/lmux-apptest" --liquid-glass-restore 2>/dev/null | filter || phase_failed $?
   exit $status
 fi
@@ -383,7 +387,8 @@ if [ "${1:-}" = "--contrast" ]; then
 fi
 run_compat_suite() {
   mkdir -p "$T/compat"
-  LMUX_COMPAT_TERMINFO="$APP_DIR/../vendor/ghostty/zig-out/share/terminfo" LMUX_STATE_DIR="$T/compat" "$BIN/lmux-apptest" --compat 2>/dev/null \
+  LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_COMPAT_TERMINFO="$APP_DIR/../vendor/ghostty/zig-out/share/terminfo" \
+    LMUX_STATE_DIR="$T/compat" "$BIN/lmux-apptest" --compat 2>/dev/null \
     | filter || phase_failed $?
 }
 if [ "${1:-}" = "--compat" ]; then
@@ -432,6 +437,26 @@ run_inspector_ask_suite() {
   LMUX_STATE_DIR="$T/inspector-ask" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
     "$BIN/lmux-apptest" --inspector-ask 2>/dev/null | filter || phase_failed $?
 }
+run_inspector_terminal_suite() {
+  local case_name state pane_command
+  if [ "$#" -eq 0 ]; then set -- reflow ownership directory launch workspace lifecycle collapse launch-focus preview last-tab window close-confirmation cmux; fi
+  for case_name in "$@"; do
+    state="$(mktemp -d "$T/inspector-terminal.XXXXXX")"
+    # Give the central fallback a predictable shell. The headless Inspector selects its shell independently.
+    echo 'command = /bin/sh' > "$state/lmux-config"
+    pane_command="$T/sink.sh"
+    if [ "$case_name" = last-tab ]; then pane_command=""; fi
+    LMUX_STATE_DIR="$state" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$pane_command" \
+      LMUX_CONFIG_FILE="$state/lmux-config" LMUX_TEST_INTEGRATED_SHELL="$T/shell/pane-shell" \
+      GHOSTTY_RESOURCES_DIR="$APP_DIR/../vendor/ghostty/zig-out/share/ghostty" \
+      "$BIN/lmux-apptest" --inspector-terminal "$case_name" 2>/dev/null | filter || phase_failed $?
+  done
+}
+if [ "${1:-}" = "--inspector-terminal" ]; then
+  run_inspector_terminal_suite "${@:2}"
+  windows_unseen || status=1
+  exit "$status"
+fi
 if [ "${1:-}" = "--inspector-ask" ]; then
   run_inspector_ask_suite
   exit $status
@@ -498,6 +523,7 @@ mkdir -p "$T/security"
 LMUX_STATE_DIR="$T/security" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --security 2>/dev/null | filter || phase_failed $?
 # Right Inspector native Ask panel, CLI/socket flow, context extraction, security refs, focus & shortcuts.
 run_inspector_ask_suite
+run_inspector_terminal_suite
 # Contrast: Claude Code's real output (its dark and light themes) and ls / git / ANSI samples stay
 # readable in every theme pair, measured from the renderer's pixels (fixtures: scripts/contrast).
 mkdir -p "$T/contrast"
@@ -619,10 +645,8 @@ mkdir -p "$T/lat"
 LMUX_STATE_DIR="$T/lat" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --latency 2>/dev/null | filter || phase_failed $?
 # Everyday terminal work off the happy path: real programs (python fixtures, vim, less, top) in the
 # isolated shell, wide text, huge output, storms, kitty keys, mouse, pastes, resizes, corrupted state files.
-mkdir -p "$T/compat"
 # vim / less / top need xterm-ghostty's terminfo (the test resources dir has themes only).
-LMUX_COMPAT_TERMINFO="$APP_DIR/../vendor/ghostty/zig-out/share/terminfo" LMUX_STATE_DIR="$T/compat" "$BIN/lmux-apptest" --compat 2>/dev/null \
-  | filter || phase_failed $?
+run_compat_suite
 # Terminal output across a relaunch: plain shell panes save it at quit, the next launch shows it
 # above the new prompt. Real isolated zsh with Ghostty's shell integration (knows "at a prompt").
 mkdir -p "$T/scrollback"

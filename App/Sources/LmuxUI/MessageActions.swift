@@ -182,8 +182,40 @@ enum ClaudeProcess {
         return String(cString: buf)
     }
 
-    /// The pty's foreground process group still has members.
-    static func groupAlive(_ pgid: pid_t) -> Bool { pgid > 0 && (kill(-pgid, 0) == 0 || errno == EPERM) }
+    static func groupAlive(_ pgid: pid_t) -> Bool {
+        if case .gone = groupStatus(pgid) { return false }
+        return true
+    }
+
+    enum GroupStatus {
+        case gone
+        case live(pid_t)
+        case unknown
+    }
+
+    /// Running and stopped members keep the group alive. Signal zero also sees exited
+    /// members that have not been reaped, so look up their states before deciding.
+    static func groupStatus(_ pgid: pid_t, preferring watched: pid_t? = nil, childOf parent: pid_t? = nil) -> GroupStatus {
+        guard pgid > 0 else { return .gone }
+        if kill(-pgid, 0) != 0, errno == ESRCH { return .gone }
+
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pgid]
+        let count = u_int(mib.count)
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var size = 0
+        // An unreadable or incomplete snapshot must not be treated as proof of exit.
+        guard sysctl(&mib, count, nil, &size, nil, 0) == 0, size % stride == 0 else { return .unknown }
+        if size == 0 { return kill(-pgid, 0) != 0 && errno == ESRCH ? .gone : .unknown }
+        var members = [kinfo_proc](repeating: kinfo_proc(), count: size / stride)
+        let result = members.withUnsafeMutableBytes { sysctl(&mib, count, $0.baseAddress, &size, nil, 0) }
+        guard result == 0, size % stride == 0, size / stride <= members.count else { return .unknown }
+        if size == 0 { return kill(-pgid, 0) != 0 && errno == ESRCH ? .gone : .unknown }
+        let live = members.prefix(size / stride).lazy.filter {
+            Int32($0.kp_proc.p_stat) != SZOMB && (parent == nil || $0.kp_eproc.e_ppid == parent)
+        }
+        if let watched, live.contains(where: { $0.kp_proc.p_pid == watched }) { return .live(watched) }
+        return live.first.map { .live($0.kp_proc.p_pid) } ?? .gone
+    }
 
     /// The process exists (a zombie counts until it is reaped).
     static func alive(_ pid: pid_t) -> Bool { pid > 0 && (kill(pid, 0) == 0 || errno == EPERM) }
@@ -598,8 +630,11 @@ extension LmuxController {
             case 0x35: card.cancel.performClick(); return true
             default:
                 if event.modifierFlags.contains(.command) { return false }
+                let window = card.window
+                let responder = window?.firstResponder
                 card.cancel.performClick()
-                return false
+                // If dismissal moved focus, the view handling this event is no longer its destination.
+                return window?.firstResponder !== responder
             }
         }
         if let surface = pane.surface {
@@ -612,7 +647,8 @@ extension LmuxController {
                       let win = card.window, event.window === win,
                       !(win.firstResponder is NSText),
                       pane.workspace === self.model.selected,
-                      pane.workspace?.focusedPane === pane else {
+                      pane.workspace?.focusedPane === pane,
+                      self.isFirstResponder(in: pane) else {
                     return event
                 }
                 return answer(event) ? nil : event
@@ -696,6 +732,7 @@ extension LmuxController {
     }
 
     @objc func menuCopyOriginal(_ sender: Any?) {
+        guard !inspectorTerminalHasFocus else { return }
         guard let p = model.selected?.focusedPane, p.transcriptPath != nil || p.lastReply != nil else { NSSound.beep(); return }
         Task { await copyOriginal(p) }
     }
@@ -857,7 +894,12 @@ extension LmuxController {
     }
 
     @objc func menuUndoSend(_ sender: Any?) {
+        guard !inspectorTerminalHasFocus else { return }
         if !undoSend() { NSSound.beep() }
+    }
+
+    var inspectorTerminalHasFocus: Bool {
+        focusedInspectorTerminal != nil
     }
 
     // MARK: - ⌘W safety

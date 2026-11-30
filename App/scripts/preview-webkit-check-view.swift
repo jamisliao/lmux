@@ -2,6 +2,49 @@ import AppKit
 import WebKit
 
 extension PreviewWebKitCheck {
+    @MainActor static func approvedHTMLChecks(_ root: URL) async {
+        let approved = root.appendingPathComponent("approved-html", isDirectory: true)
+        let replacement = root.appendingPathComponent("replacement-html", isDirectory: true)
+        let moved = root.appendingPathComponent("moved-html", isDirectory: true)
+        let file = approved.appendingPathComponent("index.html")
+        do {
+            let fm = FileManager.default
+            try fm.createDirectory(at: approved, withIntermediateDirectories: true)
+            try fm.createDirectory(at: replacement, withIntermediateDirectories: true)
+            try """
+            <link rel="stylesheet" href="style.css"><h1>Approved preview</h1>
+            <script src="fixture.js"></script>
+            """.write(to: file, atomically: true, encoding: .utf8)
+            try "body { background: rgb(4, 5, 6) }".write(
+                to: approved.appendingPathComponent("style.css"), atomically: true, encoding: .utf8
+            )
+            try "window.approvedFixture = true".write(
+                to: approved.appendingPathComponent("fixture.js"), atomically: true, encoding: .utf8
+            )
+            try "<h1>Replacement content</h1>".write(
+                to: replacement.appendingPathComponent("index.html"), atomically: true, encoding: .utf8
+            )
+            guard let approval = PreviewRoot(approved) else { throw CocoaError(.fileReadNoPermission) }
+            let view = PreviewView(fileURL: file, approvedRoot: approval)
+            let win = host(view)
+            defer { view.close(); win.close() }
+            let loaded = await waitJS(view.webView, """
+            document.querySelector('h1')?.textContent === 'Approved preview'
+              && getComputedStyle(document.body).backgroundColor === 'rgb(4, 5, 6)'
+              && window.approvedFixture === true
+            """) { $0 as? Bool == true }
+            check("approved HTML and relative assets load without a file URL", loaded && view.webView.url?.isFileURL == false)
+
+            try fm.moveItem(at: approved, to: moved)
+            try fm.createSymbolicLink(at: approved, withDestinationURL: replacement)
+            view.reload()
+            check("approved HTML denies reload after the root directory is replaced",
+                  await waitBody(view.webView, contains: "檔案已不存在", excluding: "Replacement content"))
+        } catch {
+            check("approved HTML fixtures", false, String(describing: error))
+        }
+    }
+
     // MARK: - PreviewView
 
     // @feature: preview-tab.feature

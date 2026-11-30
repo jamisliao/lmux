@@ -389,6 +389,16 @@ func runLiquidGlassWorkbench() async -> Int32 {
             && pres2.contextRatio == nil
             && pres2.latestToolText == nil)
 
+    c.showInspectorTab(.preview)
+    c.root.layoutSubtreeIfNeeded()
+    await sleepMs(150)
+    let previewHost = c.root.rightInspectorHost
+    let candidateY: CGFloat = 38 + 12 + 34 + 10 + 12
+    await click(previewHost, at: NSPoint(x: 45, y: previewHost.isFlipped ? candidateY : previewHost.bounds.height - candidateY))
+    r.check("the mounted Inspector opens the current workspace's quick preview file",
+            c.previewCoordinator.currentURL?.lastPathComponent == "README.md"
+            && c.previewCoordinator.workspaceID == ws2.id)
+
     // 切回 Workspace 1，驗證狀態與預覽上下文復原；同時驗證背景 Workspace 2 Hook / 目錄事件不覆寫前景 gitDiffService
     c.select(ws1)
     let ws1SnapDir = fm.temporaryDirectory.appendingPathComponent("wb-ws1-\(UUID().uuidString)")
@@ -524,11 +534,13 @@ func runLiquidGlassWorkbench() async -> Int32 {
             && c.root.rightInspectorHost.isHidden,
             "sb=\(c.root.sidebarBackdrop.frame.width) content=\(c.root.content.frame.width)")
 
-    c.root.frame = NSRect(x: 0, y: 0, width: 699, height: 400) // 699 - 260 - 320 = 119 < 120
+    c.root.frame = NSRect(x: 0, y: 0, width: 699, height: 400)
     c.root.layoutSubtreeIfNeeded()
-    r.check("RootView W - effectiveSw - iw == 119 (< 120) 時隱藏 rightInspectorHost",
-            c.root.rightInspectorHost.isHidden
-            && abs(c.root.content.frame.width - 439) < 0.5,
+    r.check("the Inspector shrinks to preserve 120pt for the terminal and keeps its preferred width",
+            !c.root.rightInspectorHost.isHidden
+            && abs(c.root.rightInspectorHost.frame.width - 319) < 0.5
+            && abs(c.root.content.frame.width - 120) < 0.5
+            && c.model.inspectorWidth == 320,
             "hidden=\(c.root.rightInspectorHost.isHidden) content=\(c.root.content.frame.width)")
 
     c.root.frame = NSRect(x: 0, y: 0, width: 700, height: 400) // 700 - 260 - 320 = 120 >= 120
@@ -558,7 +570,7 @@ func runLiquidGlassWorkbench() async -> Int32 {
     c.root.layoutSubtreeIfNeeded()
     r.check("RootView maxChipW < 40 時自動隱藏 centerChipHost", c.root.centerChipHost.isHidden)
 
-    c.root.frame = NSRect(x: 0, y: 0, width: 650, height: 110) // 650 - 260 - 320 = 70 < 120; H=110 < 120
+    c.root.frame = NSRect(x: 0, y: 0, width: 619, height: 110)
     c.root.layoutSubtreeIfNeeded()
     r.check("RootView 窄/矮視窗自動隱藏 rightInspectorHost 與 footerHost 以保護中央畫布",
             c.root.rightInspectorHost.isHidden && c.root.footerHost.isHidden)
@@ -586,7 +598,7 @@ func runLiquidGlassWorkbench() async -> Int32 {
     if let webView = c.previewCoordinator.previewView?.webView {
         w.makeFirstResponder(webView)
     }
-    c.root.frame = NSRect(x: 0, y: 0, width: 699, height: 400)
+    c.root.frame = NSRect(x: 0, y: 0, width: 619, height: 400)
     c.root.layoutSubtreeIfNeeded()
     c.ensureFocus()
     r.check("窄視窗隱藏 Inspector 時 ensureFocus() 將焦點交還終端 pane",
@@ -644,15 +656,18 @@ func runLiquidGlassWorkbench() async -> Int32 {
     await Task.yield()
     let inspBounds = c.root.rightInspectorHost.bounds
     let headerClickY = c.root.rightInspectorHost.isFlipped ? 19 : (inspBounds.height - 19)
-    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 0.5, y: headerClickY))
+    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 3.0 / 8.0, y: headerClickY))
     let clickedDiff = c.model.inspectorTab == .diff
-    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 5.0 / 6.0, y: headerClickY))
+    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 5.0 / 8.0, y: headerClickY))
     let clickedTrace = c.model.inspectorTab == .trace
-    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width / 6.0, y: headerClickY))
+    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width / 8.0, y: headerClickY))
     let clickedPreview = c.model.inspectorTab == .preview
-    r.check("點擊掛載的 rightInspectorHost 頂部分頁列可切換 Diff / Trace / Preview",
-            clickedDiff && clickedTrace && clickedPreview,
-            "diff=\(clickedDiff) trace=\(clickedTrace) preview=\(clickedPreview)")
+    await click(c.root.rightInspectorHost, at: NSPoint(x: inspBounds.width * 7.0 / 8.0, y: headerClickY))
+    let clickedTerminal = c.model.inspectorTab == .terminal
+    r.check("點擊掛載的 rightInspectorHost 頂部分頁列可切換 Diff / Trace / Preview / Terminal",
+            clickedDiff && clickedTrace && clickedPreview && clickedTerminal,
+            "diff=\(clickedDiff) trace=\(clickedTrace) preview=\(clickedPreview) terminal=\(clickedTerminal)")
+    c.showInspectorTab(.preview)
 
     c.root.rightClusterHost.displayIfNeeded()
     await Task.yield()

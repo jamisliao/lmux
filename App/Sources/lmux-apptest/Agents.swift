@@ -118,16 +118,76 @@ func runAgents() async -> Int32 {
                                                          "last_assistant_message": "All set."]))
     r.check("…the hooks' turn notifies once", hp.agent.state == .done && c.notifier.postedCount == n1 + 1)
 
-    // The reporter's last words: it reported and quit before lmux looked.
-    let lws = c.newWorkspace(select: false, program: launch.path)
+    // Keep an exited child in the reporter's group until after the assertions. Bash reaps
+    // its foreground job before taking the terminal back, so a separate parent holds the child.
+    let groupFile = dir.appendingPathComponent("last-reporter-group")
+    let zombieFile = dir.appendingPathComponent("last-reporter-zombie")
+    let reapFile = dir.appendingPathComponent("reap-last-reporter")
+    let reaper = dir.appendingPathComponent("last-reporter-reaper.py")
+    try? """
+    import os, pathlib, subprocess, time
+
+    root = pathlib.Path(__file__).parent
+    group_file = root / "last-reporter-group"
+    deadline = time.monotonic() + 15
+    while not group_file.is_file() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    group = int(group_file.read_text())
+    gate_read, gate_write = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(gate_write)
+        os.read(gate_read, 1)
+        os._exit(0)
+    os.close(gate_read)
+    try:
+        try:
+            os.setpgid(child, group)
+        finally:
+            os.close(gate_write)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            state = subprocess.check_output(["/bin/ps", "-o", "state=", "-p", str(child)], text=True)
+            if state.strip().startswith("Z"):
+                (root / "last-reporter-zombie").touch()
+                break
+            time.sleep(0.01)
+        while not (root / "reap-last-reporter").is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        os.waitpid(child, 0)
+    """.write(to: reaper, atomically: true, encoding: .utf8)
+    let lastAgent = dir.appendingPathComponent("last/my-agent")
+    try? fm.createDirectory(at: lastAgent.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? """
+    #!/bin/sh
+    printf '%s\\n' "$$" > '\(groupFile.path).tmp'
+    mv '\(groupFile.path).tmp' '\(groupFile.path)'
+    while :; do read -r x; done
+    """.write(to: lastAgent, atomically: true, encoding: .utf8)
+    chmod(lastAgent.path, 0o755)
+    let lastLaunch = dir.appendingPathComponent("launch-last.sh")
+    try? """
+    #!/bin/bash
+    set -m
+    python3 '\(reaper.path)' &
+    '\(lastAgent.path)'
+    while :; do read -r x; done
+    """.write(to: lastLaunch, atomically: true, encoding: .utf8)
+    chmod(lastLaunch.path, 0o755)
+    let lws = c.newWorkspace(select: false, program: lastLaunch.path)
     let lp = lws.panes[0]
-    _ = await waitFor(15) { c.foregroundIs(lp, app: "my-agent") }
+    let lastReporterReady = await waitFor(15) {
+        c.foregroundIs(lp, app: "my-agent") && fm.fileExists(atPath: zombieFile.path)
+    }
     c.programStatus(lp, report(.working))
     let agentGroup = lp.surface!.foregroundPID
     c.reporterExitGrace = 60  // (here its exit isn't acted on: the steps below are the last words)
-    kill(-agentGroup, SIGKILL)
-    let back = await waitFor(5) { lp.surface!.foregroundPID != agentGroup && c.runningProcess(lp) == nil }
-    r.check("my-agent quit, the shell is the foreground again", back, foregroundName(lp) ?? "-")
+    let killed = lastReporterReady && agentGroup > 0 && kill(agentGroup, SIGKILL) == 0
+    let back = killed ? await waitFor(5) { lp.surface!.foregroundPID != agentGroup && c.runningProcess(lp) == nil } : false
+    let unreaped = killed && (kill(-agentGroup, 0) == 0 || errno == EPERM)
+    r.check("my-agent quit and the shell has the terminal while an exited member is unreaped",
+            back && unreaped, "ready \(lastReporterReady), killed \(killed), shell \(foregroundName(lp) ?? "-"), group present \(unreaped)")
     _ = c.foregroundArgv(lp, lp.surface!.foregroundPID)
     r.check("…a shell in front is remembered with a watch for its exec (it may be one that forked the next job)",
             lp.programArgv?.group == lp.surface!.foregroundPID && lp.programArgvWatch?.isCancelled == false)
@@ -140,7 +200,8 @@ func runAgents() async -> Int32 {
             !lp.needsInput && lp.agent.state == .running && lp.programGroup > 0 && c.notifier.postedCount == n2)
     c.programStatus(lp, report(.done))
     r.check("…my-agent's own done that came after it left: counted (one notification)",
-            lp.agent.state == .done && c.notifier.postedCount == n2 + 1)
+            lp.agent.state == .done && c.notifier.postedCount == n2 + 1,
+            "state=\(lp.agent.state), notifications=\(c.notifier.postedCount - n2)")
     c.programStatus(lp, report(.blocked, "question"))
     r.check("…last words count once: the next report with its name is refused", !lp.needsInput && c.notifier.postedCount == n2 + 1)
     c.checkClaudeStillRunning(lp)
@@ -148,6 +209,7 @@ func runAgents() async -> Int32 {
     r.check("gone without a clear (next prompt title): forgotten, the done stays", lp.programApp == nil && lp.agent.state == .done)
     c.programStatus(lp, report(.blocked, "question"))
     r.check("…and from then on its name from the shell counts for nothing", !lp.needsInput && c.notifier.postedCount == n2 + 1)
+    try? Data().write(to: reapFile)
 
     // Ctrl-Z: the reporter is stopped, not gone. The shell's foreground is no reason to believe its name.
     // (An interactive bash takes the terminal back from a stopped job, as a prompt does; no rc, no history.)
@@ -182,22 +244,46 @@ func runAgents() async -> Int32 {
     }
     c.closeWorkspace(zws)
 
-    // A reporter killed while working, nothing printed after (no clear, no title change): its exit,
-    // from the kernel, ends the row; the header (on screen here) stops naming it.
+    // The foreground leader exits first. The remaining member keeps the reporter live until
+    // its own kernel exit event, with no clear, title change, or poll.
     let prevWS = c.model.selected
-    let dws = c.newWorkspace(program: launch.path)
+    let watchDir = dir.appendingPathComponent("watch", isDirectory: true)
+    try? fm.createDirectory(at: watchDir, withIntermediateDirectories: true)
+    let memberFile = watchDir.appendingPathComponent("member")
+    let watchedAgent = script("watch/my-agent", """
+    /bin/sleep 30 &
+    printf '%s\\n' "$!" > '\(memberFile.path).tmp' && mv '\(memberFile.path).tmp' '\(memberFile.path)'
+    wait
+    """)
+    let watchedLaunch = watchDir.appendingPathComponent("launch.sh")
+    try? "#!/bin/bash\nset -m\n'\(watchedAgent.path)'\nwhile :; do read -r x; done\n"
+        .write(to: watchedLaunch, atomically: true, encoding: .utf8)
+    chmod(watchedLaunch.path, 0o755)
+    let dws = c.newWorkspace(program: watchedLaunch.path)
     let dp = dws.panes[0]
-    let dUp = await waitFor(15) { c.foregroundIs(dp, app: "my-agent") }
-    r.check("(setup) the reporter to kill is in front", dUp, foregroundName(dp) ?? "-")
+    let dUp = await waitFor(15) { fm.fileExists(atPath: memberFile.path) && c.foregroundIs(dp, app: "my-agent") }
+    let member = (try? String(contentsOf: memberFile, encoding: .utf8))
+        .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+    let dGroup = dp.foregroundPID
+    let sameGroup = dUp && dGroup > 0 && member > 0 && member != dGroup && getpgid(member) == dGroup
+    r.check("(setup) the reporter is in front and its child shares the group", sameGroup, foregroundName(dp) ?? "-")
     c.programStatus(dp, report(.working))
     c.flushPaneChrome()
     let named = dp.view.header.label.stringValue
     let dTitle = dp.title
-    let dGroup = dp.surface!.foregroundPID
-    kill(-dGroup, SIGKILL)
+    let leaderWatch = dp.programExitWatch
+    let killedLeader = sameGroup && kill(dGroup, SIGKILL) == 0
+    let watchingMember = killedLeader ? await waitFor(3) {
+        guard let watch = dp.programExitWatch else { return false }
+        return watch !== leaderWatch && !watch.isCancelled
+    } : false
+    r.check("the reporter stays running while its remaining group member is watched",
+            watchingMember && dp.programApp == "my-agent" && dp.agent.state == .running, "\(dp.display)")
+    let memberKilled = sameGroup && getpgid(member) == dGroup && kill(member, SIGKILL) == 0
+    r.check("(setup) the remaining reporter group member is terminated", memberKilled)
     let ended = await waitFor(3) { dp.programApp == nil && dp.agent.state == .idle }
     c.flushPaneChrome()
-    r.check("a reporter killed while working: idle about half a second after its exit, with no title change and no poll",
+    r.check("the reporter goes idle after its last member exits, with no title change and no poll",
             ended && dp.title == dTitle && dp.programExitWatch == nil
             && c.actionLog.contains { $0.contains("program gone without a clear: pane=\(dp.id.prefix(8))") }, "\(dp.display)")
     r.check("…the header named it while it ran, and doesn't after", named == "my-agent"

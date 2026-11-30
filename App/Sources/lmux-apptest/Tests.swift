@@ -598,29 +598,23 @@ func runMain() async -> Int32 {
     // Bigger than any socket send buffer: writing this to a client that never reads would
     // block a synchronous `write()` for its full timeout (ControlServer.writeAll must not).
     stuckPane.cwd = "/" + String(repeating: "pad-dir-name/", count: 300_000)
-    if let stuckFD = ControlServer.connect(paths.controlSocket) {
+    let controlSocket = paths.controlSocket
+    let probe = await Task.detached { () -> (started: Bool, answered: Bool, elapsed: Double) in
+        guard let stuckFD = ControlServer.connect(controlSocket) else { return (false, false, 0) }
+        defer { Darwin.close(stuckFD) }
         let req = Array("{\"cmd\":\"list\"}\n".utf8)
-        let start = ContinuousClock.now
-        _ = req.withUnsafeBufferPointer { Darwin.write(stuckFD, $0.baseAddress, $0.count) }
-        // Wait for the large reply to start without draining any of it. Restore
-        // the fixture before timing the second client so it makes a normal list.
-        let replyStarted = await waitFor {
-            var event = pollfd(fd: stuckFD, events: Int16(POLLIN), revents: 0)
-            return poll(&event, 1, 0) == 1 && event.revents & Int16(POLLIN) != 0
-        }
-        stuckPane.cwd = stuckCwd0
-        // Never read from stuckFD: the server must answer a concurrent client promptly anyway.
-        let concurrent = await runProcess(cli, ["list"], env: cliEnv)
-        let elapsed = start.duration(to: .now).components
-        let elapsedMs = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
-        r.check("a client that connects, sends a request and never reads doesn't block the main "
-                + "thread: a concurrent `lmux list` still completes promptly",
-                replyStarted && concurrent.status == 0 && elapsedMs < 300 * ciSlow,
-                "replyStarted=\(replyStarted) elapsed=\(Int(elapsedMs))ms " + concurrent.err)
-        Darwin.close(stuckFD)
-    } else {
-        r.check("could open a raw client connection to the control socket", false)
-    }
+        guard Darwin.write(stuckFD, req, req.count) == req.count else { return (false, false, 0) }
+        // Wait until the large reply starts, then leave it unread. A small in-process request
+        // measures whether the server is responsive without launching a CLI or decoding another large reply.
+        var pending = pollfd(fd: stuckFD, events: Int16(POLLIN), revents: 0)
+        guard poll(&pending, 1, 2_000) == 1, pending.revents & Int16(POLLIN) != 0 else { return (false, false, 0) }
+        let start = ProcessInfo.processInfo.systemUptime
+        let answered = ControlServer.handOff(path: controlSocket)
+        return (true, answered, ProcessInfo.processInfo.systemUptime - start)
+    }.value
+    r.check("an unread large response doesn't block a concurrent control request",
+            probe.started && probe.answered && probe.elapsed < 0.3 * ciSlow,
+            "large reply started=\(probe.started), concurrent reply=\(probe.answered), elapsed=\(Int(probe.elapsed * 1000))ms")
     stuckPane.cwd = stuckCwd0
 
     // --------------------------------------------- notification click -> reopenWindow (R14)

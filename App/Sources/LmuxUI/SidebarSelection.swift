@@ -11,8 +11,9 @@ extension LmuxController {
         guard model.workspaces.contains(where: { $0 === ws }) else { return }
         let m = modifiers.intersection([.command, .shift, .control])
         if m.contains(.control) { return }
-        let ids = model.filteredWorkspaces.map(\.id)  // a filter-hidden row never joins a range
-        var sel = model.isMultiSelection ? model.selection : Set([model.selectedID].compactMap { $0 })
+        let ids = model.filteredWorkspaces.map(\.id)
+        guard ids.contains(ws.id) else { return }
+        var sel = (model.isMultiSelection ? model.selection : Set([model.selectedID].compactMap { $0 })).intersection(ids)
         if m.contains(.shift), let anchor = model.selectionAnchorID ?? model.selectedID,
            let a = ids.firstIndex(of: anchor), let b = ids.firstIndex(of: ws.id) {
             select(ws)
@@ -42,10 +43,11 @@ extension LmuxController {
 
     func setSelection(_ ids: Set<String>, anchor: String?) {
         let wasMulti = model.isMultiSelection
-        model.selection = ids.count > 1 ? ids : []
+        let visibleSelection = ids.count > 1 ? ids.intersection(model.filteredWorkspaces.map(\.id)) : []
+        model.selection = visibleSelection.count > 1 ? visibleSelection : []
         model.selectionAnchorID = anchor
         if model.isMultiSelection || wasMulti {
-            let n = model.isMultiSelection ? model.selection.count : 1
+            let n = model.selectedWorkspaces.count
             announceSelection(n == 1 ? "1 workspace selected" : "\(n) workspaces selected")
         }
     }
@@ -93,7 +95,8 @@ extension LmuxController {
     /// What closing from `ws`'s row (×, menu) closes: the whole selection when the row is in a
     /// multi-selection, else just that row.
     public func closeTargets(for ws: Workspace) -> [Workspace] {
-        model.isMultiSelection && model.selection.contains(ws.id) ? model.selectedWorkspaces : [ws]
+        guard model.filteredWorkspaces.contains(where: { $0 === ws }) else { return [] }
+        return model.isMultiSelection && model.selection.contains(ws.id) ? model.selectedWorkspaces : [ws]
     }
 
     public func closeTitle(count n: Int) -> String { n > 1 ? "Close \(n) Workspaces" : "Close Workspace" }
@@ -109,7 +112,9 @@ extension LmuxController {
         let list = list.filter { w in model.workspaces.contains { $0 === w } }
         guard !list.isEmpty else { return }
         let busy = list.compactMap { w -> (Workspace, String)? in
-            w.panes.lazy.compactMap { self.runningProcess($0) }.first.map { (w, $0) }
+            let process = w.panes.lazy.compactMap { self.runningProcess($0) }.first
+                ?? w.inspectorTerminal.flatMap { inspectorTerminalRunningProcess($0) }
+            return process.map { (w, $0) }
         }
         guard !busy.isEmpty, let host = model.selected?.focusedPane ?? list[0].focusedPane else {
             closeWorkspaces(list)
@@ -127,8 +132,14 @@ extension LmuxController {
             message = m
         }
         let detail = busy.count == 1 ? "Closing terminates the process." : "Closing terminates the processes."
+        let focusedInspector = visibleInspectorTerminal.flatMap { window.firstResponder === $0 ? $0 : nil }
+        if focusedInspector != nil { focusCurrent() }
         showCard(host, message: message, detail: detail, confirmTitle: list.count == 1 ? "Close" : "Close \(list.count)",
-                 onConfirm: { [weak self] in self?.closeWorkspaces(list) })
+                 onConfirm: { [weak self] in self?.closeWorkspaces(list) },
+                 onCancel: { [weak self, weak focusedInspector] in
+                     guard let self, let focusedInspector, self.visibleInspectorTerminal === focusedInspector else { return }
+                     self.window.makeFirstResponder(focusedInspector)
+                 })
     }
 
     /// Close several workspaces at once. If the active one goes, the next row below that stays
@@ -147,7 +158,7 @@ extension LmuxController {
     public func rowMenu(for ws: Workspace) -> [(title: String, run: () -> Void)?] {
         let targets = closeTargets(for: ws)
         var items: [(title: String, run: () -> Void)?] = [
-            (closeTitle(count: targets.count), { [weak self] in self?.requestCloseWorkspaces(targets) }),
+            (closeTitle(count: targets.count), { [weak self] in self?.closeFromRow(ws) }),
         ]
         if targets.count == 1 { items.append(("Rename Workspace…", { [weak self] in self?.promptRename(ws) })) }
         items.append(nil)
@@ -168,13 +179,26 @@ extension LmuxController: NSMenuItemValidation {
     /// Close titles follow the selection ("Close 3 Workspaces"); Zoom Split's title tracks
     /// whether the selected workspace is currently zoomed.
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        let n = model.isMultiSelection ? model.selection.count : 1
-        if item.action == #selector(menuCloseWorkspace(_:)) { item.title = closeTitle(count: n) }
+        let multi = model.isMultiSelection
+        let n = multi ? model.selectedWorkspaces.count : 1
+        if item.action == #selector(menuCloseWorkspace(_:)) {
+            item.title = closeTitle(count: n)
+            if n == 0 { return false }
+        }
         if item.action == #selector(menuClosePane(_:)) {
-            item.title = n > 1 ? closeTitle(count: n) : focusedLeafHasTabs ? "Close Tab" : "Close Pane"
+            if inspectorTerminalHasFocus {
+                item.title = "Close Inspector Terminal"
+                return true
+            }
+            item.title = multi ? closeTitle(count: n) : focusedLeafHasTabs ? "Close Tab" : "Close Pane"
+            if n == 0 { return false }
         }
         if item.action == #selector(menuToggleSplitZoom(_:)) { item.title = model.selected?.isZoomed == true ? "Unzoom Split" : "Zoom Split" }
         if item.action == #selector(menuForkSession(_:)) { return model.selected?.focusedPane.flatMap(Self.forkCommand) != nil }
+        if inspectorTerminalHasFocus, let action = item.action {
+            if action == #selector(menuRenameTab(_:)) || action == #selector(menuCloseOtherTabs(_:)) { return false }
+            if Self.terminalOnlyActions.contains(action) { return action == #selector(menuGhosttyBinding(_:)) }
+        }
         if window?.firstResponder is NSText, let action = item.action, Self.terminalOnlyActions.contains(action) {
             return false
         }

@@ -67,7 +67,7 @@ extension Workspace {
                                   isPreview: pane.preview != nil,
                                   display: pane.display,
                                   waiting: pane.waitsForUsageLimit,
-                                  unread: focused ? 0 : pane.unread,
+                                  unread: focused && pane.isFocused ? 0 : pane.unread,
                                   focused: focused,
                                   closable: !pane.pinned)
         }
