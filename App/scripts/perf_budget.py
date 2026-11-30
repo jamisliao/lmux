@@ -131,8 +131,10 @@ class Lmux:
         self.pane_shell = os.path.join(sh, "pane-shell")
         # Report only once zsh has loaded the private rc and set its history path.
         self.tokens_file, self.tokens = os.path.join(self.dir, "tokens"), {}
+        self.shell_pids_file = os.path.join(self.dir, "shell-pids")
         with open(os.path.join(sh, "zdot/.zshrc"), "w") as rc:
             rc.write(f"HISTFILE='{hist}'\nHISTSIZE=2000\nSAVEHIST=1000\nPROMPT='%~ %# '\n"
+                     f'printf "%s\\n" "$$" >> \'{self.shell_pids_file}\'\n'
                      f'printf "%s %s\\n" "$LMUX_PANE_ID" "$LMUX_PANE_NONCE" >> \'{self.tokens_file}\'\n')
         open(self.pane_shell, "w").write(f"#!/bin/sh\nexport ZDOTDIR='{sh}/zdot' HISTFILE='{hist}' SHELL_SESSIONS_DISABLE=1\n"
                                          'exec /bin/zsh -d "$@"\n')
@@ -150,6 +152,13 @@ class Lmux:
         self.proc = None
 
     def __enter__(self):
+        try:
+            return self.start()
+        except BaseException:
+            self.__exit__()
+            raise
+
+    def start(self):
         t0 = time.time()
         self.proc = subprocess.Popen([EXE], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=self.dir)
         self.pid = self.proc.pid
@@ -171,7 +180,26 @@ class Lmux:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait()
+        self.wait_for_shell_exit()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+    def wait_for_shell_exit(self):
+        try:
+            with open(self.shell_pids_file) as report:
+                pids = {int(line) for line in report if line.strip().isdigit() and int(line) > 1}
+        except FileNotFoundError:
+            return
+        deadline = time.monotonic() + 5
+        while pids:
+            for pid in tuple(pids):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pids.remove(pid)
+            if pids:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"test shells still running {sorted(pids)}; kept fixture at {self.dir}")
+                time.sleep(0.05)
 
     def ctl(self, req, timeout=30):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(timeout)

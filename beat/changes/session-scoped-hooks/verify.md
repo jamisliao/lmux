@@ -70,7 +70,7 @@ findings:
   - { id: F62, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-imetest/Shortcuts.swift:145", fix: "固定模擬韓文輸入的括號鍵配置並重跑 [kitty 31] ⇧⌘] next workspace 斷言，驗證快捷鍵觸發分頁動作。", status: fixed }
   - { id: F63, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:374", fix: "在命令替換內辨識 heredoc 內容，遇到無法判定的語法時保留舊 hook。用真實 zsh 測試會載入自訂 Claude 函式且安裝保留舊 hook。", status: fixed }
   - { id: F64, severity: CRITICAL, dimension: 2, scenario: "lmux-hook 指令列安裝採用同一套行為", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:363", fix: "辨識 ANSI-C 引號中的跳脫單引號。用真實 Bash 和 zsh 回測首次安裝，也確認遇到自訂 Claude 函式時遷移會保留舊 hook。", status: fixed }
-  - { id: F65, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/perf_budget.py:422", fix: "隔離 Ghostty 使用者啟動設定，驗證每個測試 pane 都執行暫存 shell，並在測試子行程退出後檢查實際 history 路徑。", status: open }
+  - { id: F65, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/perf_budget.py:450", fix: "隔離 Ghostty 使用者啟動設定，驗證每個測試 pane 都執行暫存 shell，並在測試子行程退出後檢查實際 history 路徑。", status: fixed }
   - { id: F66, severity: CRITICAL, dimension: 2, scenario: "lmux-hook 指令列安裝採用同一套行為", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:431", fix: "讓命令替換掃描器辨識參數展開的語法邊界，並以真實 Bash 和 zsh 回測參數替代值中的 << 能通過首次安裝。", status: fixed }
   - { id: F67, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:490", fix: "依 Bash 和 zsh 的 ANSI-C 引號規則辨識 heredoc 結束標記，無法判定時保留舊 hook，並以真實 shell 回測首次安裝與有自訂函式的遷移。", status: fixed }
   - { id: F68, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/bundle.sh:55", fix: "查明首次打包寫入 D2Coding-Regular.ttf 時的權限錯誤，確保字型轉換在本機套件的執行環境可以完成，再用原流程回測。", status: fixed }
@@ -79,11 +79,17 @@ findings:
   - { id: F71, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Contrast.swift:387", fix: "分析對比度驗證超過 30 秒的原因，確認渲染效能及測試時序符合原預算。", status: fixed }
   - { id: F72, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/GPUIdle.swift:289", fix: "重現反覆開關 workspace 的 GPU 閒置記憶體升幅，驗證釋放資源後符合原 8 MB 預算。", status: fixed }
   - { id: F73, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:71", fix: "對照主 App 與 status-extras 的視窗記錄，確認物件類型並修正 headless 位置，重跑視窗隔離斷言。", status: fixed }
-  - { id: F74, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/imetest.sh:72", fix: "追蹤獨立 IME 測試期間的 shell history 寫入來源，驗證所有測試 shell 使用隔離 history 並重跑原隔離斷言。", status: open }
+  - { id: F74, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/imetest.sh:74", fix: "追蹤獨立 IME 測試期間的 shell history 寫入來源，驗證所有測試 shell 使用隔離 history 並重跑原隔離斷言。", status: open }
   - { id: F75, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/perf_budget.py:342", fix: "重測 40 個單 tab pane 在 tab bar 開啟與關閉時的記憶體差，定位超過原 8 MB 預算的原因。", status: fixed }
 ---
 
 # session-scoped-hooks 第七輪驗證
+
+## F65、F74 補充修正紀錄
+
+- **F65 已修正。** 回歸測試先重現效能 App 在控制 socket 初始化失敗後未清理子程序，以及在 zsh 尚未寫完私有 history 時刪除測試目錄。修正後，初始化失敗會停止測試程序並清理。正常結束會等待已回報的 zsh 程序退出，再清理私有資料夾，超時則明確失敗並保留測試資料。兩個回歸測試均通過。完整效能測試 17/17 達標，真實 history 檢查通過。
+- **F74 保留開放。** IME harness 現在會記錄檔案前後的大小與修改時間，原隔離斷言仍會使流程失敗。本次獨立 IME 878/878，history 檢查通過，先前變動的寫入程序仍未識別。路徑級沙箱在暫存檔測試可封鎖寫入，但套到完整流程時，效能 App 未完成控制 socket 初始化，SwiftPM 的巢狀沙箱亦無法啟動。系統的程序級 `fs_usage` 追蹤需要管理員權限。
+- 完整效能、獨立 IME 與 Claude E2E 72/72 依序執行且均回傳 0。回測記錄位於 `/private/tmp/lmux-history-apply/logs`。
 
 ## 第七輪修正紀錄
 

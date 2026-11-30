@@ -69,6 +69,11 @@ if ls -d "$TMPDIR"/lmux-imetest-* >/dev/null 2>&1; then
 else
   echo "PASS  [hygiene] the harness removed its temp dir"
 fi
-if [ "$(history_stamp)" != "$HIST0" ]; then echo "FAIL  [hygiene] ~/.zsh_history changed during the run"; st=1
-else echo "PASS  [hygiene] ~/.zsh_history untouched"; fi
+HIST1="$(history_stamp)"
+if [ "$HIST1" != "$HIST0" ]; then
+  echo "FAIL  [hygiene] ~/.zsh_history changed during the run ($HIST0 -> $HIST1)"
+  st=1
+else
+  echo "PASS  [hygiene] ~/.zsh_history untouched ($HIST1)"
+fi
 exit $st
