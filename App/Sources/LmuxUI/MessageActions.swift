@@ -189,7 +189,7 @@ enum ClaudeProcess {
 
     /// Running and stopped members keep the group alive. Signal zero also sees exited
     /// members that have not been reaped, so look up their states before deciding.
-    static func groupStatus(_ pgid: pid_t, preferring watched: pid_t? = nil) -> GroupStatus {
+    static func groupStatus(_ pgid: pid_t, preferring watched: pid_t? = nil, childOf parent: pid_t? = nil) -> GroupStatus {
         guard pgid > 0 else { return .gone }
         if kill(-pgid, 0) != 0, errno == ESRCH { return .gone }
 
@@ -204,7 +204,9 @@ enum ClaudeProcess {
         let result = members.withUnsafeMutableBytes { sysctl(&mib, count, $0.baseAddress, &size, nil, 0) }
         guard result == 0, size % stride == 0, size / stride <= members.count else { return .unknown }
         if size == 0 { return kill(-pgid, 0) != 0 && errno == ESRCH ? .gone : .unknown }
-        let live = members.prefix(size / stride).lazy.filter { Int32($0.kp_proc.p_stat) != SZOMB }
+        let live = members.prefix(size / stride).lazy.filter {
+            Int32($0.kp_proc.p_stat) != SZOMB && (parent == nil || $0.kp_eproc.e_ppid == parent)
+        }
         if let watched, live.contains(where: { $0.kp_proc.p_pid == watched }) { return .live(watched) }
         return live.first.map { .live($0.kp_proc.p_pid) } ?? .gone
     }

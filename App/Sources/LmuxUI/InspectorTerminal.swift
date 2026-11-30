@@ -68,7 +68,13 @@ extension LmuxController {
         if foreground > 0, let pid = ClaudeProcess.representative(ofGroup: foreground) {
             let name = ClaudeProcess.name(pid) ?? "a process"
             let isSessionShell = ClaudeProcess.shells.contains(name) && foreground == getsid(pid)
-            return isSessionShell && !terminal.needsConfirmQuit ? nil : name
+            guard isSessionShell, !terminal.needsConfirmQuit else { return name }
+            // A shell replaced with exec can launch a child in its own foreground group.
+            switch ClaudeProcess.groupStatus(foreground, childOf: pid) {
+            case .gone: return nil
+            case .live(let child): return ClaudeProcess.name(child) ?? "a process"
+            case .unknown: return "a process"
+            }
         }
         return terminal.needsConfirmQuit ? "a process" : nil
     }

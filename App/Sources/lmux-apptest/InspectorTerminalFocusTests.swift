@@ -172,9 +172,22 @@ func runInspectorTerminalLaunchFocus() async -> Int32 {
                  protectedAsk["sessionId"] is String && pane.hasPendingAsk &&
                  controller.model.inspectorTab == .terminal && window.firstResponder === right &&
                  stayedInInspector && !sinks.text(pane.id).contains("askheld"))
-    if let protectedID = protectedAsk["sessionId"] as? String { controller.askStore.cancel(sessionID: protectedID) }
+    if let protectedID = protectedAsk["sessionId"] as? String {
+        let host = controller.root.rightInspectorHost
+        controller.root.layoutSubtreeIfNeeded()
+        let y = host.isFlipped ? 19 : host.bounds.height - 19
+        await click(host, at: NSPoint(x: host.bounds.width / 10, y: y))
+        let selectedAsk = await waitFor {
+            controller.model.inspectorTab == .ask &&
+            controller.askStore.activeSession(for: pane.id)?.id == protectedID && right.window == nil
+        }
+        report.check("the pending Ask can be opened manually during protected Inspector input", selectedAsk)
+        controller.askStore.cancel(sessionID: protectedID)
+    }
     controller.setAutomaticSecureInput(false, for: right)
     controller.syncAskStates()
+    let readyForOrdinaryAsk = await waitFor { controller.visibleInspectorTerminal === right }
+    if readyForOrdinaryAsk { window.makeFirstResponder(right) }
 
     let created = createAsk()
     guard let sessionID = created["sessionId"] as? String else {
