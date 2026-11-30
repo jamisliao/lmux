@@ -5,7 +5,9 @@
 #   lmux_isolated_shell DIR
 #     writes DIR/pane-shell (zsh, ZDOTDIR=DIR/zdot whose .zshrc only sets HISTFILE inside DIR,
 #     a plain prompt and Ghostty's shell integration) and exports LMUX_PANE_COMMAND to it,
-#     plus SHELL_SESSIONS_DISABLE=1 (no ~/.zsh_sessions) and HISTFILE for anything else.
+#     plus SHELL_SESSIONS_DISABLE=1 (no ~/.zsh_sessions) and HISTFILE for other shell subprocesses.
+#   lmux_history_write_guard WRAPPER [HISTORY]
+#     creates a wrapper that blocks writes to HISTORY and exports LMUX_TEST_HISTORY_GUARD.
 #   history_stamp
 #     size and mtime of the user's ~/.zsh_history (compare before / after a run).
 
@@ -36,4 +38,21 @@ SH
   export LMUX_PANE_COMMAND="$d/pane-shell" SHELL_SESSIONS_DISABLE=1 HISTFILE="$d/zsh_history"
 }
 
-history_stamp() { stat -f '%z %m' "$HOME/.zsh_history" 2>/dev/null || echo none; }
+# Ghostty starts login(1) before the pane command. Run the guard inside that command.
+lmux_history_write_guard() {
+  local wrapper="$1" history="${2:-$HOME/.zsh_history}" resolved
+  resolved="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$history")" || return
+  cat > "$wrapper" <<'SH'
+#!/bin/sh
+exec /usr/bin/sandbox-exec \
+  -D HISTORY="$LMUX_TEST_HISTORY" -D HISTORY_REAL="$LMUX_TEST_HISTORY_REAL" \
+  -p '(version 1)
+      (allow default)
+      (deny file-write* (literal (param "HISTORY")) (literal (param "HISTORY_REAL")))' "$@"
+SH
+  chmod +x "$wrapper"
+  export LMUX_TEST_HISTORY="$history" LMUX_TEST_HISTORY_REAL="$resolved"
+  export LMUX_TEST_HISTORY_GUARD="$wrapper"
+}
+
+history_stamp() { stat -Lf '%z %m' "$HOME/.zsh_history" 2>/dev/null || echo none; }

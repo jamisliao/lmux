@@ -1,10 +1,10 @@
 ---
 change: session-scoped-hooks
 date: 2026-11-30
-sha: 2abb06b
+sha: 621beb4
 mode: incremental
-round: 7
-base: db091c2
+round: 8
+base: 2abb06b
 findings:
   - { id: F1, severity: CRITICAL, dimension: 3, scenario: "安裝後沒被改過的 shell 啟動檔，解除安裝時還原成安裝前的內容", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:88", fix: "在 App 與 CLI 共用的私有使用者目錄儲存 shell 還原紀錄，保留舊全域 settings 的既有查找路徑，並測試跨 state directory 解除安裝。", status: fixed }
   - { id: F2, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:15", fix: "保留使用者的 Claude 函式，在無法啟用 scoped hook 時阻止清除舊 hook 並提示手動整合方式，加入真實 shell 測試。", status: fixed }
@@ -81,6 +81,59 @@ findings:
   - { id: F73, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:71", fix: "對照主 App 與 status-extras 的視窗記錄，確認物件類型並修正 headless 位置，重跑視窗隔離斷言。", status: fixed }
   - { id: F74, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/imetest.sh:74", fix: "追蹤獨立 IME 測試期間的 shell history 寫入來源，驗證所有測試 shell 使用隔離 history 並重跑原隔離斷言。", status: open }
   - { id: F75, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/perf_budget.py:342", fix: "重測 40 個單 tab pane 在 tab bar 開啟與關閉時的記憶體差，定位超過原 8 MB 預算的原因。", status: fixed }
+  - { id: F76, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:318", fix: "對照完整 App 與獨立 220 次 GPU 重建的分段取樣，找出閒置記憶體成長的條件，並依原 6 MB 門檻重跑完整套件。", status: open }
+  - { id: F77, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:78", fix: "在完整 App 測試各階段追蹤真實 history 變動的時間與寫入程序，並驗證所有測試 shell 使用私有 history 後重跑原斷言。", status: open }
+---
+
+# session-scoped-hooks 第八輪驗證
+
+`2abb06b` 是 `621beb4` 的祖先，本輪採增量審查。兩位獨立代理檢查 App 視窗行為、測試啟動器、IME pane 隔離及效能量測。其餘 hook 行為沿用先前的規格審查。Feature 未修改，略過 `.orig` 比對。自動化測試依計畫完整執行。
+
+**驗證未通過。3 項 CRITICAL、0 項 WARNING，另有 F11 與 F12 兩項既有建議。**
+
+| 面向 | 結果 |
+| --- | --- |
+| Gherkin 品質與覆蓋 | 有 3 個 `@e2e` 與 13 個 `@behavior`。受影響的 App 與 Claude 行為有可執行測試。 |
+| 提案與設計 | 增量審查未發現新增偏差。隔離 shell 使用私有 history，App 的主視窗與通知視窗僅在 headless 啟用 `.transient`。 |
+| 程式碼品質 | 所有 IME 測試 pane 的命令都經過寫入限制，原 history 斷言仍會在檔案變動時拒絕此次執行。獨立審查無新增 CRITICAL。 |
+| 既有文件同步 | 增量內無公開介面變更。F11、F12 沿用先前審查。 |
+
+## 自動化測試
+
+| 檢查 | 結果 |
+| --- | --- |
+| Core、release 打包 | Core 269/269，打包通過。 |
+| 完整 App | GPU 閒置壓力的記憶體斷言和真實 history 斷言失敗。開關 workspace、暫存目錄與視窗隔離通過。 |
+| Headless IME | 功能 870/870，暫存目錄檢查通過。真實 history 斷言失敗。 |
+| 閒置與效能預算 | 1 pane、10 panes 閒置預算通過。效能預算 17/17，tab bar 配對中位差 7.55 MB，history 斷言通過。 |
+| Claude E2E | scoped hooks 9/9、訊息操作 63/63，合計 72/72。 |
+| Beat lint | Schema 與 feature lint 無錯誤。Feature lint 有 13 筆既有 Swift 測試路徑辨識警告。 |
+
+`scripts/test-local.sh` 回傳 1（App、IME），`App/scripts/e2etest.sh` 回傳 0。`scripts/build-docs.py` 在此提交不存在。可見 App 視窗與真實輸入法套件未執行。記錄位於 `/private/tmp/lmux-session-verify-round8.1uXQoA/logs`。
+
+## CRITICAL
+
+- **F74** 持續開放。IME 的真實 history 在執行期間從 855733 增至 855888 bytes。中繼資料監看捕捉到多次變動，在事後開檔抽樣未取得寫入程序。該路徑是一般檔案。 `App/scripts/imetest.sh:86`
+- **F76** 完整 App 的 220 次 GPU 資源釋放與重建，閒置記憶體從 114.0 升至 125.3 MB，增加 11.3 MB，超過 <6 MB 預算。全部畫面重建通過。當時另有不同工作目錄的 App 測試在跑，因果未確認。等兩組已知 App 測試結束後單項重跑，維持原 220 次與 6 MB 門檻，24/24 通過（109.2 → 109.1 MB）。當次有一個顯示器，完整套件的 GPU 階段記錄三個顯示器。完整套件的失敗仍列為 CRITICAL。 `App/Sources/lmux-apptest/GpuIdle.swift:318`
+- **F77** App 完整套件的真實 history 從 855662 增至 855733 bytes，外部與測試子程序的歸因仍未確認。 `App/scripts/apptest.sh:78`
+
+## 審查備註
+
+- 程式碼審查用暫存檔重現一項 WARNING。`history_stamp` 在 history 是符號連結時只比較連結的中繼資料，會漏掉外部程序寫入目標。第八輪的迭代規則不新增 WARNING，本機實際路徑為一般檔案。 `App/scripts/isolated-shell.sh:39`
+- Task 11 的既有提示卡測試有斷言動作文案，未實際點擊並驗證安裝 sheet。提示卡與 sheet 路由未變更，Gherkin 的提示行為仍有覆蓋。 `App/Sources/lmux-apptest/NewUser.swift:625`
+- F11 與 F12 仍是既有建議。共用的 `isolated-shell.sh`、`Controller.swift` 涉及多組測試，有需要時可用 `/beat:verify session-scoped-hooks full` 重審全部相依情境。
+
+第七輪原始驗證有 7 項 CRITICAL，第八輪有 3 項，F74 再現，未達分歧門檻。變更已到第八輪，後續應把 headless history 歸因與 GPU 效能工作拆開追蹤。
+
+## 第八輪補充修正與回測
+
+- 修正 App 與 IME 共用的 `history_stamp`，讓它讀取符號連結目標的中繼資料。暫存檔回歸先重現漏報，修正後可偵測目標被外部寫入。IME 的直接 wrapper 拒絕寫入保護路徑及其解析後目標，私有 history 仍可寫。
+- **F74 持續開放。** 獨立 headless IME 通過 870/870，原本的 history 和暫存目錄斷言均通過。先前的真實 history 寫入程序仍未確認。
+- **F76 持續開放。** 兩次完整 App 的原 220 次斷言都通過。首次取樣為 125.1 → 117.2 MB，最終為 96.8 → 97.2 MB，最終 GPU 階段 24/24。上輪 +11.3 MB 未重現，觸發條件仍未確認。首次另外有背景 workspace 3 MB 門檻失敗，最終 GPU 階段通過該檢查。
+- **F77 持續開放。** 首輪 App 在 `--latency` 階段偵測到 history inode 被替換、檔案縮小。該測試使用 `cat` sink，事後開檔抽樣沒有識別寫入程序。最終完整 App 的 history 大小、inode 與奈秒級修改時間從頭到尾相同。系統層級追蹤仍需要管理員認證。
+- 首次試驗把 `ZDOTDIR` 傳給整個 App 後，Claude 遷移拒絕 fixture。撤回該設定後，Claude hooks 專項與最終完整 App 通過。暫存檔試驗也確認歷程寫入限制會阻止相容性測試所需的 `top` 啟動，因此限制用於 IME 測試命令。
+- Claude E2E 通過 72/72。記錄位於 `/private/tmp/lmux-apply-r8.ZYC5kx/logs` 與 `/private/tmp/lmux-apply-r8.ZYC5kx/final-app/logs`。
+
 ---
 
 # session-scoped-hooks 第七輪驗證

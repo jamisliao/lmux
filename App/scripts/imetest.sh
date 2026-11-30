@@ -23,20 +23,8 @@ trap 'rm -rf "$TMPDIR"' EXIT
 source "$APP_DIR/scripts/isolated-shell.sh"
 HIST0="$(history_stamp)"
 lmux_isolated_shell "$TMPDIR/shell"
-# Apply the write restriction inside each pane, after Ghostty starts its login process.
-export LMUX_IMETEST_HISTORY="$HOME/.zsh_history"
-LMUX_IMETEST_HISTORY_REAL="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$LMUX_IMETEST_HISTORY")"
-export LMUX_IMETEST_HISTORY_REAL
-export LMUX_IMETEST_PANE_WRAPPER="$TMPDIR/ime-pane"
-cat > "$LMUX_IMETEST_PANE_WRAPPER" <<'SH'
-#!/bin/sh
-exec /usr/bin/sandbox-exec \
-  -D HISTORY="$LMUX_IMETEST_HISTORY" -D HISTORY_REAL="$LMUX_IMETEST_HISTORY_REAL" \
-  -p '(version 1)
-      (allow default)
-      (deny file-write* (literal (param "HISTORY")) (literal (param "HISTORY_REAL")))' "$@"
-SH
-chmod +x "$LMUX_IMETEST_PANE_WRAPPER"
+lmux_history_write_guard "$TMPDIR/ime-pane"
+export LMUX_IMETEST_PANE_WRAPPER="$LMUX_TEST_HISTORY_GUARD"
 # Fonts are normally registered from lmux.app/Contents/Resources/Fonts.
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts"
 export LMUX_HEADLESS=1
