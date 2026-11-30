@@ -262,6 +262,48 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
     report.check("confirmed workspace close terminates the Inspector foreground job",
                  nested && stopped && !controller.model.workspaces.contains { $0 === workspace })
 
+    let replacementWorkspace = controller.newWorkspace(program: "/bin/sh")
+    controller.openInspectorTerminal(in: replacementWorkspace, command: "/bin/zsh -fi")
+    if let replacement = replacementWorkspace.inspectorTerminal,
+       let host = replacementWorkspace.focusedPane {
+        replacement.sendText("case $- in *i*) printf 'replacement-%s\\n' interactive;; esac\n")
+        let interactive = await inspectorTerminalWait {
+            replacement.viewportRows().rows.contains { $0.text == "replacement-interactive" } &&
+            replacement.foregroundPID > 0 && host.foregroundPID > 0
+        }
+        let group = replacement.foregroundPID
+        let originalPID = ClaudeProcess.representative(ofGroup: group)
+        if interactive {
+            // Keep zsh from handing the foreground back to login during exec.
+            replacement.sendText("unsetopt monitor; exec /bin/zsh -fc 'zmodload zsh/zselect || exit; printf \"replacement-%s\\n\" ready; zselect -t 3000'\n")
+        }
+        let replaced = interactive ? await inspectorTerminalWait {
+            replacement.viewportRows().rows.contains { $0.text == "replacement-ready" }
+        } : false
+        let sameGroup = group > 0 && replacement.foregroundPID == group && originalPID == group &&
+            ClaudeProcess.representative(ofGroup: group) == originalPID
+        let name = originalPID.flatMap(ClaudeProcess.name)
+        let noChild: Bool
+        if case .gone = ClaudeProcess.groupStatus(group, childOf: group) { noChild = true }
+        else { noChild = false }
+        let confirmationDisabled = !replacement.needsConfirmQuit
+        let fixtureReady = replaced && sameGroup && noChild && confirmationDisabled
+        report.check("a noninteractive shell replaced the Inspector prompt in place without a child job", fixtureReady,
+                     "replacement output=\(replaced), group=\(group), foreground=\(replacement.foregroundPID), " +
+                     "pid=\(originalPID ?? -1), name=\(name ?? "unknown"), no child=\(noChild), " +
+                     "confirmation disabled=\(confirmationDisabled)" + (fixtureReady ? "" : "\n" + replacement.readText(viewportOnly: true)))
+        let process = controller.inspectorTerminalRunningProcess(replacement)
+        report.check("explicit Close detects the live replacement even when Ghostty confirmation is disabled",
+                     fixtureReady && process != nil && process == name, process ?? "no process")
+        controller.requestCloseWorkspaces([replacementWorkspace])
+        report.check("workspace close asks before terminating the replacement shell",
+                     replaced && controller.runningProcess(host) == nil && host.view.overlay.card != nil &&
+                     replacementWorkspace.inspectorTerminal === replacement && replacement.surface != nil)
+        host.view.overlay.card?.confirm.performClick()
+    } else {
+        report.check("created the workspace and Inspector for the replacement case", false)
+    }
+
     let workspaceToQuit = controller.newWorkspace()
     controller.showInspectorTab(.preview)
     controller.openInspectorTerminal(in: workspaceToQuit, command: "/bin/sh")
