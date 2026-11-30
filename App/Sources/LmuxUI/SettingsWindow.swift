@@ -605,26 +605,6 @@ struct GeneralTab: View {
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
-                LabeledContent {
-                    HStack {
-                        switch model.statusLineStatus {
-                        case .notInstalled:
-                            Button("Install") { model.controller?.presentStatusLineSheet(install: true) }
-                        case .installed:
-                            Button("Uninstall") { model.controller?.presentStatusLineSheet(install: false) }
-                            Button("Update") { model.controller?.presentStatusLineSheet(install: true) }
-                        case .stale:
-                            Button("Uninstall") { model.controller?.presentStatusLineSheet(install: false) }
-                            Button("Update") { model.controller?.presentStatusLineSheet(install: true, update: true) }
-                        }
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("StatusLine bridge")
-                        Text(statusLineSubtitle)
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
-                }
                 if model.codexFound {
                     LabeledContent {
                         HStack {
@@ -667,6 +647,26 @@ struct GeneralTab: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("cmux")
                         Text(model.cmuxFound ? "Bring over your theme, fonts, shortcuts and workspaces." : "No cmux setup found on this Mac.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent {
+                    HStack {
+                        switch model.statusLineStatus {
+                        case .notInstalled:
+                            Button("Install") { model.controller?.presentStatusLineSheet(install: true) }
+                        case .installed:
+                            Button("Uninstall") { model.controller?.presentStatusLineSheet(install: false) }
+                            Button("Update") { model.controller?.presentStatusLineSheet(install: true) }
+                        case .stale:
+                            Button("Uninstall") { model.controller?.presentStatusLineSheet(install: false) }
+                            Button("Update") { model.controller?.presentStatusLineSheet(install: true, update: true) }
+                        }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("StatusLine bridge")
+                        Text(statusLineSubtitle)
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }

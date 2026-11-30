@@ -443,8 +443,11 @@ private func agyHooksControlChecks(_ r: Report, c: LmuxController, appMenu: NSMe
     }
     r.check("Install sheet renders the added lmux group in the diff", showsDiff,
             diffLabels.joined(separator: " | "))
+    let pressedCancel = await pressAgyButton("Not Now", in: preview)
+    let dismissed = await waitFor(2) { sheetHost == nil }
     r.check("Dismissing the install sheet leaves existing hooks untouched",
-            await pressAgyButton("Not Now", in: preview) && sheetHost == nil && unchanged())
+            pressedCancel && dismissed && unchanged(),
+            "pressed: \(pressedCancel), dismissed: \(dismissed)")
 
     appMenu.performActionForItem(at: installIndex)
     guard let confirmation = sheetHost, confirmation !== preview else {
