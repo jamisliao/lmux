@@ -67,12 +67,22 @@ final class TranscriptCache: @unchecked Sendable {
         let bytesParsed: Int
         let fullReads: Int
         let telemetry: AgentTelemetrySnapshot
+        var weeklyQuota: CodexRollout.WeeklyQuotaReport?
+        var weeklyQuotaAmbiguityAt: Date?
     }
 
     let queue = DispatchQueue(label: "lmux.transcripts", qos: .userInitiated)
     private var byPane: [String: TranscriptIndex] = [:]  // queue only
     /// Codex panes: their rollout reader (`CodexRollout`, same turn shape).
     private var codexByPane: [String: CodexRollout] = [:]  // queue only
+    private var claudeReads = 0
+    private var codexReads = 0
+
+    func readAttempts() async -> [Int] {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: [self.claudeReads, self.codexReads]) }
+        }
+    }
 
     private func index(_ pane: String, _ path: String) -> TranscriptIndex {
         if let i = byPane[pane], i.url.path == path { return i }
@@ -93,6 +103,7 @@ final class TranscriptCache: @unchecked Sendable {
         if CodexRollout.isRollout(path) { return await codexSnapshot(pane: pane, path: path, withTitle: withCodexTitle) }
         return await withCheckedContinuation { c in
             queue.async {
+                self.claudeReads += 1
                 let idx = self.index(pane, path)
                 let stamp = FileStamp.of(path)
                 guard (try? autoreleasepool { try idx.update() }) != nil else { c.resume(returning: nil); return }
@@ -108,6 +119,7 @@ final class TranscriptCache: @unchecked Sendable {
     func codexSnapshot(pane: String, path: String, withTitle: Bool = false) async -> Snapshot? {
         await withCheckedContinuation { c in
             queue.async {
+                self.codexReads += 1
                 let r = self.rollout(pane, path)
                 let stamp = FileStamp.of(path)
                 guard (try? autoreleasepool { try r.update() }) != nil else { c.resume(returning: nil); return }
@@ -117,7 +129,8 @@ final class TranscriptCache: @unchecked Sendable {
                 }
                 c.resume(returning: Snapshot(turns: r.turns, stamp: stamp, customTitle: nil, aiTitle: title,
                                              bytesParsed: r.bytesParsed, fullReads: r.fullReads,
-                                             telemetry: r.telemetry))
+                                             telemetry: r.telemetry, weeklyQuota: r.weeklyQuota,
+                                             weeklyQuotaAmbiguityAt: r.weeklyQuotaAmbiguityAt))
             }
         }
     }
@@ -355,8 +368,14 @@ extension LmuxController {
         pane.hover.stamp = snap.stamp
         pane.hover.loadedPath = path
         transcriptReads[pane.id] = (snap.bytesParsed, snap.fullReads)
-        if telemetryGen == nil || telemetryGeneration[pane.id, default: 0] == telemetryGen {
+        let currentGeneration = telemetryGeneration[pane.id, default: 0]
+        if self.pane(id: pane.id) === pane, telemetryGen == nil || currentGeneration == telemetryGen {
             model.telemetryStore?.recordSnapshot(snap.telemetry, for: pane.id)
+            if let report = snap.weeklyQuota {
+                let ambiguous = snap.weeklyQuotaAmbiguityAt.map { $0 > pane.hudCodexQuotaSince } == true
+                model.telemetryStore?.recordCodexQuota(report, ambiguous: ambiguous,
+                                                        for: pane, generation: currentGeneration)
+            }
         }
     }
 

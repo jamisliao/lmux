@@ -44,6 +44,8 @@ extension LmuxController {
     func startHookServer() {
         let server = HookSocketServer(path: paths.hookSocket, onEvent: { [weak self] event in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleSocketHook(event) } }
+        }, onStatusLine: { [weak self] message in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleStatusLine(message) } }
         }, onError: { msg in
             // Sizes and parse errors only (HookSocketServer never puts line content in `msg`).
             hookLog.error("hook socket: \(msg, privacy: .private)")
@@ -71,6 +73,20 @@ extension LmuxController {
 
     private func dropSocketHook(_ e: HookEvent) {
         hookLog.notice("hook event dropped: no valid pane token (kind \(e.kind.rawValue, privacy: .private))")
+    }
+
+    func handleStatusLine(_ message: StatusLineMessage) {
+        guard let pane = pane(token: message.token), pane.id == message.paneID,
+              pane.agentKind == .claude, pane.codexReport == nil,
+              let sessionID = message.payload.sessionID, !sessionID.isEmpty,
+              sessionID == pane.claudeSessionID,
+              let boundAt = pane.statusLineBoundAtNanos,
+              message.sentAtNanos >= boundAt else { return }
+        if let pgid = message.origin?.pgid,
+           isNestedClaude(pane, pgid: pgid, ancestorGroups: message.origin?.ancestorGroups ?? []) == true {
+            return
+        }
+        model.telemetryStore?.recordStatusLine(message, boundAtNanos: boundAt)
     }
 
     /// One hook event for the pane named by its LMUX_PANE_ID.
@@ -122,6 +138,8 @@ extension LmuxController {
 
     /// `handleHook` once the event is accepted (and, for a Codex permission request, still pending).
     func processHook(_ pane: Pane, _ e: HookEvent) {
+        if e.isSubagent, let sid = e.sessionID, let bound = pane.claudeSessionID, sid != bound { return }
+        let parentTranscript = pane.transcriptPath
         noteAgentActivity(pane)
         // The header's mode badge follows the main agent's `permission_mode` (every event has it).
         if !e.isSubagent, let m = e.permissionMode, Self.permissionModes.contains(m), pane.permissionMode != m {
@@ -135,7 +153,7 @@ extension LmuxController {
             pane.resumeCommand = nil
             pane.resumeEnvironment = [:]
             pane.claudeEnvironment = [:]
-        } else if let sid = e.sessionID, !sid.isEmpty {
+        } else if !e.isSubagent, let sid = e.sessionID, !sid.isEmpty {
             if sid != pane.claudeSessionID {
                 pane.claudePID = e.claudePID
                 pane.agentKind = e.agent
@@ -146,11 +164,18 @@ extension LmuxController {
         }
         let isNewAgyTurn = !e.isSubagent && e.kind == .preInvocation
             && (pane.agent.state == .idle || pane.agent.state == .done || e.invocationNum == 0)
+        if (!e.isSubagent && e.kind == .userPromptSubmit) || isNewAgyTurn {
+            pane.hudActivityStartedAt = Date()
+            pane.hudActivityEndedAt = nil
+        }
         // A new prompt or session: a pending look for an Esc interrupt is about the old turn.
         if [.userPromptSubmit, .sessionStart, .sessionEnd].contains(e.kind) || isNewAgyTurn { interruptChecks[pane.id] = nil }
         if pane.claudeSessionID != before {
             if e.kind == .sessionStart || before == nil { captureResumeCommand(pane, e) }
             scheduleSave()
+        }
+        if !e.isSubagent {
+            updateStatusLineBinding(for: pane, previousSession: before, event: e)
         }
 
         // Titles, message actions, History.
@@ -265,6 +290,7 @@ extension LmuxController {
             if agent.usageLimitResets != pane.agent.usageLimitResets { pane.usageLimitDeadline = nil }
             pane.agent = agent
         }
+        if e.kind == .subagentStop { loadHUDChildUsage(pane, event: e, parentPath: parentTranscript) }
         // Background tool activity updates the sidebar through observed fields. The existing
         // attention timer can recalculate the later quiet deadline when it next fires.
         if pane.workspace !== model.selected, attentionWork != nil,
@@ -456,7 +482,12 @@ extension LmuxController {
     public func clearStatus(_ pane: Pane) {
         resetTelemetryWork(for: pane)
         model.telemetryStore?.clear(paneID: pane.id)
+        if let previousBoundary = pane.statusLineBoundAtNanos {
+            pane.statusLineBoundAtNanos = max(previousBoundary, clock_gettime_nsec_np(CLOCK_REALTIME))
+        }
         pane.agent = PaneAgent()
+        pane.hudActivityStartedAt = nil
+        pane.hudActivityEndedAt = nil
         pane.failed = false
         pane.alertDetail = nil
         pane.lastTool = nil
@@ -583,6 +614,8 @@ extension LmuxController {
             if was != .working, was != .blocked {
                 // A new turn: the previous one's reply and request are no longer this turn's.
                 pane.codexTurnStartedAt = s.at
+                pane.hudActivityStartedAt = s.at
+                pane.hudActivityEndedAt = nil
                 pane.codexTurnReply = nil
                 pane.codexAsk = nil
                 if pane.failed { pane.failed = false }
@@ -592,7 +625,10 @@ extension LmuxController {
         case .blocked:
             switch s.kind {
             case "question": state = .blocked(.question); message = "Codex has a question"
-            case "auth": state = .blocked(.permission); message = "Codex needs you to sign in"
+            case "auth":
+                state = .blocked(.permission)
+                message = "Codex needs you to sign in"
+                pane.hudCodexQuotaSince = Date()
             default: state = .blocked(.permission); message = pane.codexAsk
             }
         case .done: state = .done
@@ -969,10 +1005,33 @@ extension LmuxController {
     /// nil: can't tell (an older lmux-hook, no pty yet, or a claude from elsewhere).
     func isNestedClaude(_ pane: Pane, _ e: HookEvent) -> Bool? {
         guard let pgid = e.claudePGID else { return nil }
+        return isNestedClaude(pane, pgid: pgid, ancestorGroups: e.claudeAncestorGroups)
+    }
+
+    private func isNestedClaude(_ pane: Pane, pgid: Int32, ancestorGroups: [Int32]) -> Bool? {
         let fg = pane.foregroundPID
         guard fg > 0 else { return nil }
         if pgid == fg { return false }
-        return e.claudeAncestorGroups.contains(fg) ? true : nil
+        return ancestorGroups.contains(fg) ? true : nil
+    }
+
+    private func updateStatusLineBinding(for pane: Pane, previousSession: String?, event: HookEvent) {
+        let boundSession = pane.claudeSessionID
+        let sessionChanged = boundSession != previousSession
+        let restarted = event.kind == .sessionStart && event.source != "compact"
+        let previousBoundary = pane.statusLineBoundAtNanos
+        if sessionChanged || restarted || event.agent != .claude {
+            model.telemetryStore?.clearStatusLine(paneID: pane.id)
+        }
+        if let previousBoundary, sessionChanged, boundSession == nil || event.agent != .claude {
+            pane.statusLineBoundAtNanos = max(previousBoundary, clock_gettime_nsec_np(CLOCK_REALTIME))
+        }
+        guard event.agent == .claude, let boundSession, !boundSession.isEmpty,
+              event.sessionID == boundSession, previousBoundary == nil || sessionChanged || restarted else { return }
+        let startedAt = event.sentAtNanos.flatMap { $0 > 0 ? $0 : nil }
+            ?? clock_gettime_nsec_np(CLOCK_REALTIME)
+        // Hook delivery can race a newer SessionStart or a user clearing the pane.
+        pane.statusLineBoundAtNanos = max(previousBoundary ?? 0, startedAt)
     }
 
     /// `permission_mode` values (Claude Code 2.1; Codex sends default / bypassPermissions / dontAsk).

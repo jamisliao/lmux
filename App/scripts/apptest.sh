@@ -168,6 +168,11 @@ run_liquid_glass_telemetry_suite() {
   LMUX_STATE_DIR="$T/liquid-glass-telemetry" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
     "$BIN/lmux-apptest" --liquid-glass-telemetry 2>/dev/null | filter || status=1
 }
+run_statusline_suite() {
+  mkdir -p "$T/statusline"
+  LMUX_STATE_DIR="$T/statusline" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --statusline 2>/dev/null | filter || status=1
+}
 run_liquid_glass_suite() {
   local swift_tokens="$APP_DIR/Sources/LmuxTokens"
   local swift_ui="$APP_DIR/Sources/LmuxUI"
@@ -187,6 +192,7 @@ run_liquid_glass_suite() {
   LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
     "$BIN/lmux-apptest" --liquid-glass-restore 2>/dev/null | filter || phase_failed $?
   run_liquid_glass_telemetry_suite
+  run_statusline_suite
 }
 if [ "${1:-}" = "--liquid-glass-workbench" ]; then
   mkdir -p "$T/liquid-glass-workbench"
@@ -234,6 +240,10 @@ fi
 
 if [ "${1:-}" = "--liquid-glass-telemetry" ]; then
   run_liquid_glass_telemetry_suite
+  exit $status
+fi
+if [ "${1:-}" = "--statusline" ]; then
+  run_statusline_suite
   exit $status
 fi
 run_contrast_suite() {

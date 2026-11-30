@@ -60,6 +60,23 @@ public enum HooksSetup {
         firstRun || update
     }
 
+    public static func statusLineStatus(settingsPath: String, hookBinary: String) -> StatusLineInstaller.InstallStatus {
+        let text = try? HookInstaller.read(settingsPath)
+        return (try? StatusLineInstaller.status(of: text, currentHookPath: hookBinary)) ?? .notInstalled
+    }
+
+    public static func planStatusLineInstall(settingsPath: String, hookBinary: String) throws -> HookInstaller.Change {
+        try StatusLineInstaller.planInstall(settingsPath: settingsPath, hookPath: hookBinary)
+    }
+
+    public static func planStatusLineUninstall(settingsPath: String) throws -> HookInstaller.Change {
+        try StatusLineInstaller.planUninstall(settingsPath: settingsPath)
+    }
+
+    public static func applyStatusLine(_ change: HookInstaller.Change) throws {
+        try StatusLineInstaller.apply(change)
+    }
+
     /// Unified diff of a planned change (what the sheet shows).
     public static func diff(_ change: HookInstaller.Change) -> String {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-diff-\(UUID().uuidString)")
@@ -272,6 +289,123 @@ extension LmuxController {
     @objc func uninstallCodexHooksMenu(_ sender: Any?) { presentHooksSheet(install: false, agent: .codex) }
     @objc func installAgyHooksMenu(_ sender: Any?) { presentHooksSheet(install: true, agent: .agy) }
     @objc func uninstallAgyHooksMenu(_ sender: Any?) { presentHooksSheet(install: false, agent: .agy) }
+}
+
+extension LmuxController {
+    func presentStatusLineSheet(install: Bool, update: Bool = false) {
+        guard !headless else { return }
+        if install, let hook = paths.hookBinary, HooksSetup.runsFromTemporaryCopy(hook) { presentMoveToApplications(); return }
+        let settings = HooksSetup.settingsPath()
+        let ch: HookInstaller.Change
+        do {
+            if install {
+                guard let hook = paths.hookBinary else { return }
+                ch = try HooksSetup.planStatusLineInstall(settingsPath: settings, hookBinary: hook)
+            } else {
+                ch = try HooksSetup.planStatusLineUninstall(settingsPath: settings)
+            }
+        } catch {
+            let a = NSAlert()
+            a.messageText = "Can’t edit \(settings)"
+            a.informativeText = "\(error)"
+            a.beginSheetModal(for: window)
+            return
+        }
+        guard ch.changed else {
+            let alert = NSAlert()
+            alert.messageText = install ? "StatusLine bridge is already installed" : "No lmux StatusLine bridge to uninstall"
+            alert.beginSheetModal(for: window)
+            return
+        }
+        let sheet = StatusLineSheet.window(install: install, update: update, diff: HooksSetup.diff(ch), settingsPath: settings) { [weak self] confirmed in
+            guard let self, let s = self.window.attachedSheet else { return }
+            self.window.endSheet(s, returnCode: confirmed ? .OK : .cancel)
+        }
+        window.beginSheet(sheet) { [weak self] resp in
+            guard let self else { return }
+            if resp == .OK {
+                do {
+                    do {
+                        try HooksSetup.applyStatusLine(ch)
+                    } catch HookInstaller.InstallError.changedSincePlanned {
+                        guard let hook = self.paths.hookBinary else { throw HookInstaller.InstallError.changedSincePlanned(ch.path) }
+                        let again = install ? try HooksSetup.planStatusLineInstall(settingsPath: ch.path, hookBinary: hook)
+                                            : try HooksSetup.planStatusLineUninstall(settingsPath: ch.path)
+                        try HooksSetup.applyStatusLine(again)
+                    }
+                } catch {
+                    let a = NSAlert()
+                    a.messageText = install ? "Couldn’t install StatusLine bridge" : "Couldn’t uninstall StatusLine bridge"
+                    a.informativeText = "\(error)"
+                    a.alertStyle = .warning
+                    DispatchQueue.main.async { a.beginSheetModal(for: self.window) }
+                }
+            }
+            self.settingsModel?.refreshHooks()
+            self.focusCurrent()
+        }
+    }
+}
+
+private enum StatusLineSheet {
+    @MainActor static func window(install: Bool, update: Bool, diff: String, settingsPath: String,
+                                  done: @escaping (Bool) -> Void) -> NSWindow {
+        let vc = NSHostingController(rootView: StatusLineSheetView(install: install, update: update, diff: diff,
+                                                                   settingsPath: settingsPath, done: done))
+        vc.sizingOptions = .preferredContentSize
+        let w = NSWindow(contentViewController: vc)
+        w.styleMask = [.titled, .fullSizeContentView]
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.backgroundColor = T.Colors.elevatedBackground.nsColor
+        return w
+    }
+}
+
+private struct StatusLineSheetView: View {
+    let install: Bool
+    let update: Bool
+    let diff: String
+    let settingsPath: String
+    let done: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(update ? "Update lmux StatusLine bridge" : install ? "Install lmux StatusLine bridge" : "Uninstall lmux StatusLine bridge?")
+                .font(T.Typography.sheetTitle.font)
+                .foregroundStyle(T.Colors.textPrimary.color)
+            Text(install
+                 ? "Wraps your existing Claude Code statusLine (preserving claude-hud, padding, and refreshInterval) and streams official Context %, cost, and 5h/7d rate limits to lmux."
+                 : "Restores your original statusLine command and settings in \(settingsPath).")
+                .font(T.Typography.sheetBody.font)
+                .foregroundStyle(T.Colors.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView([.vertical, .horizontal]) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(diff.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) { _, line in
+                        Text(line.isEmpty ? " " : String(line))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(T.Colors.textPrimary.color)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(8)
+            }
+            .frame(maxHeight: 200)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(T.Colors.windowBackground.color))
+            HStack(spacing: 8) {
+                Spacer()
+                SheetButton(title: "Cancel", primary: false) { done(false) }
+                    .keyboardShortcut(.cancelAction)
+                SheetButton(title: update ? "Update" : install ? "Install" : "Uninstall", primary: true) { done(true) }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 6)
+        }
+        .padding(22)
+        .frame(width: T.Layout.sheetWidth)
+        .background(T.Colors.elevatedBackground.color)
+    }
 }
 
 // MARK: - Sheet (POLISH.md 12)

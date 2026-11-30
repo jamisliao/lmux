@@ -85,6 +85,7 @@ public final class SettingsModel {
     public var removeAction: LmuxSettings.RemoveAction = .ask
     public var allowExternalSend = false
     public var hooksInstalled = false
+    public var statusLineStatus: StatusLineInstaller.InstallStatus = .notInstalled
     /// Codex CLI: found on this Mac, lmux's hooks installed, and whether Codex trusted them.
     public var codexFound = false
     public var codexHooksInstalled = false
@@ -129,6 +130,8 @@ public final class SettingsModel {
     /// Hooks status for both agents (after an install / uninstall, and when the window opens).
     func refreshHooks() {
         hooksInstalled = HooksSetup.isInstalled(settingsPath: HooksSetup.settingsPath())
+        let hookBin = controller?.paths.hookBinary ?? ""
+        statusLineStatus = HooksSetup.statusLineStatus(settingsPath: HooksSetup.settingsPath(), hookBinary: hookBin)
         codexHooksInstalled = CodexHooksSetup.isInstalled()
         codexFound = codexHooksInstalled || CodexHookInstaller.isInstalled()
         codexTrust = codexHooksInstalled ? CodexHooksSetup.trust() : .notInstalled
@@ -602,6 +605,26 @@ struct GeneralTab: View {
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
+                LabeledContent {
+                    HStack {
+                        switch model.statusLineStatus {
+                        case .notInstalled:
+                            Button("Install") { model.controller?.presentStatusLineSheet(install: true) }
+                        case .installed:
+                            Button("Uninstall") { model.controller?.presentStatusLineSheet(install: false) }
+                            Button("Update") { model.controller?.presentStatusLineSheet(install: true) }
+                        case .stale:
+                            Button("Uninstall") { model.controller?.presentStatusLineSheet(install: false) }
+                            Button("Update") { model.controller?.presentStatusLineSheet(install: true, update: true) }
+                        }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("StatusLine bridge")
+                        Text(statusLineSubtitle)
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
                 if model.codexFound {
                     LabeledContent {
                         HStack {
@@ -660,6 +683,20 @@ struct GeneralTab: View {
                 Text("Everything here is also plain text in \(abbreviateHome(LmuxConfig.configFile.path)) (Ghostty syntax).")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var statusLineSubtitle: String {
+        switch model.statusLineStatus {
+        case .notInstalled:
+            return "Opt-in: stream official Context %, cost, and 5h/7d rate limits (coexists with claude-hud)."
+        case .installed(_, let downstream):
+            if let downstream, !downstream.isEmpty {
+                return "Installed (wrapping existing statusLine)."
+            }
+            return "Installed: streaming official statusLine telemetry."
+        case .stale(_, _):
+            return "Points to another copy of lmux-hook. Click Update to refresh path."
         }
     }
 }

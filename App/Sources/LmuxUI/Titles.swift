@@ -88,6 +88,8 @@ extension LmuxController {
     /// Cancels debounced telemetry/title work and bumps the pane's telemetry epoch so in-flight async reads drop stale snapshots.
     func resetTelemetryWork(for pane: Pane) {
         telemetryGeneration[pane.id, default: 0] &+= 1
+        pane.hudCodexQuotaSince = Date()
+        pane.hudChildReads.removeAll()
         telemetryWork.removeValue(forKey: pane.id)?.cancel()
         titleWork.removeValue(forKey: pane.id)?.cancel()
     }

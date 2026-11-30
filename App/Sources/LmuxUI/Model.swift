@@ -115,9 +115,17 @@ public final class Pane: Identifiable {
         didSet {
             let presentation = AgentPresentation(agent)
             if presentation != agentPresentation { agentPresentation = presentation }
-            if agent.state != oldValue.state { agentStateChanged() }
+            if agent.state != oldValue.state {
+                if hudActivityStartedAt != nil, hudActivityEndedAt == nil,
+                   agent.state == .done || agent.state == .idle { hudActivityEndedAt = Date() }
+                agentStateChanged()
+            }
         }
     }
+    var hudActivityStartedAt: Date?
+    var hudActivityEndedAt: Date?
+    var hudCodexQuotaSince = Date()
+    @ObservationIgnored var hudChildReads: Set<String> = []
     /// Last main-agent tool name while running.
     public var lastTool: String?
     /// Detail text of the last alert (permission message, last reply, error).
@@ -149,7 +157,17 @@ public final class Pane: Identifiable {
     /// that state instead of resetting it.
     @ObservationIgnored var restoredDoneSession: String?
     /// Claude Code (or Codex) session running here (from hook events), for resume on restore.
-    public var claudeSessionID: String?
+    public var claudeSessionID: String? {
+        didSet {
+            if oldValue != claudeSessionID {
+                hudActivityStartedAt = nil
+                hudActivityEndedAt = nil
+                hudCodexQuotaSince = Date()
+                hudChildReads.removeAll()
+            }
+        }
+    }
+    @ObservationIgnored var statusLineBoundAtNanos: UInt64?
     /// Which agent that session belongs to (the hook events say; persisted).
     public var agentKind: AgentKind = .claude
     /// Model identifier reported by hook events before transcript usage arrives.
@@ -533,7 +551,10 @@ public final class Workspace: Identifiable {
     public private(set) var panes: [Pane] = []
     /// Left unattended past the reminder delay (the row's glyph breathes): since when.
     public internal(set) var unattendedSince: Date?
-    public var focusedPane: Pane?
+    public var focusedPane: Pane? {
+        didSet { if let focusedPane, focusedPane.surface != nil { lastHUDTerminal = focusedPane } }
+    }
+    weak var lastHUDTerminal: Pane?
     var inspectorTerminal: SurfaceView?
     var startingDirectory: String?
     /// sidebar 是否展開這個 workspace 的 Tab 子列（beat: sidebar-tab-tree.feature）。存進 layout.json。
