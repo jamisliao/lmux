@@ -77,16 +77,53 @@ extension LmuxController {
         let foreground = terminal.foregroundPID
         if foreground > 0, let pid = ClaudeProcess.representative(ofGroup: foreground) {
             let name = ClaudeProcess.name(pid) ?? "a process"
-            let isSessionShell = ClaudeProcess.shells.contains(name) && foreground == getsid(pid)
-            guard isSessionShell, !terminal.needsConfirmQuit else { return name }
-            // A shell replaced with exec can launch a child in its own foreground group.
+            guard ClaudeProcess.shells.contains(name), !terminal.needsConfirmQuit,
+                  isInspectorSessionShell(pid, foreground: foreground) else { return name }
+            // A shell can run a child in its own foreground group when job control is off.
             switch ClaudeProcess.groupStatus(foreground, childOf: pid) {
-            case .gone: return nil
+            case .gone: return isInteractiveInspectorShell(pid, name: name) ? nil : name
             case .live(let child): return ClaudeProcess.name(child) ?? "a process"
             case .unknown: return "a process"
             }
         }
         return terminal.needsConfirmQuit ? "a process" : nil
+    }
+
+    private func isInteractiveInspectorShell(_ pid: pid_t, name: String) -> Bool {
+        // An exec can preserve the session and process group. Only recognize the
+        // Inspector's interactive launch arguments, including Ghostty integration.
+        guard let argv = ClaudeProcess.arguments(pid), let argv0 = argv.first else { return false }
+        let executable = argv0.hasPrefix("-") ? String(argv0.dropFirst()) : argv0
+        guard ClaudeProcess.shells.contains((executable as NSString).lastPathComponent), name != "login" else { return false }
+        switch argv.dropFirst() {
+        case ["-i"]: return true
+        case ["--posix", "-i"]: return name == "bash"
+        case ["--execute", "use ghostty *", "-i"]: return name == "nu"
+        default: return false
+        }
+    }
+
+    private func isInspectorSessionShell(_ pid: pid_t, foreground: pid_t) -> Bool {
+        let session = getsid(pid)
+        if foreground == session { return true }
+        // Ghostty's macOS login wrapper leads the session. The interactive shell can
+        // lead a separate group, but a nested shell job is not a direct child of login.
+        guard pid == foreground, session > 0 else { return false }
+        var shell = proc_bsdinfo()
+        let shellSize = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &shell, shellSize) == shellSize,
+              shell.pbi_ppid == UInt32(session) else { return false }
+
+        // The login process can have different credentials, so proc_name may not see it.
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, session]
+        var leader = kinfo_proc()
+        let leaderSize = MemoryLayout<kinfo_proc>.size
+        var size = leaderSize
+        guard sysctl(&mib, UInt32(mib.count), &leader, &size, nil, 0) == 0,
+              size == leaderSize else { return false }
+        return withUnsafeBytes(of: &leader.kp_proc.p_comm) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) == "login"
+        }
     }
 
     func requestCloseInspectorTerminal(_ terminal: SurfaceView) {
