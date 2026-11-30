@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import LmuxHooks
 import LmuxTerminal
 import LmuxTranscript
@@ -9,6 +10,35 @@ private let hookLog = Logger(subsystem: "dev.lmux.app", category: "hooks")
 
 // Agent awareness (R13-R15): hook events -> PaneAgent per pane -> sidebar,
 // ring, unread, and the single notification path.
+
+/// Non-blocking kqueue probe for `execve` on a pid so cached foreground argv cannot race async dispatch.
+final class ProcExecProbe {
+    private var fd: Int32
+
+    init?(pid: pid_t) {
+        let q = kqueue()
+        guard q >= 0 else { return nil }
+        var ch = kevent64_s(ident: UInt64(pid), filter: Int16(EVFILT_PROC),
+                            flags: UInt16(EV_ADD | EV_ONESHOT),
+                            fflags: UInt32(NOTE_EXEC), data: 0, udata: 0, ext: (0, 0))
+        guard kevent64(q, &ch, 1, nil, 0, 0, nil) == 0 else {
+            close(q)
+            return nil
+        }
+        self.fd = q
+    }
+
+    deinit {
+        if fd >= 0 { close(fd) }
+    }
+
+    func didExec() -> Bool {
+        guard fd >= 0 else { return false }
+        var ev = kevent64_s()
+        var ts = timespec(tv_sec: 0, tv_nsec: 0)
+        return kevent64(fd, nil, 0, &ev, 1, 0, &ts) > 0
+    }
+}
 
 extension LmuxController {
     func startHookServer() {
@@ -117,8 +147,10 @@ extension LmuxController {
             if let tp = e.transcriptPath, !tp.isEmpty, tp != pane.transcriptPath { pane.transcriptPath = tp }
             if pane.claudePID == nil { pane.claudePID = e.claudePID }
         }
+        let isNewAgyTurn = !e.isSubagent && e.kind == .preInvocation
+            && (pane.agent.state == .idle || pane.agent.state == .done || e.invocationNum == 0)
         // A new prompt or session: a pending look for an Esc interrupt is about the old turn.
-        if [.userPromptSubmit, .sessionStart, .sessionEnd].contains(e.kind) { interruptChecks[pane.id] = nil }
+        if [.userPromptSubmit, .sessionStart, .sessionEnd].contains(e.kind) || isNewAgyTurn { interruptChecks[pane.id] = nil }
         if pane.claudeSessionID != before {
             if e.kind == .sessionStart || before == nil { captureResumeCommand(pane, e) }
             scheduleSave()
@@ -141,6 +173,11 @@ extension LmuxController {
             pane.promptAt = ProcessInfo.processInfo.systemUptime
             promptSubmitted(pane, prompt: e.prompt)
             attended(pane)
+        case .preInvocation:
+            if isNewAgyTurn {
+                pane.promptAt = ProcessInfo.processInfo.systemUptime
+                attended(pane)
+            }
         case .stop where !e.isSubagent:
             pane.lastReply = e.lastAssistantMessage
             pane.lastReplyAt = ProcessInfo.processInfo.systemUptime
@@ -166,7 +203,7 @@ extension LmuxController {
                 includeHunks: model.inspectorVisible && model.inspectorTab == .diff
             )
         }
-        if [.sessionStart, .userPromptSubmit, .postToolUse, .postToolUseFailure, .stop].contains(e.kind) {
+        if [.sessionStart, .userPromptSubmit, .preInvocation, .postToolUse, .postToolUseFailure, .stop].contains(e.kind) {
             scheduleTelemetryRefresh(pane, delay: e.kind == .stop ? 0.05 : 0.2)
         }
         if pane.workspace === model.selected { scheduleOverlayRefresh(pane, delay: 0.25) }
@@ -182,7 +219,7 @@ extension LmuxController {
         // 壓縮結束（SessionStart(compact) 或 PostCompact）：回合中的自動壓縮之後 Claude 可能還沒呼叫工具，別讓它一直顯示 Compacting。
         if e.kind == .postCompact || (e.kind == .sessionStart && e.source == "compact"), !e.isSubagent,
            pane.lastTool == "Compacting" { pane.lastTool = nil }
-        if e.kind == .userPromptSubmit {
+        if e.kind == .userPromptSubmit || isNewAgyTurn {
             if pane.failed { pane.failed = false }
             if pane.lastTool != nil { pane.lastTool = nil }
             if pane.alertDetail != nil { pane.alertDetail = nil }
@@ -205,7 +242,7 @@ extension LmuxController {
                 }
             case .permissionRequest:
                 pane.codexAsk = e.toolName.map { "Permission: \($0)" }
-                if pane.needsInput, pane.alertDetail == Self.describe(.permission) { pane.alertDetail = pane.codexAsk }
+                if pane.needsInput, pane.alertDetail == Self.describe(.permission, agent: pane.agentKind) { pane.alertDetail = pane.codexAsk }
             case .subagentStart, .subagentStop:
                 // The count only (subagent events never change the state).
                 var agent = pane.agent
@@ -246,6 +283,9 @@ extension LmuxController {
         "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch",
         "TodoRead", "TodoWrite", "TaskOutput", "TaskList", "TaskGet",
         "AskUserQuestion", "NotebookRead",
+        "read_file", "view_file", "list_dir", "find_by_name",
+        "grep_search", "search_web", "read_url_content", "list_permissions",
+        "ask_question", "ask_permission",
     ]
 
     static func shouldRefreshGitAfterTool(_ toolName: String?) -> Bool {
@@ -259,7 +299,7 @@ extension LmuxController {
             switch alert {
             case .needsInput(let reason, let message):
                 pane.failed = false
-                pane.alertDetail = message ?? Self.describe(reason)
+                pane.alertDetail = message ?? Self.describe(reason, agent: pane.agentKind)
             case .done(let last):
                 pane.failed = false
                 pane.alertDetail = last.flatMap(Self.firstLine)
@@ -281,7 +321,7 @@ extension LmuxController {
                 message: pane.alertDetail ?? pane.display.label, kind: kind, read: focused))
         }
         if let n = t?.notify {
-            notifier.post(title: pane.workspace?.title ?? "lmux", body: Self.body(n), paneID: pane.id,
+            notifier.post(title: pane.workspace?.title ?? "lmux", body: Self.body(n, agent: pane.agentKind), paneID: pane.id,
                           kind: Self.kind(n))
         }
         schedulePaneChrome(pane)
@@ -302,12 +342,13 @@ extension LmuxController {
         chromeScheduled = false
         let ids = chromePending
         chromePending = []
+        let inspectorFocused = inspectorTerminalHasFocus
         let active = isAppActive
         let sel = model.selected
         var shown = false
         for id in ids {
             guard let p = pane(id: id), let ws = p.workspace else { continue }
-            let focused = ws === sel && ws.focusedPane === p
+            let focused = !inspectorFocused && ws === sel && ws.focusedPane === p
             if p.isFocused != focused { p.isFocused = focused }
             if focused && active && p.unread > 0 { p.unread = 0 }
             if ws === sel {
@@ -368,7 +409,7 @@ extension LmuxController {
     /// waits for a usage limit: Claude sits at its prompt then (`✳`), and the wait isn't stopped by a key.
     func interruptKeyPressed(_ pane: Pane, esc: Bool = true) {
         if esc { pane.lastEscKey = Date() }
-        guard pane.runsClaude, !pane.runsCodex, pane.agent.state == .running, pane.agent.usageLimitResets == nil,
+        guard pane.agentKind == .claude, pane.runsClaude, pane.agent.state == .running, pane.agent.usageLimitResets == nil,
               let path = pane.transcriptPath, TranscriptPath.isClaudeTranscript(path) else { return }
         let token = UUID()
         interruptChecks[pane.id] = token
@@ -450,7 +491,11 @@ extension LmuxController {
         // Allowlisted names only (lmux-hook filters too; never trust the wire for this).
         if e.claudePID != nil { pane.claudeEnvironment = e.claudeEnvironment.filter { HookClient.replayable($0.key) } }
         pane.resumeEnvironment = pane.claudeEnvironment
-        if pane.agentKind == .codex { return captureCodexResumeCommand(pane, e, sessionID: sid) }
+        switch pane.agentKind {
+        case .codex: return captureCodexResumeCommand(pane, e, sessionID: sid)
+        case .agy: return captureAgyResumeCommand(pane, e, sessionID: sid)
+        case .claude: break
+        }
         let p = e.claudePID ?? ClaudeProcess.representative(ofGroup: pane.foregroundPID)
         guard let cl = p.flatMap(ClaudeProcess.commandLine), let executable = cl.argv.firstIndex(where: {
             ($0 as NSString).lastPathComponent == "claude" || $0.hasSuffix("/cli.js") || $0.hasSuffix("/cli.mjs")
@@ -678,24 +723,43 @@ extension LmuxController {
         return false
     }
 
+    func invalidateProgramArgv(_ pane: Pane) {
+        pane.programArgvWatch?.cancel()
+        pane.programArgvWatch = nil
+        pane.programArgvExec = nil
+        pane.programArgv = nil
+    }
+
     /// The foreground job's argv, looked up once per job. Looked at again when its leader execs
     /// (kqueue, no polling: a shell in front may be one that just forked the next job and hasn't
     /// exec'd it yet, the group is the job's already) and at a title change.
     func foregroundArgv(_ pane: Pane, _ fg: pid_t) -> [String]? {
-        if let c = pane.programArgv, c.group == fg { return c.argv }
+        if let c = pane.programArgv, c.group == fg {
+            if pane.programArgvExec?.didExec() == true {
+                invalidateProgramArgv(pane)
+            } else {
+                return c.argv
+            }
+        }
         argvLookups += 1
-        guard let pid = ClaudeProcess.representative(ofGroup: fg),
-              let argv = ClaudeProcess.commandLine(pid)?.argv else { return nil }
-        pane.programArgvWatch?.cancel()
+        guard let pid = ClaudeProcess.representative(ofGroup: fg) else { return nil }
+        invalidateProgramArgv(pane)
+        // Register exec/exit watchers before reading argv so an execve cannot slip between read and watch.
+        let probe = ProcExecProbe(pid: pid)
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: [.exec, .exit], queue: .main)
-        src.setEventHandler { [weak pane, weak src] in
+        src.setEventHandler { [weak self, weak pane, weak src] in
             src?.cancel()
-            if let pane, pane.programArgv?.group == fg { pane.programArgv = nil }
+            if let pane, pane.programArgv?.group == fg { self?.invalidateProgramArgv(pane) }
         }
         src.resume()
         pane.programArgvWatch = src
+        pane.programArgvExec = probe
+        guard let argv = ClaudeProcess.commandLine(pid)?.argv else {
+            invalidateProgramArgv(pane)
+            return nil
+        }
         pane.programArgv = (fg, argv)
-        if !ClaudeProcess.alive(pid) { src.cancel(); pane.programArgv = nil }  // (gone already: no event comes)
+        if !ClaudeProcess.alive(pid) { invalidateProgramArgv(pane) }  // (gone already: no event comes)
         return argv
     }
 
@@ -707,34 +771,40 @@ extension LmuxController {
         let exited: () -> Void = { [weak self, weak pane, weak src] in
             guard let src, !src.isCancelled else { return }  // (once: a dead pid can also get the event)
             src.cancel()
-            DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane, weak src] in
-                MainActor.assumeIsolated {
-                    guard let self, let pane, let src, self.pane(id: pane.id) === pane,
-                          pane.programGroup == group, pane.programExitWatch === src else { return }
-                    self.reporterExited(pane, group: group)
-                }
-            }
+            guard let self, let pane else { return }
+            self.reconcileReporterExit(pane, group: group, source: src, after: self.reporterExitGrace)
         }
         src.setEventHandler(handler: exited)
-        pane.programExitWatch = src
+        // Registration is asynchronous. The member might have gone before the kernel watch was installed.
         src.setRegistrationHandler {
-            if !ClaudeProcess.isLiveMember(member, ofGroup: group) { exited() }
+            switch ClaudeProcess.groupStatus(group, preferring: member) {
+            case .gone: exited()
+            case .live(let current) where current != member: exited()
+            default: break
+            }
         }
+        pane.programExitWatch = src
         src.resume()
     }
 
-    /// If another member outlives the leader, use its exit event to check the group again.
-    /// Once the group is gone, its last words still count until the next title change.
-    private func reporterExited(_ pane: Pane, group: pid_t) {
-        guard let app = pane.programApp else { return }
-        switch ClaudeProcess.groupStatus(group) {
-        case .live(let member):
-            watchReporterExit(pane, group: group, member: member)
-        case .gone:
-            clearExitedProgramReport(pane)
-            pane.lastWords = (app, group)
-        case .unknown:
-            break
+    /// The reporter exited (a moment ago): gone as below, but its last words still count once
+    /// until the next title change (a big burst of output can still be in the pty).
+    private func reconcileReporterExit(_ pane: Pane, group: pid_t, source: DispatchSourceProcess,
+                                       after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak pane, weak source] in
+            guard let self, let pane, let source, self.pane(id: pane.id) === pane,
+                  pane.programGroup == group, pane.programExitWatch === source,
+                  let app = pane.programApp else { return }
+            switch ClaudeProcess.groupStatus(group) {
+            case .live(let member):
+                self.watchReporterExit(pane, group: group, member: member)
+            case .gone:
+                self.clearExitedProgramReport(pane)
+                pane.lastWords = (app, group)
+            case .unknown:
+                // Retry only after an inconclusive snapshot, backing off to avoid busy polling.
+                self.reconcileReporterExit(pane, group: group, source: source, after: min(max(delay * 2, 0.25), 2))
+            }
         }
     }
 
@@ -909,11 +979,11 @@ extension LmuxController {
     /// `permission_mode` values (Claude Code 2.1; Codex sends default / bypassPermissions / dontAsk).
     static let permissionModes: Set<String> = ["default", "plan", "acceptEdits", "auto", "bypassPermissions", "dontAsk"]
 
-    static func describe(_ r: NeedsInputReason) -> String {
+    static func describe(_ r: NeedsInputReason, agent: AgentKind = .claude) -> String {
         switch r {
         case .permission: return "Permission"
         case .elicitation: return "Question from an MCP server"
-        case .question: return "Claude has a question"
+        case .question: return "\(agent.displayName) has a question"
         case .planApproval: return "Plan ready for review"
         }
     }
@@ -922,9 +992,9 @@ extension LmuxController {
         s.split(whereSeparator: \.isNewline).first.map { String($0.prefix(200)) }
     }
 
-    static func body(_ a: AgentAlert) -> String {
+    static func body(_ a: AgentAlert, agent: AgentKind = .claude) -> String {
         switch a {
-        case .needsInput(let r, let m): return "Needs input · " + (m ?? describe(r))
+        case .needsInput(let r, let m): return "Needs input · " + (m ?? describe(r, agent: agent))
         case .done(let last): return "Done" + (last.flatMap(firstLine).map { " · " + $0 } ?? "")
         case .failed(let type): return "Failed" + (type.map { " · " + $0 } ?? "")
         }

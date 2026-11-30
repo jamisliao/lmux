@@ -23,7 +23,7 @@ enum KC {
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
         "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32,
         "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
-        "1": 18, "2": 19, "3": 20, "4": 21, "[": 33, "]": 30,
+        "1": 18, "2": 19, "3": 20, "4": 21, "[": 33, "]": 30, " ": 49,
     ]
 }
 
@@ -114,7 +114,7 @@ func dispatchKey(_ ev: NSEvent, window: NSWindow) {
     window.sendEvent(e)
 }
 
-/// Type plain lowercase text / digits.
+/// Type plain lowercase text, spaces, or digits.
 @MainActor
 func type(_ text: String, window: NSWindow) async {
     for c in text {
@@ -133,10 +133,11 @@ func type(_ text: String, window: NSWindow) async {
 
 /// A shortcut such as ⌘D (`cmd("d")`) or ⇧⌘D (`cmd("d", shift: true)`).
 @MainActor
-func cmd(_ c: Character, shift: Bool = false, option: Bool = false, window: NSWindow) async {
+func cmd(_ c: Character, shift: Bool = false, option: Bool = false, control: Bool = false, window: NSWindow) async {
     var mods: NSEvent.ModifierFlags = [.command]
     if shift { mods.insert(.shift) }
     if option { mods.insert(.option) }
+    if control { mods.insert(.control) }
     let ts = ProcessInfo.processInfo.systemUptime
     let s = String(c)
     let chars = shift ? s.uppercased() : s
@@ -168,7 +169,8 @@ enum MouseQueue {
 
 /// Click at a point given in `view`'s coordinates.
 @MainActor
-func click(_ view: NSView, at p: NSPoint, dragTo: NSPoint? = nil, modifiers: NSEvent.ModifierFlags = []) async {
+func click(_ view: NSView, at p: NSPoint, dragTo: NSPoint? = nil, modifiers: NSEvent.ModifierFlags = [],
+           clickCount: Int = 1, settleMs: Int = 150) async {
     guard let window = view.window else { return }
     // What's on screen first: a state change just made (a toggle, a new selection) re-renders
     // SwiftUI on a later runloop turn, and a press landing before that frame went to views being
@@ -180,25 +182,33 @@ func click(_ view: NSView, at p: NSPoint, dragTo: NSPoint? = nil, modifiers: NSE
     var seq: [(NSEvent.EventType, NSPoint)] = [(.leftMouseDown, start)]
     if let d = dragTo { seq.append((.leftMouseDragged, view.convert(d, to: nil))) }
     seq.append((.leftMouseUp, dragTo.map { view.convert($0, to: nil) } ?? start))
-    var downAt = 0.0
-    for (type, loc) in seq {
-        let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: modifiers,
-                                   timestamp: ProcessInfo.processInfo.systemUptime,
-                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                                   clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
-        if type == .leftMouseDown { downAt = e.timestamp } else if type == .leftMouseUp { MouseQueue.lastPressMs = (e.timestamp - downAt) * 1000 }
-        if let ev = SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
-                                              drop: MouseQueue.simulateDrop) {
-            window.sendEvent(ev)
-        } else {
-            // The queue didn't hand our event back (seen with the display asleep / screen
-            // locked): route it the way NSApplication would, so the click is never lost silently.
-            MouseQueue.misses += 1
-            window.sendEvent(e)
+    let beganAt = ProcessInfo.processInfo.systemUptime
+    for index in 0..<clickCount {
+        var downAt = 0.0
+        for (offset, event) in seq.enumerated() {
+            let (type, loc) = event
+            // A queued double-click was made at the event timestamps, even if the run loop
+            // could not deliver all four events promptly.
+            let timestamp = clickCount == 1 ? ProcessInfo.processInfo.systemUptime
+                : beganAt + Double(index * seq.count + offset) * 0.015
+            let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: modifiers,
+                                       timestamp: timestamp,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: index,
+                                       clickCount: index + 1, pressure: type == .leftMouseUp ? 0 : 1)!
+            if type == .leftMouseDown { downAt = e.timestamp } else if type == .leftMouseUp { MouseQueue.lastPressMs = (e.timestamp - downAt) * 1000 }
+            if let ev = SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
+                                                  drop: MouseQueue.simulateDrop) {
+                window.sendEvent(ev)
+            } else {
+                // The queue didn't hand our event back (seen with the display asleep / screen
+                // locked): route it the way NSApplication would, so the click is never lost silently.
+                MouseQueue.misses += 1
+                window.sendEvent(e)
+            }
+            if type != .leftMouseUp { await sleepMs(30) }
         }
-        await sleepMs(30)
     }
-    await sleepMs(120)
+    await sleepMs(settleMs)
 }
 
 /// Pane output sinks: every pane runs `sink.sh`, which writes what the pty

@@ -43,12 +43,14 @@ public struct LayoutFile: Codable, Equatable {
         /// The split-zoomed pane (⇧⌘↩), if any; absent in layouts older lmux wrote.
         public var zoomedPane: String?
         /// sidebar 展開了這個 workspace 的 Tab 子列（beat: sidebar-tab-tree.feature）。收合時不存；舊檔沒有這個欄位。
+        public var startingDirectory: String?
         public var tabsExpanded: Bool?
         public var root: NodeState
 
         public init(id: String, customTitle: String?, accent: Int, focusedPane: String?, zoomedPane: String? = nil,
-                    tabsExpanded: Bool? = nil, root: NodeState) {
+                    tabsExpanded: Bool? = nil, startingDirectory: String? = nil, root: NodeState) {
             self.id = id; self.customTitle = customTitle; self.accent = accent; self.focusedPane = focusedPane
+            self.startingDirectory = startingDirectory
             self.zoomedPane = zoomedPane; self.tabsExpanded = tabsExpanded; self.root = root
         }
 
@@ -60,6 +62,7 @@ public struct LayoutFile: Codable, Equatable {
             focusedPane = try c.decodeIfPresent(String.self, forKey: .focusedPane)
             zoomedPane = try c.decodeIfPresent(String.self, forKey: .zoomedPane)
             tabsExpanded = try c.decodeIfPresent(Bool.self, forKey: .tabsExpanded)
+            startingDirectory = try c.decodeIfPresent(String.self, forKey: .startingDirectory)
             root = try c.decode(NodeState.self, forKey: .root)
         }
     }
@@ -174,7 +177,7 @@ extension LmuxController {
             let zoomed = ws.zoomedPane?.surface != nil ? ws.zoomedPane?.id : nil
             return .init(id: ws.id, customTitle: ws.customTitle, accent: ws.accent,
                          focusedPane: focused, zoomedPane: zoomed,
-                         tabsExpanded: ws.tabsExpanded ? true : nil, root: root)
+                         tabsExpanded: ws.tabsExpanded ? true : nil, startingDirectory: ws.startingDirectory, root: root)
         }
         f.selected = f.workspaces.contains { $0.id == model.selectedID } ? model.selectedID : f.workspaces.first?.id
         f.sidebarVisible = model.sidebarVisible
@@ -231,14 +234,19 @@ extension LmuxController {
     static func resumeCommand(_ session: String?, saved: String? = nil, agent: AgentKind = .claude) -> String? {
         guard let s = session, ClaudeCommand.isSessionID(s), let saved else { return nil }
         let argv = ClaudeCommand.hasControlCharacter(saved) ? nil : ClaudeCommand.shellWords(saved)
-        if agent == .codex {
+        switch agent {
+        case .codex:
             let ok = argv.map { CodexCommand.isResume($0, session: s) } ?? false
             return " " + CodexCommand.resume(argv: ok ? argv : nil, sessionID: s, inherited: [:]) + "\n"
+        case .agy:
+            let ok = argv.map { AgyCommand.isResume($0, session: s) } ?? false
+            return " " + AgyCommand.resume(argv: ok ? argv : nil, sessionID: s, inherited: [:]) + "\n"
+        case .claude:
+            if let argv, argv.suffix(2) == ["--resume", s], let exe = argv.first, !exe.contains("=") {
+                return " " + ClaudeCommand.resume(argv: argv, sessionID: s, inherited: [:]) + "\n"
+            }
+            return " claude --resume \(s)\n"
         }
-        if let argv, argv.suffix(2) == ["--resume", s], let exe = argv.first, !exe.contains("=") {
-            return " " + ClaudeCommand.resume(argv: argv, sessionID: s, inherited: [:]) + "\n"
-        }
-        return " claude --resume \(s)\n"
     }
 
     /// Returns false when there was nothing (valid) to restore.
@@ -276,7 +284,7 @@ extension LmuxController {
             // Checked whole first: a split that fails half way would leave its first pane's shell
             // running unseen.
             guard Self.isWellFormed(w.root), let root = buildNode(w.root) else { dropped = true; continue }
-            let ws = Workspace(id: w.id, accent: w.accent, root: root)
+            let ws = Workspace(id: w.id, accent: w.accent, root: root, startingDirectory: w.startingDirectory)
             ws.customTitle = w.customTitle
             ws.tabsExpanded = w.tabsExpanded ?? false
             if let f = w.focusedPane, let p = ws.panes.first(where: { $0.id == f }) { ws.focusedPane = p }
@@ -336,6 +344,15 @@ extension LmuxController {
         // only a hook (SessionStart) would bring back (none without hooks: an import, untrusted Codex).
         if let session { markRelaunching(restored, session) }
         restored.agentKind = agent
+        if agent == .codex, input != nil {
+            // Restored Codex runs silently when shells/hooks don't update the window title; still arm the trust hint once.
+            DispatchQueue.main.async { [weak self, weak restored] in
+                MainActor.assumeIsolated {
+                    guard let self, let restored, self.pane(id: restored.id) === restored else { return }
+                    self.noticeCodexStarting(restored, title: "codex", launchRetries: 4)
+                }
+            }
+        }
         restored.resumeCommand = session == nil ? nil : p.resumeCommand
         restored.resumeEnvironment = env
         restored.transcriptPath = session == nil ? nil : p.transcriptPath.flatMap { TranscriptPath.isValid($0) ? $0 : nil }

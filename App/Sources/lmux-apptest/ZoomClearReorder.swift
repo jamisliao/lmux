@@ -236,6 +236,9 @@ func runZoomClearReorder() async -> Int32 {
     _ = await stageWorkspaces(c, ["A", "B", "C", "D", "E"])
     // The same process at rest before any drag, to read "after a drag" against (the runners' idle differs).
     await sleepMs(500)
+    // The debounced layout save does one-off JSON and disk work outside steady-state idle.
+    r.check("before any drag, the layout save completed before measuring idle",
+            await waitFor(3) { c.saveWork == nil })
     let beforeDrags = await idleCost(4)
     print(String(format: "INFO  [sidebar drag] before any drag: idle CPU %.2f%% over 4s, CVDisplayLink: %@", beforeDrags.cpu, beforeDrags.links.text))
     let past = NSPoint(x: rowPoint(c, 4).x, y: rowPoint(c, 4).y + 400)
@@ -288,6 +291,8 @@ func runZoomClearReorder() async -> Int32 {
     r.check("dropping in the original slot does not publish a workspace order change", !orderChange.fired)
     // The drop's spring settles and nothing keeps running: no per-frame work once the drag is over.
     await sleepMs(500)
+    r.check("after the drops, the layout save completed before measuring idle",
+            await waitFor(3) { c.saveWork == nil })
     let after = await idleCost(4)
     print(String(format: "INFO  [sidebar drag] after drops and Esc: idle CPU %.2f%% over 4s, CVDisplayLink: %@", after.cpu, after.links.text))
     // Against the same process before any drag: on CI its rest alone read 1.37% (after: 0.74%).

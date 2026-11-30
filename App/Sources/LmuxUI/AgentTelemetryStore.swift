@@ -14,6 +14,8 @@ public struct PaneTelemetryDisplay: Equatable {
     public var contextPercent: Double
     public var toolCalls: [ToolCallEntry]
     public var isActiveAgent: Bool
+    public var agentDisplay: AgentDisplay
+    public var agentKind: AgentKind?
 
     public init(model: String? = nil,
                 turnCount: Int = 0,
@@ -25,7 +27,9 @@ public struct PaneTelemetryDisplay: Equatable {
                 estimatedCostUSD: Double? = nil,
                 contextPercent: Double = 0,
                 toolCalls: [ToolCallEntry] = [],
-                isActiveAgent: Bool = false) {
+                isActiveAgent: Bool = false,
+                agentDisplay: AgentDisplay = .idle,
+                agentKind: AgentKind? = nil) {
         self.model = model
         self.turnCount = turnCount
         self.contextUsedTokens = contextUsedTokens
@@ -37,6 +41,8 @@ public struct PaneTelemetryDisplay: Equatable {
         self.contextPercent = contextPercent
         self.toolCalls = toolCalls
         self.isActiveAgent = isActiveAgent
+        self.agentDisplay = agentDisplay
+        self.agentKind = agentKind
     }
 }
 
@@ -51,7 +57,13 @@ public final class AgentTelemetryStore {
         let snap = snapshotsByPane[pane.id] ?? AgentTelemetrySnapshot()
         let toolStream = pane.agent.toolStream
         let hasLiveAgent = pane.agent.state != .idle || pane.runsClaude || pane.codexReport != nil
-        let model = snap.model ?? pane.hookModel ?? (hasLiveAgent ? (pane.agentKind == .codex ? "codex" : "claude") : nil)
+        let fallbackLabel: String
+        switch pane.agentKind {
+        case .claude: fallbackLabel = "claude"
+        case .codex: fallbackLabel = "codex"
+        case .agy: fallbackLabel = "antigravity"
+        }
+        let model = snap.model ?? pane.hookModel ?? (hasLiveAgent ? fallbackLabel : nil)
         let contextLimit = snap.model != nil || snap.hasReportedContextLimit
             ? snap.contextLimitTokens : ModelPricing.contextLimit(for: model)
         let contextPercent = contextLimit > 0 ? Double(snap.contextUsedTokens) / Double(contextLimit) : 0
@@ -69,7 +81,9 @@ public final class AgentTelemetryStore {
             estimatedCostUSD: snap.estimatedCostUSD,
             contextPercent: contextPercent,
             toolCalls: toolStream.entries,
-            isActiveAgent: isActive
+            isActiveAgent: isActive,
+            agentDisplay: pane.display,
+            agentKind: pane.agentKind
         )
     }
 

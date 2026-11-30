@@ -517,7 +517,8 @@ public enum CmuxImport {
                 n.leafPanes.contains { $0.id == id } || (n.children ?? []).contains { has($0, id) }
             }
             let focused = (w["focusedPanelId"] as? String).map { "cmux-" + $0 }.flatMap { has(root, $0) ? $0 : nil }
-            p.workspaces.append(LayoutFile.WorkspaceState(id: "cmux-" + wid, customTitle: title, accent: accent, focusedPane: focused, root: root))
+            p.workspaces.append(LayoutFile.WorkspaceState(id: "cmux-" + wid, customTitle: title, accent: accent, focusedPane: focused,
+                                                            startingDirectory: cwd, root: root))
             if wasSelected { p.selectedWorkspace = "cmux-" + wid }
         }
         let kindNames = ["browser": "browser", "markdown": "Markdown"]
@@ -664,7 +665,7 @@ extension LmuxController {
                 let state = resume ? w.root : CmuxImport.withoutSessions(w.root)
                 if state != w.root { sessionsLeft = true }
                 guard let root = buildNode(state) else { continue }
-                let ws = Workspace(id: w.id, accent: w.accent, root: root)
+                let ws = Workspace(id: w.id, accent: w.accent, root: root, startingDirectory: w.startingDirectory)
                 ws.customTitle = w.customTitle
                 if let f = w.focusedPane, let p = ws.panes.first(where: { $0.id == f }) { ws.focusedPane = p }
                 model.workspaces.append(ws)
@@ -697,7 +698,7 @@ extension LmuxController {
     /// before when untouched since, else just the import's block), the settings it changed that still
     /// have the imported value, sidebar and window unless changed since; close the workspaces it
     /// opened unless they were used since (typed in, split, closed pane, renamed, another session or
-    /// program): those stay. Returns the one-line result.
+    /// program, an Inspector terminal): those stay. Returns the one-line result.
     @discardableResult
     public func undoCmuxImport() -> String {
         guard let u = cmuxUndo else { return "Nothing to undo." }
@@ -738,7 +739,8 @@ extension LmuxController {
                 let fg = p.foregroundPID
                 return p.runsClaude || runningProcess(p) == nil || (fg > 0 && getsid(fg) == fg)
             }
-            let same = ws.panes.map(\.id) == w.panes && ws.customTitle == w.title && ws.panes.map(\.claudeSessionID) == w.sessions
+            let same = ws.inspectorTerminal == nil && ws.panes.map(\.id) == w.panes
+                && ws.customTitle == w.title && ws.panes.map(\.claudeSessionID) == w.sessions
                 && ws.panes.allSatisfy { $0.surface?.hadUserInput != true && onlyItsOwn($0) }
             if same { untouched.append(ws) } else { kept += 1 }
         }
@@ -752,9 +754,10 @@ extension LmuxController {
         return "Undid the import." + (kept > 0 ? " Kept \(kept) \(kept == 1 ? "workspace" : "workspaces") you used." : "")
     }
 
-    /// The shell lmux opened at launch, as it came: one pane, never typed in, not renamed, no Claude.
+    /// The shell lmux opened at launch, as it came, with no additional panes or Inspector terminal.
     func isUntouchedFirst(_ ws: Workspace) -> Bool {
-        guard !ws.id.hasPrefix("cmux-"), ws.customTitle == nil, ws.panes.count == 1, let p = ws.panes.first else { return false }
+        guard !ws.id.hasPrefix("cmux-"), ws.customTitle == nil, ws.inspectorTerminal == nil,
+              ws.panes.count == 1, let p = ws.panes.first else { return false }
         return p.startedPlain && p.surface?.hadUserInput != true && p.claudeSessionID == nil
     }
 

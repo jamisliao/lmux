@@ -90,8 +90,10 @@ public final class Pane: Identifiable {
 
     /// Terminal title (OSC 0/2).
     public var title: String = ""
-    /// Working directory (OSC 7 via Ghostty's pwd action).
+    /// Working directory seeded at launch and updated by terminal or preview activity.
     public var cwd: String?
+    /// Latest working directory reported by the terminal through OSC 7.
+    @ObservationIgnored var reportedWorkingDirectory: String?
     public var branch: String?
 
     // Sidebar rows observe their presentation independently of the agent's internal state.
@@ -205,6 +207,8 @@ public final class Pane: Identifiable {
     /// Drops `programArgv` when that job's leader execs (kqueue): a shell that forked the next job
     /// becomes it in place, same group.
     @ObservationIgnored var programArgvWatch: DispatchSourceProcess?
+    /// Non-blocking kqueue probe for `exec` on the cached foreground pid before async dispatch runs.
+    @ObservationIgnored var programArgvExec: ProcExecProbe?
     @ObservationIgnored var programIgnoredLogged: pid_t = 0
     /// Title of the Claude session in this pane (R16: Claude's own, or a manual name), persisted.
     public var titleState = TitleState()
@@ -350,7 +354,7 @@ public final class Pane: Identifiable {
     var terminalTitle: String? {
         let t = Pane.displayTitle(title)
         if t.isEmpty || Pane.isPathTitle(t) { return nil }
-        if ["claude code", "claude", "codex"].contains(t.lowercased()) { return nil }
+        if ["claude code", "claude", "codex", "agy", "antigravity"].contains(t.lowercased()) { return nil }
         return t
     }
 
@@ -530,6 +534,8 @@ public final class Workspace: Identifiable {
     /// Left unattended past the reminder delay (the row's glyph breathes): since when.
     public internal(set) var unattendedSince: Date?
     public var focusedPane: Pane?
+    var inspectorTerminal: SurfaceView?
+    var startingDirectory: String?
     /// sidebar 是否展開這個 workspace 的 Tab 子列（beat: sidebar-tab-tree.feature）。存進 layout.json。
     /// 只剩 1 個 tab 時不顯示 Tab 子列，但這個值不變，所以 tab 數回到 2 個以上會回到原本的狀態。
     public var tabsExpanded = false
@@ -543,11 +549,16 @@ public final class Workspace: Identifiable {
     /// until toggled back. Saved in layout.json, so a relaunch comes back zoomed.
     public var zoomedPane: Pane?
 
-    init(id: String, accent: Int, root: SplitNode) {
+    init(id: String, accent: Int, root: SplitNode, startingDirectory: String? = nil) {
         self.id = id
         self.accent = accent
         self.root = root
         structureChanged()
+        self.startingDirectory = ([startingDirectory].compactMap { $0 } + panes.compactMap { $0.surface == nil ? nil : $0.cwd })
+            .first { path in
+                var directory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+            }
     }
 
     func structureChanged() {
@@ -794,6 +805,7 @@ public enum InspectorTab: String, Codable, CaseIterable {
     case preview
     case diff
     case trace
+    case terminal
 }
 
 public enum WorkspaceFilter: String, CaseIterable {

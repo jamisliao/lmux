@@ -1,6 +1,6 @@
 # lmux（本機客製版）
 
-lmux 是給整天使用 Claude Code 與 Codex 的 macOS 終端機。本機客製版在 sidebar 底部加上常駐的通知 bar 與 plugin 系統。
+lmux 是給整天使用 Claude Code、Codex 與 **Antigravity** 的 macOS 終端機。本機客製版在 sidebar 底部加上常駐的通知 bar 與 plugin 系統。
 
 ## Language
 
@@ -90,6 +90,14 @@ _Avoid_: compacting、compaction、壓縮對話
 Claude Code 在使用者一段時間沒輸入時送出的提醒（Notification hook 的 `idle_prompt`）。
 _Avoid_: idle prompt、逾時通知
 
+**Antigravity**:
+Google Antigravity CLI（`agy`）及其共用的全域生命週期 Hook 設定（`~/.gemini/config/hooks.json` 中的 `"lmux"` 群組）。
+_Avoid_: agy agent、gemini cli
+
+**Agent 遙測**:
+從 Claude Code / Codex 的 Hook 事件與對話紀錄檔，或 **Antigravity** 的 Hook 事件，即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊。
+_Avoid_: agent stats、token metrics
+
 ### 通知 bar
 
 **通知 bar**:
@@ -141,8 +149,11 @@ _Avoid_: rc snippet、shell integration（Ghostty 的 shell integration 是另�
 _Avoid_: 正式介面、mockup 網頁、preview 頁面
 
 **右側 Inspector**:
-視窗右側可收合與調寬（`⌥⌘B`）的輔助面板，提供「即時預覽」、「變更 (Diff)」與「執行記錄」三個分頁（最早見於 **UI 原型**，現已實作於正式 macOS App）。
+視窗右側可收合與調寬（`⌥⌘B`）的輔助面板，提供「即時預覽」、「變更 (Diff)」、「執行記錄」與「終端機」分頁（最早見於 **UI 原型**，現已實作於正式 macOS App）。
 _Avoid_: 右側欄、預覽面板、預覽 tab
+
+**Inspector 終端機**:
+**右側 Inspector**「終端機」分頁內的互動式 shell，屬於開啟它的 **workspace**。收合面板與切換分頁只改變顯示狀態，shell 可繼續執行。
 
 **底部狀態列**（原型稱 **視窗底部狀態列**）:
 橫跨視窗最底部的常駐狀態列，用來顯示目前 agent、工具活動、context 負載與 Git 變更並快速展開 **右側 Inspector**（現已實作於正式 macOS App）。

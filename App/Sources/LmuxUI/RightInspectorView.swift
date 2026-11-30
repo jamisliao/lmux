@@ -71,6 +71,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     @ViewBuilder let previewContent: () -> PreviewContent
     @ViewBuilder let diffContent: () -> DiffContent
     @ViewBuilder let traceContent: () -> TraceContent
+    let terminalContent: () -> AnyView
     @ViewBuilder let askContent: () -> AskContent
 
     public init(
@@ -80,6 +81,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         @ViewBuilder previewContent: @escaping () -> PreviewContent,
         @ViewBuilder diffContent: @escaping () -> DiffContent,
         @ViewBuilder traceContent: @escaping () -> TraceContent,
+        terminalContent: @escaping () -> AnyView = { AnyView(EmptyView()) },
         @ViewBuilder askContent: @escaping () -> AskContent
     ) {
         self.model = model
@@ -88,11 +90,12 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         self.previewContent = previewContent
         self.diffContent = diffContent
         self.traceContent = traceContent
+        self.terminalContent = terminalContent
         self.askContent = askContent
     }
 
     public static func visibleTabs(hasAsk: Bool) -> [InspectorTab] {
-        hasAsk ? [.ask, .preview, .diff, .trace] : [.preview, .diff, .trace]
+        hasAsk ? [.ask, .preview, .diff, .trace, .terminal] : [.preview, .diff, .trace, .terminal]
     }
 
     public static func tabLabel(_ tab: InspectorTab, compact: Bool) -> String {
@@ -100,6 +103,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         case .ask: return "待確認"
         case .preview: return compact ? "預覽" : "即時預覽"
         case .diff: return compact ? "Diff" : "變更 (Diff)"
+        case .terminal: return "終端機"
         case .trace: return compact ? "記錄" : "執行記錄"
         }
     }
@@ -113,7 +117,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     public var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
-                headerBar(compactTabs: hasAsk || geometry.size.width < 340)
+                headerBar(width: geometry.size.width)
             }
             .frame(height: 38)
             Divider()
@@ -131,6 +135,8 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
                     previewContent()
                 case .diff:
                     diffContent()
+                case .terminal:
+                    terminalContent()
                 case .trace:
                     traceContent()
                 }
@@ -144,22 +150,25 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     private var nonAskFallbackContent: some View {
         switch model.lastNonAskInspectorTab {
         case .diff: diffContent()
+        case .terminal: terminalContent()
         case .trace: traceContent()
         case .preview, .ask: previewContent()
         }
     }
 
-    private func headerBar(compactTabs: Bool) -> some View {
+    private func headerBar(width: CGFloat) -> some View {
         let tabs = Self.visibleTabs(hasAsk: hasAsk)
         let unanswered = activeAskSession.map { max(0, $0.spec.questions.count - $0.answeredCount) } ?? 0
+        let narrow = width < 300
         return HStack(spacing: 2) {
             ForEach(tabs, id: \.self) { tab in
                 tabButton(
                     tab,
-                    label: Self.tabLabel(tab, compact: compactTabs),
+                    label: Self.tabLabel(tab, compact: hasAsk || width < 440),
                     icon: iconName(for: tab),
                     badgeCount: tab == .ask ? unanswered : 0,
-                    compactMode: hasAsk
+                    showIcon: !narrow && (!hasAsk || model.inspectorTab == tab),
+                    compactMode: hasAsk || narrow
                 )
             }
         }
@@ -181,6 +190,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         case .ask: return "questionmark.bubble"
         case .preview: return "eye"
         case .diff: return "doc.badge.plus"
+        case .terminal: return "terminal"
         case .trace: return "list.bullet.rectangle"
         }
     }
@@ -190,8 +200,9 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         _ tab: InspectorTab,
         label: String,
         icon: String,
-        badgeCount: Int = 0,
-        compactMode: Bool = false
+        badgeCount: Int,
+        showIcon: Bool,
+        compactMode: Bool
     ) -> some View {
         let isSelected = model.inspectorTab == tab
         Button {
@@ -210,7 +221,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
             }
         } label: {
             HStack(spacing: 4) {
-                if !compactMode || isSelected {
+                if showIcon {
                     Image(systemName: icon)
                         .font(.system(size: 10, weight: .medium))
                 }
@@ -320,6 +331,7 @@ public struct InspectorContainerView: View {
                     ?? PaneTelemetryDisplay(model: nil, turnCount: 0, contextUsedTokens: 0, contextLimitTokens: 200_000, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, estimatedCostUSD: nil, contextPercent: 0, toolCalls: [], isActiveAgent: false)
                 InspectorTraceView(display: disp)
             },
+            terminalContent: { AnyView(InspectorTerminalView(workspace: workspace, controller: controller)) },
             askContent: { [weak controller] in
                 if let paneID = model.selected?.focusedPane?.id,
                    let session = model.askStore.activeSession(for: paneID) {

@@ -1,6 +1,6 @@
 # lmux
 
-lmux 是一款面向 Claude Code 與 Codex CLI 工作流的原生 macOS 多工終端機應用程式（基於 Swift／AppKit／libghostty）。
+lmux 是一款面向 Claude Code、Codex CLI 與 **Antigravity** 工作流的原生 macOS 多工終端機應用程式（基於 Swift／AppKit／libghostty）。
 
 ## Language
 
@@ -41,7 +41,7 @@ _Avoid_: inbox footer, notification drawer
 _Avoid_: toast, alert item
 
 **右側 Inspector**:
-停靠於視窗右側的可調寬面板（預設開啟），整合「即時預覽」、「變更 (Diff)」與「執行記錄」三個檢視分頁，並在 **focused tab** 有未完成的 **問答工作階段** 時動態顯示 **待確認面板**。
+停靠於視窗右側的可調寬面板（預設開啟），整合「即時預覽」、「變更 (Diff)」、「執行記錄」與「終端機」分頁，並在 **focused tab** 有未完成的 **問答工作階段** 時動態顯示 **待確認面板**。
 _Avoid_: right sidebar, inspector drawer, preview panel
 
 **問答工作階段**:
@@ -65,8 +65,16 @@ _Avoid_: footer bar, status strip, telemetry bar
 _Avoid_: inline tab bar, pane header
 
 **Agent 遙測**:
-從 Claude Code / Codex 的 Hook 事件與對話紀錄檔即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊。
+從 Claude Code / Codex 的 Hook 事件與對話紀錄檔（含 token、context window 與費用估算）即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊；**Antigravity** 不解析對話紀錄檔，僅由 Hook 事件（`SessionStart`、`PreInvocation`、`PreToolUse` / `PostToolUse`）衍生模型名稱、Turn 計數與工具呼叫串流。
 _Avoid_: agent stats, token metrics
+
+**Antigravity**:
+Google Antigravity CLI（`agy`）及其跨介面（CLI、IDE、Antigravity App）共用的全域生命週期 Hook 設定（`~/.gemini/config/hooks.json`）。
+_Avoid_: agy agent, gemini cli
+
+**等待回應**:
+Agent 需要使用者操作（權限確認或提問）而暫停執行的狀態，在 UI 呈現琥珀色指示並觸發等待回應提醒。
+_Avoid_: 待輸入, blocked, waiting input
 
 **拖曳降級**:
 在拖曳調整邊欄寬度、**通知 bar** 高度、窗格分割線或縮放視窗期間，暫時停用背景毛玻璃模糊混合以確保 60fps 流暢度的保護機制。

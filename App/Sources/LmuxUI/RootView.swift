@@ -315,9 +315,15 @@ final class RootView: FlippedView {
         rightInspectorHost.isHidden = !canFitInspector
         rightInspectorHandle.isHidden = !canFitInspector
 
-        if !wasInspectorHidden && rightInspectorHost.isHidden {
+        let inspectorJustHidden = !wasInspectorHidden && rightInspectorHost.isHidden
+        let terminalJustShown = wasInspectorHidden && !rightInspectorHost.isHidden &&
+            model.inspectorTab == .terminal && model.selected?.inspectorTerminal != nil
+        if inspectorJustHidden || terminalJustShown {
             DispatchQueue.main.async { [weak controller] in
-                MainActor.assumeIsolated { controller?.ensureFocus() }
+                MainActor.assumeIsolated {
+                    controller?.updateInspectorTerminalVisibility()
+                    if controller?.root.rightInspectorHost.isHidden == true { controller?.ensureFocus() }
+                }
             }
         }
 

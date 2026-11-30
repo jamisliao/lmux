@@ -21,6 +21,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public let notifier: Notifier
     public let previewCoordinator = WorkspacePreviewCoordinator()
     var root: RootView!
+    weak var pendingInspectorTerminalFocus: SurfaceView?
 
     /// Tests: treat the app as active/key (headless never is).
     public var assumeAppActive = false
@@ -122,6 +123,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     /// Per pane: bytes its transcript reader parsed so far, and how often it read from the start (tests).
     var transcriptReads: [String: (bytes: Int, fullReads: Int)] = [:]
     var secureInputWanted = false
+    weak var secureInputSurface: SurfaceView?
     /// A minute tick for the sidebar's elapsed times is pending (tests).
     var ageTickScheduled: Bool { ageTick != nil }
     private var ageTick: DispatchWorkItem?
@@ -181,6 +183,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         set { model.reduceMotionOverride = newValue }
     }
     var settingsModel: SettingsModel?
+    /// Hosts the hooks confirmation offscreen in App tests.
+    var headlessHooksSheetPresenter: ((HooksSheetView?) -> Void)?
     /// The cmux import sheet's model (headless: built, never shown) and the window frame it applied.
     var cmuxImportModel: CmuxImportModel?
     public internal(set) var importedWindowFrame: NSRect?
@@ -222,7 +226,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             self?.handleGhosttyAction(target: target, action: action, view: view)
         }
         runtime.onCloseSurface = { [weak self] view, processAlive in
-            guard let self, let pane = self.panesBySurface[ObjectIdentifier(view)] else { return }
+            guard let self else { return }
+            guard let pane = self.panesBySurface[ObjectIdentifier(view)] else {
+                // Ghostty's callback flag reflects its quit-confirmation setting.
+                if view.processExited { self.closeInspectorTerminal(view) }
+                else { self.requestCloseInspectorTerminal(view) }
+                return
+            }
             if processAlive { self.requestClosePane(pane) } else { self.closePane(pane) }
         }
     }
@@ -301,8 +311,12 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         guard !didShutdown else { return }
         didShutdown = true
         if let pendingClaudeMigration { clearClaudeMigration(pendingClaudeMigration) }
+        applySecureInput()
         saveScrollback()
         saveNow()
+        for workspace in model.workspaces {
+            if let terminal = workspace.inspectorTerminal { closeInspectorTerminal(terminal, restoringFocus: false) }
+        }
         controlServer?.prepareForShutdown()
         model.askStore.markAllLost()
         hookServer?.stop()
@@ -316,7 +330,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             p.preview?.close()
         }
     }
-    private var didShutdown = false
+    private(set) var didShutdown = false
 
     var isAppActive: Bool { assumeAppActive || (NSApp.isActive && window.isKeyWindow) }
 
@@ -408,6 +422,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             guard let s = p.surface else { continue }
             s.focusDidChange(s.windowIsKey && window.firstResponder === s)
         }
+        updateInspectorTerminalVisibility()
     }
 
     /// After a screen change: a window whose titlebar no screen shows comes back onto the screen it
@@ -453,6 +468,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                 p.surface?.setOcclusion(visible: shown && ws === model.selected && (ws.zoomedPane == nil || p === ws.zoomedPane))
             }
         }
+        updateInspectorTerminalVisibility()
     }
 
     public func windowDidChangeOcclusionState(_ notification: Notification) { syncOcclusion() }
@@ -465,6 +481,10 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.window.attachedSheet == nil else { return }
+                if let terminal = self.visibleInspectorTerminal, self.window.firstResponder === terminal {
+                    terminal.inputContext?.activate()
+                    return
+                }
                 if !(self.window.firstResponder is NSText) { self.focusCurrent() }
                 self.model.selected?.focusedPane?.surface?.inputContext?.activate()
             }
@@ -498,10 +518,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         reopenWindowCalls += 1
         hideAfterFullScreen = false  // reopened while leaving full screen to close: it stays
         guard !headless else { return }
+        let focusedInspector = focusedInspectorTerminal
         if window.isMiniaturized { window.deminiaturize(nil) }
         if !window.isVisible { window.makeKeyAndOrderFront(nil) }
         NSApp.activate(ignoringOtherApps: true)
         syncOcclusion()
+        if let focusedInspector, visibleInspectorTerminal === focusedInspector,
+           window.makeFirstResponder(focusedInspector) { return }
         focusCurrent()
     }
 
@@ -511,15 +534,22 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         model.workspaces.flatMap(\.panes).filter { $0.surface?.needsConfirmQuit == true }
     }
 
+    var quitConfirmationWorkspaceTitles: [String] {
+        panesNeedingQuitConfirmation.map { $0.workspace?.title ?? "a pane" } + model.workspaces.compactMap { ws in
+            guard ws.inspectorTerminal?.needsConfirmQuit == true else { return nil }
+            return ws.title
+        }
+    }
+
     /// ⌘Q: like Ghostty, ask before killing running processes.
     public func shouldTerminate() -> NSApplication.TerminateReply {
         guard settings.warnBeforeQuit else { return .terminateNow }
-        let busy = panesNeedingQuitConfirmation
+        let busy = quitConfirmationWorkspaceTitles
         guard !headless, !busy.isEmpty else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Quit lmux?"
         alert.informativeText = busy.count == 1
-            ? "A process is still running in “\(busy[0].workspace?.title ?? "a pane")”. Quitting will terminate it."
+            ? "A process is still running in “\(busy[0])”. Quitting will terminate it."
             : "Processes are still running in \(busy.count) panes. Quitting will terminate them."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
@@ -593,7 +623,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             guard clean != pane.title else { return }
             pane.title = clean
             pane.foregroundCache = nil
-            pane.programArgv = nil  // (`exec` keeps the job: look at it again)
+            self.invalidateProgramArgv(pane)  // (`exec` keeps the job: look at it again)
             self.checkClaudeStillRunning(pane)
             self.noticeCodexStarting(pane, title: clean)
             self.considerHooksHint(pane)
@@ -619,9 +649,10 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             }
             self.scheduleSave()
         }
-        surface.onFocusChange = { [weak self, weak pane] focused in
-            guard focused, let self, let pane else { return }
-            self.surfaceDidFocus(pane)
+        surface.onFocusChange = { [weak self, weak pane, weak surface] focused in
+            guard let self, let surface else { return }
+            self.updateSecureInputFocus(surface, focused: focused)
+            if focused, let pane { self.surfaceDidFocus(pane) }
         }
         surface.onUserInput = { [weak self, weak pane] in
             guard let self, let pane else { return }
@@ -732,17 +763,26 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     func callerPane(token: String?, peerPID: Int?) -> Pane? {
         if let p = pane(token: token) { return p }
         guard let pid = peerPID, pid > 0, let tpgid = Self.terminalForegroundGroup(pid_t(pid)) else { return nil }
+        return pane(inTerminalGroup: tpgid)
+    }
+
+    private func pane(inTerminalGroup group: pid_t) -> Pane? {
         // Each pane's pty has its own foreground process group (what Ghostty reports).
-        return panesByID.values.first { $0.surface != nil && $0.foregroundPID == tpgid }
+        return panesByID.values.first { $0.surface != nil && $0.foregroundPID == group }
     }
 
     /// The foreground process group of `pid`'s controlling terminal, nil without one.
     static func terminalForegroundGroup(_ pid: pid_t) -> pid_t? {
+        terminalPeer(pid)?.foregroundGroup
+    }
+
+    private static func terminalPeer(_ pid: pid_t) -> (deviceID: UInt32, foregroundGroup: pid_t?)? {
+        guard pid > 0 else { return nil }
         var info = proc_bsdinfo()
         let n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
-        guard n == Int32(MemoryLayout<proc_bsdinfo>.size), info.e_tdev != UInt32(bitPattern: -1), info.e_tdev != 0,
-              info.e_tpgid > 0 else { return nil }
-        return pid_t(info.e_tpgid)
+        guard n == Int32(MemoryLayout<proc_bsdinfo>.size), info.e_tdev != UInt32.max, info.e_tdev != 0 else { return nil }
+        let group = pid_t(bitPattern: info.e_tpgid)
+        return (info.e_tdev, group > 0 ? group : nil)
     }
 
     /// The pane a CLI call came from (by its token), nil = from outside lmux.
@@ -772,7 +812,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         interruptChecks[pane.id] = nil
         transcriptReads[pane.id] = nil
         pane.programExitWatch?.cancel()
-        pane.programArgvWatch?.cancel()
+        invalidateProgramArgv(pane)
         panesByID[pane.id] = nil
         model.askStore.markPaneClosed(pane.id)
         scheduleWaitCheck()  // (a wait on it, or on its workspace, may be over: target gone)
@@ -833,6 +873,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             }
         }
         if ws.id != model.selectedID {
+            pendingInspectorTerminalFocus = nil
             // Switching workspace any other way (⌘1, jump to unread, …) ends a multi-selection.
             model.selection = []
             model.selectionAnchorID = ws.id
@@ -871,6 +912,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public func closeWorkspace(_ ws: Workspace) {
         guard let i = model.workspaces.firstIndex(where: { $0 === ws }) else { return }
         let wasSelected = ws.id == model.selectedID
+        if let terminal = ws.inspectorTerminal { closeInspectorTerminal(terminal, restoringFocus: false) }
         for p in ws.panes { discard(p) }
         model.workspaces.remove(at: i)
         model.selection.remove(ws.id)
@@ -933,6 +975,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     public func toggleInspector() {
         model.inspectorVisible.toggle()
+        pendingInspectorTerminalFocus = nil
+        if !model.inspectorVisible { model.selected?.inspectorTerminal?.setOcclusion(visible: false) }
         model.inspectorAutoOpenedByAsk = false
         refreshDiffHunksIfVisible()
         root.needsLayout = true
@@ -941,6 +985,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     }
 
     public func showInspectorTab(_ tab: InspectorTab) {
+        pendingInspectorTerminalFocus = tab == .terminal ? model.selected?.inspectorTerminal : nil
         let wasPreview = model.inspectorTab == .preview
         let wasAsk = model.inspectorTab == .ask
         if tab != .ask {
@@ -954,6 +999,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         refreshDiffHunksIfVisible()
         root.needsLayout = true
         scheduleSave()
+        if tab != .terminal, let terminal = model.selected?.inspectorTerminal, window.firstResponder === terminal {
+            focusCurrent()
+        }
         if (wasPreview || wasAsk) && tab != .preview {
             clearInspectorTextFocusIfNeeded()
             focusCurrent()
@@ -1003,8 +1051,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         guard let ws = pane.workspace, let node = ws.root.find(pane) else { return }
         if node.tabs.count > 1 { closeTab(pane, in: node); return }
         let prevFocused = ws.focusedPane
+        let focusedInspector = focusedInspectorTerminal
         ws.zoomedPane = nil  // closing while zoomed unzooms first, then closes as normal
-        guard removeLeaf(node, in: ws, leaving: pane) else {
+        guard removeLeaf(node, in: ws, leaving: pane) || replaceLastPaneForInspector(in: ws) else {
             closeWorkspace(ws)
             return
         }
@@ -1012,10 +1061,22 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         ws.structureChanged()
         if ws === model.selected {
             rebuildContent()
-            focusCurrent()
+            restoreFocusAfterCentralClose(focusedInspector)
             if ws.focusedPane !== prevFocused { activePaneDidChange(to: ws.focusedPane, in: ws) }
         }
         scheduleSave()
+    }
+
+    /// A workspace with a live Inspector shell still needs a central pane for its split tree.
+    func replaceLastPaneForInspector(in workspace: Workspace) -> Bool {
+        guard workspace.inspectorTerminal?.surface != nil else { return false }
+        // This pane is created implicitly. A configured command that exits would otherwise
+        // close the replacement and repeatedly launch itself while the Inspector stays open.
+        let pane = makePane(cwd: workspace.startingDirectory ?? LmuxConfig.workingDirectory(), command: "/bin/sh")
+        pane.startedPlain = true
+        pane.surface?.setOcclusion(visible: false)
+        workspace.root = SplitNode(pane: pane)
+        return true
     }
 
     /// Take the leaf `node` out of the tree: its sibling takes the parent's place (focus moves off
@@ -1168,6 +1229,15 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         return false
     }
 
+    func restoreFocusAfterCentralClose(_ inspector: SurfaceView?) {
+        if let inspector, inspector === visibleInspectorTerminal {
+            window.makeFirstResponder(inspector)
+            refreshPaneChrome()
+        } else {
+            focusCurrent()
+        }
+    }
+
     /// Give keyboard focus to the selected workspace's focused pane.
     public func focusCurrent() {
         guard let pane = model.selected?.focusedPane else { return }
@@ -1258,6 +1328,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                 return
             }
         }
+        if let terminal = visibleInspectorTerminal, fr === terminal { return }
         if let s = fr as? SurfaceView, ws.visiblePanes.contains(where: { $0.surface === s }) { return }
         if let v = fr as? NSView, ws.visiblePanes.contains(where: { $0.preview.map { v.isDescendant(of: $0) } == true }) { return }
         if let v = fr as? NSView,
@@ -1278,9 +1349,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         // hitTest takes a point in the receiver's superview (the frame view), i.e. window coordinates.
         let p = contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
         let hit = contentView.hitTest(p)
+        pressedPane = nil
+        if let terminal = visibleInspectorTerminal, hit?.isDescendant(of: terminal) == true {
+            sidebarEscapeArmed = false
+            return
+        }
         var v = hit
         while let cur = v, !(cur is PaneView) { v = cur.superview }
-        pressedPane = nil
         guard let pv = v as? PaneView, let pane = pv.pane else { return }
         sidebarEscapeArmed = false
         // A press on the terminal itself (not on an overlay control) may start a text selection.
@@ -1307,12 +1382,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     }
 
     func refreshPaneChrome() {
+        let inspectorFocused = inspectorTerminalHasFocus
         let active = isAppActive
         let sel = model.selected
         if let sel { refreshHeaders(sel) }
         for ws in model.workspaces {
             for p in ws.panes {
-                let focused = ws === sel && ws.focusedPane === p
+                let focused = !inspectorFocused && ws === sel && ws.focusedPane === p
                 if p.isFocused != focused { p.isFocused = focused }
                 if focused && active && p.unread > 0 { p.unread = 0 }
                 if ws === sel {
@@ -1460,8 +1536,33 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             }
             return true
         case GHOSTTY_ACTION_CLOSE_WINDOW, GHOSTTY_ACTION_CLOSE_TAB:
+            if action.tag == GHOSTTY_ACTION_CLOSE_TAB, target.tag == GHOSTTY_TARGET_SURFACE,
+               pane == nil, let view {
+                if action.action.close_tab_mode == GHOSTTY_ACTION_CLOSE_TAB_MODE_THIS {
+                    onMain { self.requestCloseInspectorTerminal(view) }
+                }
+                return true
+            }
             guard let ws = pane?.workspace ?? model.selected else { return false }
             onMain { self.requestCloseWorkspaces(self.model.isMultiSelection ? self.model.selectedWorkspaces : [ws]) }
+            return true
+        case GHOSTTY_ACTION_SHOW_CHILD_EXITED:
+            guard pane == nil, let view,
+                  model.workspaces.contains(where: { $0.inspectorTerminal === view }),
+                  let config = runtime.config else { return nil }
+            var keepOpen = false
+            let waitKey = "wait-after-command"
+            _ = ghostty_config_get(config, &keepOpen, waitKey, UInt(waitKey.utf8.count))
+            var abnormalRuntime: UInt32 = 250
+            let runtimeKey = "abnormal-command-exit-runtime"
+            _ = ghostty_config_get(config, &abnormalRuntime, runtimeKey, UInt(runtimeKey.utf8.count))
+            guard !keepOpen, action.action.child_exited.timetime_ms > UInt64(abnormalRuntime) else { return nil }
+            // Explicit commands make libghostty keep their surfaces after exit. Honor the
+            // user's wait setting for the interactive Inspector shell.
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view, view.processExited else { return }
+                self.closeInspectorTerminal(view)
+            }
             return true
         case GHOSTTY_ACTION_PWD:
             guard let pane, let c = action.action.pwd.pwd else { return false }
@@ -1511,10 +1612,16 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             return true
         case GHOSTTY_ACTION_SECURE_INPUT:
             let v = action.action.secure_input
+            let source = target.tag == GHOSTTY_TARGET_SURFACE ? view : nil
             onMain {
                 switch v {
-                case GHOSTTY_SECURE_INPUT_ON: self.secureKeyboardEntry = true
-                case GHOSTTY_SECURE_INPUT_OFF: self.secureKeyboardEntry = false
+                case GHOSTTY_SECURE_INPUT_ON, GHOSTTY_SECURE_INPUT_OFF:
+                    let enabled = v == GHOSTTY_SECURE_INPUT_ON
+                    if let source {
+                        self.setAutomaticSecureInput(enabled, for: source)
+                    } else if target.tag == GHOSTTY_TARGET_APP {
+                        self.secureKeyboardEntry = enabled
+                    }
                 default: self.secureKeyboardEntry.toggle()
                 }
             }
@@ -1525,8 +1632,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             return nil
         case GHOSTTY_ACTION_UNDO:
             // ⌘Z is Ghostty's `undo` by default: while the undo-send toast is up it means Undo Send.
-            guard pendingUndo != nil else { return false }
-            onMain { _ = self.undoSend() }
+            guard pendingUndo != nil, target.tag != GHOSTTY_TARGET_SURFACE || pane != nil else { return false }
+            onMain {
+                guard !self.inspectorTerminalHasFocus else { return }
+                _ = self.undoSend()
+            }
             return true
         case GHOSTTY_ACTION_OPEN_URL:
             // ⌘-click 的連結（beat: open-menu.feature）。這裡是在 renderer 的鎖還拿著時被呼叫：先複製字串，
@@ -1581,6 +1691,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     """
 
     func paneDidChangeDirectory(_ pane: Pane, _ dir: String) {
+        if pane.surface != nil { pane.reportedWorkingDirectory = dir }
         guard pane.cwd != dir else { return }
         pane.cwd = dir
         pane.branch = GitBranch.read(cwd: dir)
@@ -1600,13 +1711,39 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     public enum SendResult: Equatable { case sent, noSuchPane, notTerminal, crossPaneDenied, externalDenied, paneBusy }
 
+    private func ownsInspectorTTY(_ deviceID: UInt32) -> Bool {
+        model.workspaces.contains { $0.inspectorTerminal?.ttyDeviceID == deviceID }
+    }
+
+    func isInspectorPeer(_ peerPID: Int?) -> Bool {
+        guard let peerPID, let pid = pid_t(exactly: peerPID), let peer = Self.terminalPeer(pid) else { return false }
+        return ownsInspectorTTY(peer.deviceID)
+    }
+
+    func sendDenial(to target: Pane, tokenPane: Pane?, peerPID: Int?,
+                    allowExternal: Bool, allowCrossPane: Bool) -> SendResult? {
+        if tokenPane == nil, !allowExternal { return .externalDenied }
+        guard !allowCrossPane else { return nil }
+        if let tokenPane { return tokenPane === target ? nil : .crossPaneDenied }
+        guard let peerPID, let pid = pid_t(exactly: peerPID), let peer = Self.terminalPeer(pid) else { return nil }
+        // The Inspector is an input origin, not a CLI target. Its tty device stays
+        // the same when the foreground job changes.
+        if ownsInspectorTTY(peer.deviceID) {
+            return .crossPaneDenied
+        }
+        if let caller = peer.foregroundGroup.flatMap(pane(inTerminalGroup:)) {
+            return caller === target ? nil : .crossPaneDenied
+        }
+        return nil
+    }
+
     /// `lmux send`: type text into a pane. A process inside pane X (its token) may only type into X
     /// (unless `allowCrossPaneSend`); a caller without a valid token only when `allowExternalSend`
     /// is on, and then still not from inside another pane (its tty says which).
     public func send(text: String, toPane id: String, token: String? = nil, peerPID: Int? = nil) -> SendResult {
         guard let p = panesByID[id] else { return .noSuchPane }
-        if pane(token: token) == nil, !allowExternalSend { return .externalDenied }
-        if let caller = callerPane(token: token, peerPID: peerPID), caller !== p, !allowCrossPaneSend { return .crossPaneDenied }
+        if let denial = sendDenial(to: p, tokenPane: pane(token: token), peerPID: peerPID,
+                                   allowExternal: allowExternalSend, allowCrossPane: allowCrossPaneSend) { return denial }
         // 預覽 tab 沒有終端機，不能打字進去（beat: preview-tab.feature）。
         guard let surface = p.surface else { return .notTerminal }
         // lmux is driving Claude Code's rewind menu there: typed text would land in it.
@@ -1668,8 +1805,10 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                                                    kind: "cli", read: focused))
     }
 
+    var canReadCentralPaneAlerts: Bool { isAppActive && !inspectorTerminalHasFocus }
+
     func isPaneFocused(_ pane: Pane) -> Bool {
-        pane.workspace === model.selected && pane.workspace?.focusedPane === pane && isAppActive
+        canReadCentralPaneAlerts && pane.workspace === model.selected && pane.workspace?.focusedPane === pane
     }
 
     /// Intercepts `⌘↩` (and keypad Enter) while the native Ask tab is visible and active so it never leaks to the PTY.
@@ -1736,12 +1875,16 @@ public final class LmuxWindow: NSWindow {
         if let menu = NSApp.mainMenu, menu.performKeyEquivalent(with: event) { return true }
         // A non-Latin input source (Korean 2-Set: ⌃⌘S is "ㄴ" ignoring modifiers): menus match ⌃/⌥ shortcuts
         // on that character and miss. Try the same key as the ASCII-capable layout types it.
-        if let latin = Self.asciiEquivalent(event), let menu = NSApp.mainMenu {
+        let latin = Self.asciiEquivalent(event)
+        if let latin, let menu = NSApp.mainMenu {
             if menu.performKeyEquivalent(with: latin) { return true }
         }
+        // Shifted non-letter shortcuts (e.g. ⇧⌘[ arrives as "{", while the menu binds "[" + Shift).
+        // Dispatch by exact modifier mask rather than performKeyEquivalent, which strips Shift on punctuation.
+        if let menu = NSApp.mainMenu, Self.performUnshiftedMenuKeyEquivalent(with: event, in: menu) { return true }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
-        let asciiChars = Self.asciiEquivalent(event)?.charactersIgnoringModifiers?.lowercased() ?? chars
+        let asciiChars = latin?.charactersIgnoringModifiers?.lowercased() ?? chars
         if flags == .command && (chars == "b" || asciiChars == "b"),
            controller?.settings.shortcuts["toggleSidebar"] == nil {
             if !(firstResponder is NSText) {
@@ -1757,6 +1900,22 @@ public final class LmuxWindow: NSWindow {
         return false
     }
 
+    static func asciiKeyString(keyCode: UInt16, shift: Bool) -> String? {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { raw -> String? in
+            guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
+            var dead: UInt32 = 0, len = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            let mods: UInt32 = shift ? UInt32(shiftKey >> 8) & 0xFF : 0
+            guard UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
+                                 OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &len, &chars) == noErr, len > 0
+            else { return nil }
+            return String(utf16CodeUnits: chars, count: len)
+        }
+    }
+
     /// The event re-typed on the ASCII-capable layout, for a ⌘ key (every lmux shortcut needing this
     /// pairs ⌃/⌥ with ⌘) whose character isn't ASCII; else nil. Command-less, so a bare Control or
     /// Option combo (Ctrl+C with a Korean source, say) never reaches `NSMenu.performKeyEquivalent` and
@@ -1764,26 +1923,42 @@ public final class LmuxWindow: NSWindow {
     static func asciiEquivalent(_ event: NSEvent) -> NSEvent? {
         guard event.type == .keyDown, event.modifierFlags.contains(.command),
               let ign = event.charactersIgnoringModifiers, !ign.isEmpty, !ign.unicodeScalars.allSatisfy(\.isASCII),
-              let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
-        func type(_ shift: Bool) -> String? {
-            data.withUnsafeBytes { raw -> String? in
-                guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
-                var dead: UInt32 = 0, len = 0
-                var chars = [UniChar](repeating: 0, count: 4)
-                let mods: UInt32 = shift ? UInt32(shiftKey >> 8) & 0xFF : 0
-                guard UCKeyTranslate(layout, event.keyCode, UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
-                                     OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &len, &chars) == noErr, len > 0
-                else { return nil }
-                return String(utf16CodeUnits: chars, count: len)
-            }
-        }
-        guard let plain = type(event.modifierFlags.contains(.shift)), plain.unicodeScalars.allSatisfy(\.isASCII) else { return nil }
+              let plain = asciiKeyString(keyCode: event.keyCode, shift: event.modifierFlags.contains(.shift)),
+              plain.unicodeScalars.allSatisfy(\.isASCII) else { return nil }
         let chars = event.modifierFlags.contains(.control) || event.modifierFlags.contains(.command) ? plain : (event.characters ?? plain)
         return NSEvent.keyEvent(with: .keyDown, location: event.locationInWindow, modifierFlags: event.modifierFlags,
                                 timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil, characters: chars,
                                 charactersIgnoringModifiers: plain, isARepeat: event.isARepeat, keyCode: event.keyCode)
+    }
+
+    /// Dispatches a shifted ⌘ non-letter shortcut to the menu item whose unshifted ASCII character
+    /// and full modifier mask match `event`.
+    static func performUnshiftedMenuKeyEquivalent(with event: NSEvent, in menu: NSMenu) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.contains(.command),
+              event.modifierFlags.contains(.shift),
+              let ign = event.charactersIgnoringModifiers,
+              let plain = asciiKeyString(keyCode: event.keyCode, shift: false),
+              plain != ign,
+              plain.unicodeScalars.allSatisfy({ $0.isASCII && !$0.properties.isAlphabetic }) else { return false }
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        return dispatchMenuItem(matching: plain, modifiers: mods, in: menu)
+    }
+
+    private static func dispatchMenuItem(matching key: String, modifiers: NSEvent.ModifierFlags, in menu: NSMenu) -> Bool {
+        menu.update()
+        let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+        for item in menu.items {
+            guard !item.isHidden, item.isEnabled else { continue }
+            if let sub = item.submenu, dispatchMenuItem(matching: key, modifiers: modifiers, in: sub) {
+                return true
+            }
+            guard item.keyEquivalent == key,
+                  item.keyEquivalentModifierMask.intersection(relevant) == modifiers,
+                  let action = item.action else { continue }
+            if NSApp.sendAction(action, to: item.target, from: item) { return true }
+        }
+        return false
     }
 
     /// Headless: stay off screen (AppKit pulls titled windows onto a display when ordered in).

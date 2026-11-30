@@ -218,7 +218,8 @@ func runAgents() async -> Int32 {
             !lp.needsInput && lp.agent.state == .running && lp.programGroup > 0 && c.notifier.postedCount == n2)
     c.programStatus(lp, report(.done))
     r.check("…my-agent's own done that came after it left: counted (one notification)",
-            lp.agent.state == .done && c.notifier.postedCount == n2 + 1)
+            lp.agent.state == .done && c.notifier.postedCount == n2 + 1,
+            "state=\(lp.agent.state), notifications=\(c.notifier.postedCount - n2)")
     c.programStatus(lp, report(.blocked, "question"))
     r.check("…last words count once: the next report with its name is refused", !lp.needsInput && c.notifier.postedCount == n2 + 1)
     c.checkClaudeStillRunning(lp)
