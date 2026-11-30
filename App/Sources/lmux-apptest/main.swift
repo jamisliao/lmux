@@ -103,6 +103,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runAgents()
             } else if args.contains("--codex") {
                 code = await runCodex()
+            } else if args.contains("--agy-restore") {
+                code = await runAgyRestore()
+            } else if args.contains("--agy") {
+                code = await runAgy()
             } else if args.contains("--e2e-bench") {
                 code = await runRewindBench()
             } else if args.contains("--e2e-hover") {

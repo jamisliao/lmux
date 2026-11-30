@@ -36,6 +36,8 @@ extension LmuxController {
         add(appMenu, "Uninstall Claude Code Hooks…", #selector(uninstallHooksMenu(_:)))
         add(appMenu, "Install Codex Hooks…", #selector(installCodexHooksMenu(_:)))
         add(appMenu, "Uninstall Codex Hooks…", #selector(uninstallCodexHooksMenu(_:)))
+        add(appMenu, "Install Antigravity Hooks…", #selector(installAgyHooksMenu(_:)))
+        add(appMenu, "Uninstall Antigravity Hooks…", #selector(uninstallAgyHooksMenu(_:)))
         appMenu.addItem(.separator())
         secureInputMenuItem = add(appMenu, "Secure Keyboard Entry", #selector(menuToggleSecureInput(_:)))
         secureInputMenuItem?.state = secureKeyboardEntry ? .on : .off

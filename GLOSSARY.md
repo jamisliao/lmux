@@ -1,6 +1,6 @@
 # lmux（本機客製版）
 
-lmux 是給整天使用 Claude Code 與 Codex 的 macOS 終端機。本機客製版在 sidebar 底部加上常駐的通知 bar 與 plugin 系統。
+lmux 是給整天使用 Claude Code、Codex 與 **Antigravity** 的 macOS 終端機。本機客製版在 sidebar 底部加上常駐的通知 bar 與 plugin 系統。
 
 ## Language
 
@@ -89,6 +89,14 @@ _Avoid_: compacting、compaction、壓縮對話
 **閒置提醒**:
 Claude Code 在使用者一段時間沒輸入時送出的提醒（Notification hook 的 `idle_prompt`）。
 _Avoid_: idle prompt、逾時通知
+
+**Antigravity**:
+Google Antigravity CLI（`agy`）及其共用的全域生命週期 Hook 設定（`~/.gemini/config/hooks.json` 中的 `"lmux"` 群組）。
+_Avoid_: agy agent、gemini cli
+
+**Agent 遙測**:
+從 Claude Code / Codex 的 Hook 事件與對話紀錄檔，或 **Antigravity** 的 Hook 事件，即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊。
+_Avoid_: agent stats、token metrics
 
 ### 通知 bar
 

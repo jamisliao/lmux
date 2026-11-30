@@ -85,8 +85,14 @@ func runSidebarTabs() async -> Int32 {
     let r = Report()
     let c = makeController()
     let host = c.root.sidebarHost
+    // These checks exercise hit targets and state, independent of animation.
+    c.reduceMotionOverride = true
+    c.updatePulseMotion()
     /// 等 sidebar 重新排版。
-    func settle() async { host.layoutSubtreeIfNeeded(); await sleepMs(300) }
+    func settle() async {
+        await sleepMs(300)
+        host.layoutSubtreeIfNeeded()
+    }
 
     // ------------------------------------------------------------- 佈置
     r.section = "tab tree: setup"
@@ -235,8 +241,8 @@ func runSidebarTabs() async -> Int32 {
     await settle()
     r.check("佈置：Z 放大左邊那一格", z.zoomedPane === zLeft)
     await click(host, at: tabChildPoint(c, z, z.panes.firstIndex { $0 === zRight }!))
-    _ = await waitFor(2) { z.focusedPane === zRight }
-    r.check("放大時點另一格的 Tab 子列：取消放大，那個 tab 成為 focused tab", z.zoomedPane == nil && z.focusedPane === zRight)
+    r.check("放大時點另一格的 Tab 子列：取消放大，那個 tab 成為 focused tab",
+            await waitFor(2) { z.zoomedPane == nil && z.focusedPane === zRight })
 
     // ------------------------------------------------------------- 畫出來的樣子
     // @feature: sidebar-tab-tree.feature
@@ -344,7 +350,7 @@ func runSidebarTabs() async -> Int32 {
     }
     r.check("…下方有 3 列 Tab 子列，每一列都點得到", reached == da.panes.map(\.id), "\(reached.count)")
     await clickDisclosure(da)
-    r.check("再點一次：收合", !da.showsTabChildren)
+    r.check("再點一次：收合", await waitFor(2) { !da.showsTabChildren })
     let focusedBefore = da.focusedPane
     await click(host, at: rowPoint(c, 1))
     _ = await waitFor(2) { c.model.selected === db }
@@ -362,6 +368,8 @@ func runSidebarTabs() async -> Int32 {
     r.check("…鍵盤焦點沒有被箭頭拿走", keyboard != nil && firstResponderPane(c) === keyboard)
 
     // 進行中的 tab：收合時只有 workspace 列轉圈；展開後 workspace 列照常轉圈，那個 tab 的 Tab 子列也轉圈。
+    c.reduceMotionOverride = false
+    c.updatePulseMotion()
     ws = await stageTabWorkspaces(c, [("R", 2)])
     let rw = ws[0]
     let runner = rw.panes.first { $0 !== rw.focusedPane }!

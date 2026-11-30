@@ -24,6 +24,8 @@ public final class FooterBackdrop: GlassBackdropView {
 
 public struct FooterPresentation: Equatable {
     public let modelText: String
+    public let agentState: AgentDisplay
+    public let statusText: String?
     public let latestToolText: String?
     public let latestToolArg: String?
     public let turnsText: String
@@ -38,6 +40,8 @@ public struct FooterPresentation: Equatable {
 
     public init(
         modelText: String,
+        agentState: AgentDisplay = .idle,
+        statusText: String? = nil,
         latestToolText: String? = nil,
         latestToolArg: String? = nil,
         turnsText: String,
@@ -51,6 +55,8 @@ public struct FooterPresentation: Equatable {
         gitDeletedText: String? = nil
     ) {
         self.modelText = modelText
+        self.agentState = agentState
+        self.statusText = statusText
         self.latestToolText = latestToolText
         self.latestToolArg = latestToolArg
         self.turnsText = turnsText
@@ -110,10 +116,33 @@ public struct WindowFooterView: View {
 
     public static func presentation(telemetry: PaneTelemetryDisplay?, git: GitDiffSnapshot?) -> FooterPresentation {
         let model = telemetry?.model ?? "—"
+        let rawState = telemetry?.agentDisplay ?? .idle
+        let agentState: AgentDisplay
+        if case .idle = rawState, telemetry?.isActiveAgent == true, telemetry?.agentKind != .agy {
+            agentState = .running(nil)
+        } else {
+            agentState = rawState
+        }
+        let statusText: String?
+        switch agentState {
+        case .needsInput(let detail):
+            statusText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? "等待回應"
+        case .failed(let detail):
+            statusText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? "失敗"
+        case .idle, .running, .done:
+            statusText = nil
+        }
+
         let latestToolText: String?
         let latestToolArg: String?
         if let lastTool = telemetry?.toolCalls.last {
-            let prefix = lastTool.status == .running ? "▶" : (lastTool.status == .failed ? "✕" : "✓")
+            let prefix: String
+            switch lastTool.status {
+            case .running: prefix = "▶"
+            case .succeeded: prefix = "✓"
+            case .failed: prefix = "✕"
+            case .interrupted: prefix = "⏹"
+            }
             latestToolText = "\(prefix) \(lastTool.name)"
             latestToolArg = lastTool.argument?.trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
@@ -130,7 +159,7 @@ public struct WindowFooterView: View {
         let percentText: String
         let tokensText: String?
         let ratio: Double?
-        let hasTelemetry = telemetry.map { $0.isActiveAgent || $0.model != nil || $0.contextUsedTokens > 0 } ?? false
+        let hasTelemetry = telemetry.map { $0.isActiveAgent || $0.model != nil || $0.contextUsedTokens > 0 || $0.agentDisplay != .idle } ?? false
         if let t = telemetry, hasTelemetry, t.contextLimitTokens > 0 {
             let clamped = min(max(t.contextPercent, 0), 1)
             percentText = "\(Int((clamped * 100).rounded()))%"
@@ -151,6 +180,8 @@ public struct WindowFooterView: View {
 
         return FooterPresentation(
             modelText: model,
+            agentState: agentState,
+            statusText: statusText,
             latestToolText: latestToolText,
             latestToolArg: (latestToolArg?.isEmpty == false) ? latestToolArg : nil,
             turnsText: turns,
@@ -165,11 +196,58 @@ public struct WindowFooterView: View {
         )
     }
 
+    private struct CapsuleStyle {
+        let dot: Color
+        let text: Color
+        let pill: Color
+        let border: Color
+    }
+
+    private static func capsuleStyle(for state: AgentDisplay) -> CapsuleStyle {
+        switch state {
+        case .running:
+            return CapsuleStyle(
+                dot: T.Colors.activePaneRing.color,
+                text: T.Colors.statusRunningText.color,
+                pill: T.Colors.statusRunningPill.color,
+                border: T.Colors.statusRunningText.color.opacity(0.28)
+            )
+        case .needsInput:
+            return CapsuleStyle(
+                dot: T.Colors.needsInputRing.color,
+                text: T.Colors.statusNeedsInputText.color,
+                pill: T.Colors.statusNeedsInputPill.color,
+                border: T.Colors.statusNeedsInputText.color.opacity(0.32)
+            )
+        case .done:
+            return CapsuleStyle(
+                dot: T.Colors.stateDone.color,
+                text: T.Colors.statusDoneText.color,
+                pill: T.Colors.statusDonePill.color,
+                border: T.Colors.statusDoneText.color.opacity(0.28)
+            )
+        case .failed:
+            return CapsuleStyle(
+                dot: T.Colors.stateFailed.color,
+                text: T.Colors.diffRemovedFg.color,
+                pill: T.Colors.diffRemovedBg.color,
+                border: T.Colors.diffRemovedFg.color.opacity(0.32)
+            )
+        case .idle:
+            return CapsuleStyle(
+                dot: T.Colors.textTertiary.color,
+                text: T.Colors.textSecondary.color,
+                pill: T.Colors.glassCard.color,
+                border: T.Colors.glassBorder.color
+            )
+        }
+    }
+
     public var body: some View {
         let telem = telemetry ?? model.telemetryStore?.display(for: model.selected?.focusedPane)
         let g = git ?? model.gitDiffService.snapshot
         let pres = Self.presentation(telemetry: telem, git: g)
-        let agentActive = (telem?.isActiveAgent == true) || pres.modelText != "—"
+        let style = Self.capsuleStyle(for: pres.agentState)
         HStack(spacing: 8) {
             // Left: Agent capsule + Live tool chip + Renderer
             HStack(spacing: 6) {
@@ -178,12 +256,20 @@ public struct WindowFooterView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(agentActive ? T.Colors.activePaneRing.color : T.Colors.textTertiary.color)
+                            .fill(style.dot)
                             .frame(width: 6, height: 6)
                         Text(pres.modelText)
                             .font(.system(size: 10.5, weight: .medium))
-                            .foregroundColor(agentActive ? T.Colors.statusRunningText.color : T.Colors.textSecondary.color)
+                            .foregroundColor(style.text)
                             .lineLimit(1)
+                        if let status = pres.statusText {
+                            Text("· \(status)")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundColor(style.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: 140, alignment: .leading)
+                        }
                         if pres.turnsText != "—" {
                             Text("· \(pres.turnsText)")
                                 .font(.system(size: 9.5))
@@ -195,18 +281,18 @@ public struct WindowFooterView: View {
                     .padding(.vertical, 3)
                     .background(
                         Capsule()
-                            .fill(agentActive ? T.Colors.statusRunningPill.color : T.Colors.glassCard.color)
+                            .fill(style.pill)
                     )
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                agentActive ? T.Colors.statusRunningText.color.opacity(0.28) : T.Colors.glassBorder.color,
+                                style.border,
                                 lineWidth: 0.5
                             )
                     )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("執行記錄：\(pres.modelText)")
+                .accessibilityLabel("執行記錄：\(pres.modelText)\(pres.statusText.map { " · \($0)" } ?? "")")
 
                 if let tool = pres.latestToolText {
                     Button {

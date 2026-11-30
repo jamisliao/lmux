@@ -157,7 +157,13 @@ enum ClaudeProcess {
     /// up once per foreground group (a new job is a new group) and again after a title change
     /// (`exec vim` keeps the group), never per redraw.
     @MainActor static func foregroundName(_ pane: Pane) -> String? {
-        if pane.runsClaude { return pane.agentKind == .codex ? "Codex" : "Claude Code" }
+        if pane.runsClaude {
+            switch pane.agentKind {
+            case .claude: return "Claude Code"
+            case .codex: return "Codex"
+            case .agy: return "Antigravity"
+            }
+        }
         if let app = pane.programApp { return app }
         let fg = pane.foregroundPID
         guard fg > 0 else { return nil }
@@ -325,7 +331,7 @@ extension LmuxController {
     /// Make sure the turn list matches the transcript on disk; update off-main if not
     /// (only the bytes Claude appended are parsed). Calls `then` (on main) once fresh.
     func refreshTurns(_ pane: Pane, then: (@MainActor () -> Void)? = nil) {
-        guard let path = pane.transcriptPath else { return }
+        guard pane.agentKind != .agy, let path = pane.transcriptPath else { return }
         let stamp = FileStamp.of(path)
         if pane.hover.loadedPath == path, pane.hover.stamp == stamp { then?(); return }
         guard !pane.hover.loading else {
@@ -370,7 +376,7 @@ extension LmuxController {
 
     /// Fresh turns, awaited (used by actions, not by hover).
     func loadTurns(_ pane: Pane) async -> [TranscriptIndex.Turn] {
-        guard let path = pane.transcriptPath else { return [] }
+        guard pane.agentKind != .agy, let path = pane.transcriptPath else { return [] }
         let telemetryGen = telemetryGeneration[pane.id, default: 0]
         if let snap = await transcripts.snapshot(pane: pane.id, path: path) {
             apply(snap, path: path, to: pane, telemetryGen: telemetryGen)
@@ -388,7 +394,7 @@ extension LmuxController {
 
     func paneMouseMoved(_ pane: Pane, _ p: NSPoint) {
         pane.hover.point = p
-        guard !pane.busy, !pane.hover.selecting, pane.view.overlay.card == nil, pane.transcriptPath != nil else {
+        guard pane.agentKind != .agy, !pane.busy, !pane.hover.selecting, pane.view.overlay.card == nil, pane.transcriptPath != nil else {
             hideHoverActions(pane); return
         }
         refreshTurns(pane) { [weak self, weak pane] in
@@ -418,7 +424,7 @@ extension LmuxController {
         // Edit / remove drive Claude Code's rewind: Codex turns, ! shell commands (rewinding to one
         // is refused) and turns from before a compaction (not in Claude's menu) get Copy only (no
         // broken buttons), so nothing to show before they have a reply.
-        let editable = !pane.runsCodex && !(t.map { RewindMenu.isShellCommand($0.prompt) || $0.beforeCompaction } ?? false)
+        let editable = pane.agentKind == .claude && !(t.map { RewindMenu.isShellCommand($0.prompt) || $0.beforeCompaction } ?? false)
         if !editable, !hasReply { hideHoverActions(pane); return }
         // The conversation's first turn (the transcript's, not the first on screen) has no ×: it would
         // remove the whole conversation. ✎ stays.
@@ -701,7 +707,12 @@ extension LmuxController {
     /// Copy a turn's reply (nil = the last reply) as its original markdown.
     @discardableResult
     public func copyOriginal(_ pane: Pane, turnIndex: Int? = nil) async -> String? {
-        let name = pane.runsCodex ? "Codex" : "Claude"
+        let name: String
+        switch pane.agentKind {
+        case .claude: name = "Claude"
+        case .codex: name = "Codex"
+        case .agy: name = "Antigravity"
+        }
         var md: String?
         // Codex's last reply as its Stop reported it (the rollout is the fallback).
         if turnIndex == nil, pane.runsCodex, let last = pane.lastReply, !last.isEmpty { md = last }
@@ -804,8 +815,8 @@ extension LmuxController {
     /// A prompt reached Claude (UserPromptSubmit). If the user just pressed Return here,
     /// offer to take it back for 3s.
     func promptSubmitted(_ pane: Pane, prompt: String?) {
-        // Undo rewinds the turn (Claude Code's rewind menu): not offered for Codex.
-        guard !pane.runsCodex, !pane.busy, let prompt, !prompt.isEmpty, let r = pane.lastReturnAt, Date().timeIntervalSince(r) < 3 else { return }
+        // Undo rewinds the turn (Claude Code's rewind menu): not offered for Codex or Antigravity.
+        guard pane.agentKind == .claude, !pane.busy, let prompt, !prompt.isEmpty, let r = pane.lastReturnAt, Date().timeIntervalSince(r) < 3 else { return }
         pane.lastReturnAt = nil
         showUndoToast(pane, prompt: prompt, sinceOffset: pane.lastReturnOffset)
     }
@@ -912,7 +923,14 @@ extension LmuxController {
         if fg > 0, let pid = ClaudeProcess.representative(ofGroup: fg) {
             let name = ClaudeProcess.name(pid) ?? "a process"
             if ClaudeProcess.shells.contains(name) { return nil }
-            return pane.runsClaude ? (pane.agentKind == .codex ? "Codex" : "Claude Code") : name
+            if pane.runsClaude {
+                switch pane.agentKind {
+                case .claude: return "Claude Code"
+                case .codex: return "Codex"
+                case .agy: return "Antigravity"
+                }
+            }
+            return name
         }
         return pane.surface?.needsConfirmQuit == true ? "a process" : nil
     }

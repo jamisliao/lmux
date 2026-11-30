@@ -258,9 +258,12 @@ func runPreview() async -> Int32 {
         )
         r.check("E2E HTML 載入同資料夾 CSS／圖片與網路 script", htmlReady)
         await sleepMs(250)
-        try? htmlSrc.replacingOccurrences(of: "V1", with: "V2").write(to: pageHTML, atomically: true, encoding: .utf8)
+        // Exercise an in-place write here. The next check covers replacing the inode.
+        let didWriteV2 = (try? htmlSrc.replacingOccurrences(of: "V1", with: "V2")
+            .write(to: pageHTML, atomically: false, encoding: .utf8)) != nil
+        let didReloadV2 = await waitPreviewJS(p1.preview?.webView, "Boolean(document.body?.innerText.includes('V2'))")
         r.check("E2E 檔案改寫後預覽 tab 自動更新",
-                await waitPreviewJS(p1.preview?.webView, "Boolean(document.body?.innerText.includes('V2'))"))
+                didWriteV2 && didReloadV2)
         let swapURL = siteDir.appendingPathComponent(".swap.html.tmp")
         try? htmlSrc.replacingOccurrences(of: "V1", with: "V3").write(to: swapURL, atomically: false, encoding: .utf8)
         _ = try? FileManager.default.replaceItemAt(pageHTML, withItemAt: swapURL)
