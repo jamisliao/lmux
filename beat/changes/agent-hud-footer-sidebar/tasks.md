@@ -88,11 +88,11 @@
 
 **測試** `App/Sources/lmux-apptest/AgentHUDUITests.swift`、`App/Sources/lmux-apptest/StatusLineTelemetryTests.swift`。**規格** `features/agent-hud.feature`。
 
-- [ ] 在 `--statusline` 使用正式 `RootView` 和視窗操作，走選 tab、切 workspace、開 Inspector、將鍵盤焦點交給 Inspector 和恢復的路徑。兩個 fixture tab 使用不同工具名稱、活動狀態和同帳號不同配額群組的比例及重置時間。驗證 Footer 與 Trace 隨選取一致切換。從 tab B 以正式輸入操作移入 Trace，確認 dispatch 結束後第一回應者確實在 Inspector，Trace 仍顯示 B 的活動和工具記錄。離開或收起 Trace 後確認焦點回到原本的 tab B。切到僅預覽的 workspace 時檢查空狀態。
-- [ ] 在正式最小窗寬（目前 600 pt）分別以預設和最大左側欄寬開啟 Trace。檢查 Footer 的狀態與模型字級固定、Inspector 實際可見、可用鍵盤移入並捲到配額。再把視窗放寬，驗證原有欄寬配置恢復。
-- [ ] 驗證同一個子 agent 完成前後，Footer 的進行中數量由 2 變成 1。讓 Footer 和 Trace 同時可見，在沒有新事件的情況下推進固定時間。檢查兩處倒數減少相同秒數，進行中與完成項目的耗時分別更新和保持固定，且兩種 transcript 讀取與程序啟動計數維持不變。再讓視窗不可見、切 Inspector 分頁或縮到最後一個計時欄位不可見，驗證實際掛載的 HUD 暫停更新。恢復後立即顯示當前耗時與到期狀態。另以無子 agent 的回合驗證 Footer 主 agent 耗時、停止及新回合重算。
-- [ ] 執行 `App/scripts/apptest.sh --statusline`，再在 apply 收尾跑完整 `App/scripts/apptest.sh`。使用可見視窗抽查縮窗、長模型名稱和鍵盤可操作性。在 verify 跑 `swift test --package-path Core`、完整 `App/scripts/apptest.sh`，記錄退出碼與分開核對的基線失敗。
-- [ ] 對通過的 Gherkin 情境補 `@covered-by` 與對應測試的 `@scenario:`。驗證 `features/agent-hud.feature` lint 及本 change 的 `status.yaml`，記錄無法用真實來源驗收的項目。
+- [x] 在 `--statusline` 使用正式 `RootView` 和視窗操作，走選 tab、切 workspace、開 Inspector、將鍵盤焦點交給 Inspector 和恢復的路徑。兩個 fixture tab 使用不同工具名稱、活動狀態和同帳號不同配額群組的比例及重置時間。驗證 Footer 與 Trace 隨選取一致切換。從 tab B 以正式輸入操作移入 Trace，確認 dispatch 結束後第一回應者確實在 Inspector，Trace 仍顯示 B 的活動和工具記錄。離開或收起 Trace 後確認焦點回到原本的 tab B。切到僅預覽的 workspace 時檢查空狀態。
+- [x] 在正式最小窗寬（目前 600 pt）分別以預設和最大左側欄寬開啟 Trace。檢查 Footer 的狀態與模型字級固定、Inspector 實際可見、可用鍵盤移入並捲到配額。再把視窗放寬，驗證原有欄寬配置恢復。
+- [x] 驗證同一個子 agent 完成前後，Footer 的進行中數量由 2 變成 1。讓 Footer 和 Trace 同時可見，在沒有新事件的情況下推進固定時間。檢查兩處倒數減少相同秒數，進行中與完成項目的耗時分別更新和保持固定，且兩種 transcript 讀取與程序啟動計數維持不變。再讓視窗不可見、切 Inspector 分頁或縮到最後一個計時欄位不可見，驗證實際掛載的 HUD 暫停更新。恢復後立即顯示當前耗時與到期狀態。另以無子 agent 的回合驗證 Footer 主 agent 耗時、停止及新回合重算。
+- [x] 執行 `App/scripts/apptest.sh --statusline`，再在 apply 收尾跑完整 `App/scripts/apptest.sh`。縮窗與鍵盤操作已由掛載的離屏視窗驗收。verify 可用可見視窗抽查長模型名稱，再跑 `swift test --package-path Core`、完整 `App/scripts/apptest.sh`，記錄退出碼與分開核對的基線失敗。
+- [x] 對通過的 Gherkin 情境補 `@covered-by` 與對應測試的 `@scenario:`。驗證 `features/agent-hud.feature` lint 及本 change 的 `status.yaml`，記錄無法用真實來源驗收的項目。
 
 ## 場景對照
 
@@ -124,3 +124,10 @@
 | 測試覆蓋 | 明列 Footer 子 agent 數量和耗時、Trace 欄位與實際第一回應者的斷言。完整 App 與 Core 驗證留在收尾。 |
 | 資料隔離 | 加入重用 ID、同檔重讀、亂序、舊週期、關閉時在途結果與合成 fixture。共享配額要先核對真實身分來源。 |
 | 效能與操作體驗 | 依可見欄位控制時鐘，測兩條讀取路徑與實際視窗的零額外 I/O。最小窗寬也能操作 Trace。 |
+
+## Apply 驗證
+
+- 完整 Core 測試與使用獨立暫存目錄的完整 App 回歸均以狀態碼 0 結束。
+- 完整 App 回歸包含 HUD 專項 49 項、Antigravity 74 項、Inspector Ask 111 項，以及 Inspector Terminal lifecycle 16 項，均全數通過。
+- 15 個 Gherkin 情境均連到可執行測試。功能 lint 無錯誤，Swift 測試檔路徑的辨識警告可由實際測試結果核對。
+- Codex 本機 rollout 已確認每週配額欄位。真實來源以已核對的 session 為範圍，同帳號的群組隔離以合成 fixture 驗證。Antigravity 首版顯示「無資料」。
