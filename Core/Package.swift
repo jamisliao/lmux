@@ -13,7 +13,7 @@ let package = Package(
         // PrivateFile alone, so lmux-hook (settings.json writes) doesn't link the transcript code.
         .target(name: "LmuxPrivateFile"),
         .target(name: "LmuxTranscript", dependencies: ["LmuxPrivateFile"], exclude: ["FORMAT.md"]),
-        .target(name: "LmuxHooks", dependencies: ["LmuxPrivateFile"]),
+        .target(name: "LmuxHooks", dependencies: ["LmuxPrivateFile"], exclude: ["README.md"]),
         .executableTarget(name: "lmux-transcript", dependencies: ["LmuxTranscript"]),
         .executableTarget(name: "lmux-hook", dependencies: ["LmuxHooks"]),
         .testTarget(name: "LmuxTranscriptTests", dependencies: ["LmuxTranscript"], resources: [.copy("Fixtures")]),

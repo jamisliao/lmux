@@ -334,6 +334,7 @@ import Testing
         // Codex records the path it loaded: through a symlinked home (a linked ~/.codex, /tmp vs
         // /private/tmp) it differs from lmux's, and still counts.
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-trust-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("real"), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("link"), withDestinationURL: dir.appendingPathComponent("real"))
         let linked = dir.appendingPathComponent("link/hooks.json").path
