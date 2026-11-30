@@ -141,7 +141,7 @@ _Avoid_: rc snippet、shell integration（Ghostty 的 shell integration 是另�
 _Avoid_: 正式介面、mockup 網頁、preview 頁面
 
 **右側 Inspector**:
-視窗右側可收合與調寬（`⌥⌘B`）的輔助面板，提供「即時預覽」、「變更 (Diff)」與「執行記錄」三個分頁（最早見於 **UI 原型**，現已實作於正式 macOS App）。
+視窗右側可收合與調寬（`⌥⌘B`）的輔助面板，提供「即時預覽」、「變更 (Diff)」、「執行記錄」與「終端機」分頁（最早見於 **UI 原型**，現已實作於正式 macOS App）。
 _Avoid_: 右側欄、預覽面板、預覽 tab
 
 **Inspector 終端機**:

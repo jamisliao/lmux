@@ -1,10 +1,10 @@
 ---
 change: inspector-terminal
-date: 2026-11-29
-sha: a1f23ca
+date: 2026-11-30
+sha: c69c878
 mode: incremental
-round: 5
-base: efd69fc
+round: 8
+base: 04b28e2
 findings:
   - { id: F1, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:507", fix: "Include busy Inspector shells in quit and workspace-close confirmation and use consistent busy detection for direct Inspector close.", status: fixed }
   - { id: F2, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:975", fix: "Preserve the workspace and its live Inspector shell when the last central tab exits or is moved to another workspace.", status: fixed }
@@ -14,8 +14,8 @@ findings:
   - { id: F6, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:461", fix: "Preserve keyboard focus on the original visible Inspector shell when its close confirmation is canceled.", status: fixed, reach: reachable }
   - { id: F7, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:402", fix: "Synchronize Inspector surface focus and rendering with window activation, occlusion, and view attachment.", status: fixed, reach: reachable }
   - { id: F8, severity: WARNING, dimension: 1C, scenario: "收合後可點擊中央已印出的折行路徑並在右側預覽", file: "App/Sources/lmux-apptest/InspectorTerminalPreviewTests.swift:75", fix: "Capture the original Inspector surface before collapse and fail explicitly if that session disappears or is replaced.", status: fixed, reach: reachable }
-  - { id: F9, severity: SUGGESTION, dimension: 5A, scenario: "", file: "GLOSSARY.md:121", fix: "Include the Terminal tab in the Right Inspector tab list in GLOSSARY.md and beat/CONTEXT.md.", status: open, reach: reachable }
-  - { id: F10, severity: SUGGESTION, dimension: 5C, scenario: "", file: "App/README.md:3", fix: "Include the Terminal tab and its focus behavior in the App overview and module description.", status: open, reach: reachable }
+  - { id: F9, severity: SUGGESTION, dimension: 5A, scenario: "", file: "GLOSSARY.md:121", fix: "Include the Terminal tab in the Right Inspector tab list in GLOSSARY.md and beat/CONTEXT.md.", status: fixed, reach: reachable }
+  - { id: F10, severity: SUGGESTION, dimension: 5C, scenario: "", file: "App/README.md:3", fix: "Include the Terminal tab and its focus behavior in the App overview and module description.", status: fixed, reach: reachable }
   - { id: F11, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:1529", fix: "Keep Inspector undo bindings and menu actions from invoking Undo Send on a central session.", status: fixed }
   - { id: F12, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/SidebarSelection.swift:135", fix: "Consume the key that dismisses the workspace close card or explicitly deliver it to the restored Inspector responder.", status: fixed, reach: reachable }
   - { id: F13, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Controller.swift:1017", fix: "Preserve the Inspector session without repeatedly launching a finite configured command when the replacement central pane exits.", status: fixed, reach: reachable }
@@ -25,48 +25,45 @@ findings:
   - { id: F17, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/ZoomClearReorder.swift:290", fix: "Trace the extra idle CPU after a sidebar drag and restore the existing CPU budget check in the full App run.", status: fixed }
   - { id: F18, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:142", fix: "Trace the post-exit OSC 7501 completion and ensure it produces exactly one notification and preserves the expected cleanup state.", status: fixed }
   - { id: F19, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:256", fix: "Trace the OSC 7501 exit watch and make killed reporters return to idle and clear the header without waiting for a title change or polling.", status: fixed }
+  - { id: F20, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/InspectorTerminalWindowTests.swift:26", fix: "Trace the mount and responder state when switching from Preview to an existing shell and ensure it takes keyboard focus without another window activation.", status: fixed }
+  - { id: F21, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/InspectorTerminalInteractionTests.swift:221", fix: "Give the real shell enough uptime to take Ghostty's normal exit path and keep the cleanup and focus assertions.", status: fixed }
 ---
 
-# inspector-terminal 第 5 輪驗證
+# inspector-terminal 第 8 輪驗證
 
-本輪採增量驗證，範圍為 `efd69fc..a1f23ca`。兩位獨立審查者複查 F17 的閒置量測、F18 的程序群組判斷與測試，以及 F9、F10 的文件現況。六個 Inspector Gherkin 情境與測試對照沒有變更，本輪沿用前輪的規格審查結果，並重跑完整 App 與 Core 測試。
+本輪採增量驗證，範圍為 `04b28e2..c69c878`。兩位獨立審查者複查工作目錄、警示、輸入焦點、Escape、關閉與測試差異。六個情境文字未變更，其原有對照沿用前輪。完整本機 App 與 Core 測試使用固定快照 `55e8b63`。後續提交 `c69c878` 只修改 shell 退出測試，另以該版本重跑 Inspector 專項。
 
 | 維度 | 結果 | 摘要 |
 | --- | --- | --- |
 | 1A Gherkin 品質 | 沿用 | 六個情境無變更。 |
-| 1B 測試覆蓋 | 沿用 | 六個情境都有可執行的 App 測試，測試對照無變更。 |
-| 1C 測試品質 | 通過 | 使用同樣的 CPU 門檻，並驗證一個尚未回收的退出成員確實留在群組。 |
-| 2 提案對齊 | 通過 | 本輪差異未發現與 Inspector 提案的落差。 |
+| 1B 測試覆蓋 | 沿用 | 六個情境都保有對應的 App 測試。 |
+| 1C 測試品質 | 通過 | 六個情境都有可執行的行為斷言，涵蓋 shell 輸出、工作目錄、焦點、版面與 session 身分。 |
+| 2 提案對齊 | 通過 | 工作目錄優先順序、workspace shell 歸屬、收合與取回焦點、顯式關閉及預覽後接續原 shell 均有對應實作。 |
 | 3 設計遵循 | 略過 | design 階段為 `skipped`。 |
-| 4 程式品質 | 通過 | 獨立審查確認 F17、F18 的修正，未發現新的 Critical。 |
-| 5 文件同步 | 待補 | F9、F10 仍是文件建議。 |
+| 4 程式品質與回歸 | 未通過 | 完整 App 測試發現 F20。Ghostty 關閉快捷鍵的存活程序確認、取消後恢復焦點及輸入路由已複查。 |
+| 5 文件同步 | 通過 | F9、F10 的分頁與焦點說明已補齊。 |
 
-## 複查
+## Findings
 
-- **F17** 等候拖曳前後的排程存檔完成，再執行原有四秒 CPU 取樣與 CVDisplayLink 檢查。本輪拖曳前 0.75%、拖曳後 0.83%，通過原有門檻。最初的 1.18% 超標成因仍未確認。 `App/Sources/lmux-apptest/ZoomClearReorder.swift:240`、`:290`。
-- **F18** 程序群組只剩已退出但尚未回收的成員時，緩衝的 `done` 可被接收一次。程序快照失敗或資料不完整時維持保守判斷。本輪重現案例正好發出一次通知，完成狀態、清理和暫停程序檢查均通過。 `App/Sources/LmuxUI/MessageActions.swift:181`、`App/Sources/lmux-apptest/Agents.swift:201`。
-- **F9** `GLOSSARY.md` 和 `beat/CONTEXT.md` 的 Right Inspector 分頁清單仍缺「終端機」。
-- **F10** `App/README.md` 的概覽與 LmuxUI 模組說明仍缺「終端機」及其焦點行為。
+- **F20，Critical，待修。** 從 Preview 切到已存在的 Inspector shell 時，完整回歸的 window 組 18/19。測試在三秒內未同時觀察到 surface 可見與成為第一響應者。模擬視窗重新取得焦點後，Ghostty 焦點檢查通過。現有紀錄無法區分首次切換時是掛載未完成，還是第一響應者切換未完成。專項重跑 window 組 19/19。該提交只修改 lifecycle 測試，F20 所涉程式和測試未改。請在原路徑補齊掛載、待處理焦點與響應者的診斷，並重跑完整 App 套件。
+- **F21，Critical，已修。** 完整回歸的 lifecycle 組 13/14，失敗的是 shell 退出後的清理及中央焦點。Ghostty 在 macOS 對啟動未滿 250 ms 就退出的程序採用另一條處理路徑，當時的測試可能過早送出 `exit`。`c69c878` 讓真實 shell 多執行一秒再退出，保留清理及焦點斷言。新版 lifecycle 專項通過 14/14。
+- 依第 8 輪收斂規則，另兩項非 Critical 審查意見只計數。
 
 ## 自動化測試
 
-- 採預設必測模式，共六項 `@e2e` 情境。Feature lint 與 Beat 結構檢查通過。結構檢查提示全庫同時有兩個 active changes。
-
-- App E2E 以獨立 `TMPDIR` 執行完整 `App/scripts/apptest.sh`，退出碼 1。Inspector 135/135、Liquid Glass 86/86、GPU 25/25、相容性 93/93。視窗隔離與暫存目錄檢查通過。shell 歷史有變動，腳本列為非阻擋提示，來源未確認。
-- Core 執行完整 `swift test --package-path Core`，退出碼 0。Swift Testing 243 項及 XCTest 8 項全數通過。
-
-## Critical
-
-- **F19** OSC 7501 回報程序在工作中被終止後，預期由退出監測自動清理。測試在等待上限內仍看到 `running(nil)`，窗格標題仍是 `my-agent`。兩項斷言屬同一案例，agent 測試共 82 項通過、2 項失敗。此案例早先也曾間歇失敗，根因尚未確認。 `App/Sources/lmux-apptest/Agents.swift:256`、`:259`、`App/Sources/LmuxUI/Agent.swift:690`。
+- Feature lint 與 Beat 結構檢查均無錯誤。結構檢查提示同時有兩個 active changes。
+- `55e8b63` 的完整本機 App 端對端與回歸套件退出碼為 1，47 組回報共 2,039/2,041 項通過。OSC 7501 群組最後一個成員退出與清理通過。視窗隔離、暫存目錄與 shell 歷史檢查均通過。
+- `55e8b63` 的 Core 行為測試退出碼為 0，Swift Testing 243 項及 XCTest 7 項通過。`c69c878` 無 Core 修改。
+- `c69c878` 的 `App/scripts/apptest.sh --inspector-terminal` 退出碼為 0，159/159 項通過。可見視窗的關閉對話框案例屬於 CI 專用的 `--real-window` 階段，本輪僅審查程式。
 
 ## 結果
 
-第 5 輪結果為 `issues-found`，F19 需要修正。含文件建議在內的開啟項目由上一輪的 4 項降至 3 項。程序群組判斷是共用程式碼，需要逐項重讀全部規格時可另跑 `/beat:verify inspector-terminal full`。F19 完成後，建議將共用的 App 測試穩定性工作拆成獨立變更。
+第 8 輪有 1 項未解決的 Critical，0 項未解決的 Warning。
 
-## F19 修正與回歸
+未解決項目從 0 增加到 1。下一次修正前，先對照最近的 `c69c878` 測試變更與 `6ab86c6` 的輸入路由變更，確認完整回歸觀察到的 Preview 切回失敗。修完本輪後，後續焦點與關閉行為變更宜拆成較小的變更驗證。
 
-新增測試讓 OSC 7501 回報程序的群組首領先退出，另一個成員繼續存活。舊版未接續監測該成員，最後一個成員退出後，窗格仍為 running 且保留原標題，重現清理失敗。修正後，退出監測會在同一群組轉移到存活成員。安裝監測時也會檢查成員是否已退出，延遲回呼則核對群組與監測來源，避免處理已替換的監測。
+## F20 修正紀錄
 
-OSC 7501 專項由 83/86 提升至 86/86。首領退出後仍顯示 running，最後一個成員退出後自動回到 idle 並更新標題，無須更改標題或輪詢。緩衝的 `done` 仍只處理一次，已暫停的成員仍視為存活。
+回歸測試讓 surface 先掛載，再將 SwiftUI 容器接上視窗。修正前，surface 已可見且持有待處理的焦點請求，第一響應者仍留在中央。修正後，容器接上原視窗即排程同步，原 shell 取得鍵盤焦點。視窗組由 19/20 變成 20/20。
 
-以獨立 `TMPDIR` 執行完整 `App/scripts/apptest.sh`，退出碼為 0。OSC 7501 86/86、Inspector Terminal 135/135、GPU 25/25、相容性 93/93。視窗隔離、暫存目錄及 shell 歷史檢查均通過。舊版可透過群組首領先退出的案例重現症狀，上一輪間歇失敗的實際事件順序未留有紀錄。
+基於 `29f1910` 加上 F20 修正的固定快照，Inspector Terminal 專項通過 163/163，完整 App 回歸中的 F20 也通過。完整 App 套件退出碼為 1，共 2,038/2,045 項通過。其他失敗分別出現在 Rewind 移除、Preview 候選檔瀏覽歷史及 hooks 提示。本輪保留第 8 輪的驗證結果，並同步已解決後的 finding 計數。

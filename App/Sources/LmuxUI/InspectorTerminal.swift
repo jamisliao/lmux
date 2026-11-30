@@ -2,6 +2,15 @@ import AppKit
 import LmuxTerminal
 
 extension LmuxController {
+    private static var interactiveInspectorShell: String {
+        let shellPointer = getpwuid(getuid())?.pointee.pw_shell
+        let accountShell = shellPointer.map { String(cString: $0) }
+        let shell = accountShell.flatMap { path in
+            path.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        } ?? "/bin/sh"
+        return ClaudeCommand.shellQuote(shell) + " -i"
+    }
+
     var visibleInspectorTerminal: SurfaceView? {
         guard model.inspectorVisible, model.inspectorTab == .terminal,
               root?.rightInspectorHost.isHidden == false,
@@ -27,7 +36,8 @@ extension LmuxController {
                 return FileManager.default.fileExists(atPath: path, isDirectory: &directory)
                     && directory.boolValue
             }
-        let terminal = SurfaceView(app: app, options: SurfaceOptions(command: command, workingDirectory: cwd))
+        let shellCommand = command ?? (headless ? "/bin/sh -i" : Self.interactiveInspectorShell)
+        let terminal = SurfaceView(app: app, options: SurfaceOptions(command: shellCommand, workingDirectory: cwd))
         guard terminal.surface != nil else { return }
         terminal.onFocusChange = { [weak self, weak terminal] focused in
             guard let terminal else { return }
@@ -58,7 +68,7 @@ extension LmuxController {
             let shown = terminal === visible
             if terminal.occlusionVisible != shown { terminal.setOcclusion(visible: shown) }
             if terminal !== attached, window.firstResponder === terminal { focusCurrent() }
-            terminal.focusDidChange(shown && terminal.windowIsKey && window.firstResponder === terminal)
+            terminal.focusDidChange(terminal === attached && terminal.windowIsKey && window.firstResponder === terminal)
         }
     }
 

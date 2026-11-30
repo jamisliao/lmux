@@ -27,9 +27,25 @@ private struct InspectorTerminalHost: NSViewRepresentable {
     let terminal: SurfaceView
     let controller: LmuxController
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    final class HostView: NSView {
+        var scheduleVisibilityUpdate: (() -> Void)?
 
-    func updateNSView(_ host: NSView, context: Context) {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // SwiftUI can populate this host before AppKit attaches it.
+            if window != nil { scheduleVisibilityUpdate?() }
+        }
+    }
+
+    func makeNSView(context: Context) -> HostView { HostView() }
+
+    func updateNSView(_ host: HostView, context: Context) {
+        host.scheduleVisibilityUpdate = { [weak controller, weak terminal, weak host] in
+            DispatchQueue.main.async {
+                guard let controller, let terminal, let host, terminal.superview === host else { return }
+                controller.updateInspectorTerminalVisibility()
+            }
+        }
         if terminal.superview !== host {
             for child in host.subviews {
                 if let old = child as? SurfaceView {
@@ -43,13 +59,11 @@ private struct InspectorTerminalHost: NSViewRepresentable {
             terminal.autoresizingMask = [.width, .height]
             host.addSubview(terminal)
         }
-        DispatchQueue.main.async { [weak controller, weak terminal, weak host] in
-            guard let controller, let terminal, terminal.superview === host else { return }
-            controller.updateInspectorTerminalVisibility()
-        }
+        host.scheduleVisibilityUpdate?()
     }
 
-    static func dismantleNSView(_ host: NSView, coordinator: ()) {
+    static func dismantleNSView(_ host: HostView, coordinator: ()) {
+        host.scheduleVisibilityUpdate = nil
         for view in host.subviews {
             if let terminal = view as? SurfaceView {
                 terminal.focusDidChange(false)

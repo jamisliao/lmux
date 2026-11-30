@@ -23,11 +23,31 @@ func runInspectorTerminalWindow() async -> Int32 {
     }
     report.check("an Inspector shell created behind another tab starts unfocused",
                  !right.focused && !right.occlusionVisible)
+    // SwiftUI can insert the surface into its host before AppKit attaches that host.
+    let root = controller.root!
+    let host = root.rightInspectorHost
+    root.layoutSubtreeIfNeeded()
+    host.removeFromSuperview()
     controller.showInspectorTab(.terminal)
+    host.layoutSubtreeIfNeeded()
+    let mountedOffWindow = await inspectorTerminalWait {
+        right.isDescendant(of: host) && right.window == nil
+    }
+    // Let the representable's deferred update run while the host is still detached.
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+    report.check("the Inspector surface mounts before its host attaches to the window",
+                 mountedOffWindow && controller.pendingInspectorTerminalFocus === right)
+    root.addSubview(host)
     let mounted = await inspectorTerminalWait {
         controller.visibleInspectorTerminal === right && controller.window.firstResponder === right
     }
-    report.check("the Inspector takes keyboard focus when opened", mounted)
+    report.check("the Inspector takes keyboard focus when opened", mounted,
+                 mounted ? "" : "attached=\(right.window === controller.window) "
+                    + "visible=\(controller.visibleInspectorTerminal === right) "
+                    + "pending=\(controller.pendingInspectorTerminalFocus === right) "
+                    + "responder=\(controller.window.firstResponder === right)")
     right.focusDidChange(false)
     controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: controller.window))
     report.check("a key-window event refreshes Ghostty focus on the Inspector responder", right.focused)
@@ -122,12 +142,14 @@ func runInspectorTerminalWindow() async -> Int32 {
 
     controller.window.makeFirstResponder(right)
     controller.windowShownOverride = false
-    controller.windowDidMiniaturize(Notification(name: NSWindow.didMiniaturizeNotification, object: controller.window))
-    report.check("window hide suspends rendering and Ghostty keyboard focus",
-                 !right.occlusionVisible && !right.focused)
+    controller.windowDidChangeOcclusionState(Notification(name: NSWindow.didChangeOcclusionStateNotification,
+                                                          object: controller.window))
+    report.check("occlusion suspends rendering while the key window retains Ghostty keyboard focus",
+                 !right.occlusionVisible && right.focused)
     controller.windowShownOverride = true
-    controller.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: controller.window))
-    report.check("showing the window restores rendering and keyboard focus to the same Inspector",
+    controller.windowDidChangeOcclusionState(Notification(name: NSWindow.didChangeOcclusionStateNotification,
+                                                          object: controller.window))
+    report.check("showing the window restores rendering without moving Inspector keyboard focus",
                  right.occlusionVisible && right.focused && controller.window.firstResponder === right)
     controller.windowShownOverride = nil
     return finish(report, controller)
@@ -173,6 +195,13 @@ func runInspectorTerminalCloseConfirmation() async -> Int32 {
                  controller.sendDenial(to: pane, tokenPane: nil, peerPID: peer.map(Int.init),
                                        allowExternal: true, allowCrossPane: false) == .crossPaneDenied,
                  "group=\(inspectorGroup), peer=\(peer ?? 0), peer tty group=\(reportedGroup ?? 0)")
+    if let peer {
+        // No Ask payload is supplied. Check the origin gate without creating a pending request.
+        let denial = controller.handleAskCreate(["pane": pane.id, "_peerpid": Int(peer)])
+        report.check("the Ask origin gate enforces the Inspector cross-pane restriction before parsing a request",
+                     controller.allowExternalSend && !controller.allowCrossPaneSend &&
+                     (denial["error"] as? String)?.contains("allowCrossPaneSend") == true)
+    }
     report.check("the quit confirmation includes the hidden Inspector job",
                  controller.quitConfirmationWorkspaceTitles.last == workspace.title &&
                  controller.quitConfirmationWorkspaceTitles.count == controller.panesNeedingQuitConfirmation.count + 1)
