@@ -56,6 +56,16 @@ let headless = !CommandLine.arguments.contains("--visible")
 /// Sink scripts, sinks and demo scripts of this run (removed when the harness exits).
 let imetestTempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-imetest-\(getpid())")
 
+/// Run fixture executables through the launcher’s history write restriction.
+func imePaneOptions(executable: String) -> SurfaceOptions {
+    func quoted(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+    let wrapper = ProcessInfo.processInfo.environment["LMUX_IMETEST_PANE_WRAPPER"]
+    let command = [wrapper, executable].compactMap { $0 }.map(quoted).joined(separator: " ")
+    return SurfaceOptions(command: command)
+}
+
 /// A terminal window whose child process is a byte sink: the pty is put in
 /// raw mode (echo kept on so text is rendered) and everything the terminal
 /// writes to the pty is appended to a file we can inspect.
@@ -86,7 +96,7 @@ final class SinkTerminal {
         """.write(to: script, atomically: true, encoding: .utf8)
         chmod(script.path, 0o755)
 
-        view = makeView(runtime.app!, SurfaceOptions(command: script.path))
+        view = makeView(runtime.app!, imePaneOptions(executable: script.path))
         if headless {
             // Borderless and far off-screen: rendered (so pixels can be read
             // from the IOSurface) but never visible, never key, never activating.

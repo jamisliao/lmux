@@ -141,7 +141,7 @@ func runRealIMEProbe(runtime: GhosttyRuntime) async -> Int32 {
 func probeFocusChange(runtime: GhosttyRuntime, korean: String) async -> Int {
     let a = SinkTerminal(runtime: runtime, view: { RecordingSurfaceView(app: $0, options: $1) }, title: "probe focus")
     guard await a.waitReady() else { print("FAIL  [real-IME] focus terminal ready"); return 1 }
-    let b = RecordingSurfaceView(app: runtime.app!, options: SurfaceOptions(command: "/bin/cat"))
+    let b = RecordingSurfaceView(app: runtime.app!, options: imePaneOptions(executable: "/bin/cat"))
     b.frame = NSRect(x: 0, y: 0, width: 200, height: 60)
     a.view.addSubview(b)
     if let ctx = a.view.inputContext { ctx.selectedKeyboardInputSource = korean; ctx.activate() }
