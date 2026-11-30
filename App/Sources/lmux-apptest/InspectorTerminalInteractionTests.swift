@@ -223,4 +223,34 @@ func runInspectorTerminalLifecycle(_ controller: LmuxController, _ report: Repor
         report.check("a shell exit frees the Inspector and returns keyboard focus to the central terminal",
                      exited && controller.window.firstResponder === pane.surface)
     }
+    let config = paths.stateDir.appendingPathComponent("lmux-config")
+    guard LmuxConfig.configFile == config else {
+        report.check("the shared foreground group config is isolated", false)
+        return
+    }
+    do {
+        let original = try String(contentsOf: config, encoding: .utf8)
+        try (original + "\nconfirm-close-surface = false\n").write(to: config, atomically: true, encoding: .utf8)
+        controller.reloadTerminalConfig()
+    } catch {
+        report.check("configured the shared foreground group fixture", false, error.localizedDescription)
+        return
+    }
+    controller.openInspectorTerminal(in: workspace, command: "/bin/sh")
+    guard let shell = workspace.inspectorTerminal else {
+        report.check("opened a shell for the shared foreground group fixture", false)
+        return
+    }
+    let shellReady = await inspectorTerminalWait {
+        guard let pid = ClaudeProcess.representative(ofGroup: shell.foregroundPID) else { return false }
+        return ClaudeProcess.name(pid).map(ClaudeProcess.shells.contains) == true &&
+            shell.foregroundPID == getsid(pid) && !shell.needsConfirmQuit
+    }
+    let group = shell.foregroundPID
+    if shellReady { shell.sendText("exec /bin/sh -c '/bin/sleep 30; echo finished'\n") }
+    let busy = shellReady ? await inspectorTerminalWait {
+        shell.foregroundPID == group && !shell.needsConfirmQuit &&
+            controller.inspectorTerminalRunningProcess(shell) == "sleep"
+    } : false
+    report.check("explicit Close detects a live child in the Inspector shell's own foreground group", busy)
 }
