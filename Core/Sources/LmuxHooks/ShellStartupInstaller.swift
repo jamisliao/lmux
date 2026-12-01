@@ -5,26 +5,6 @@ public enum ShellStartupInstaller {
     private static let startupNames = [".zshrc", ".bashrc", ".bash_profile"]
     private static let startMarker = "# >>> lmux: Claude Code hooks in lmux tabs >>>"
     private static let endMarker = "# <<< lmux <<<"
-    private static let commandStart = #"(?:^|[;{}]|&&|\|\|)[ \t]*(?:(?:if|elif|then|else|while|until|do|!)[ \t]+)*"#
-    private static let claudeFunction = try! NSRegularExpression(
-        pattern: commandStart + #"(?:function[ \t]+(?:[-\w.]+[ \t]+)*claude(?=[ \t\r\n({]|$)|claude[ \t]*\([ \t]*\))"#,
-        options: .anchorsMatchLines
-    )
-    private static let sourceCommand = try! NSRegularExpression(
-        pattern: commandStart + #"(?:source|\.)[ \t]+(?:--[ \t]+)?(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^ \t\r\n;&|()<>]+))(?=$|[ \t\r\n;&|])"#,
-        options: .anchorsMatchLines
-    )
-    private static let ansiQuoteContents = #"(?:\\.|[^'\\\r\n])*"#
-    private static let shellDataToken = try! NSRegularExpression(pattern:
-        #"""
-        \\(?:\r\n|[\s\S])|(?<![^ \t\r\n;|&()])[#][^\r\n]*|(?<!<)<<(?!<)(-?)[ \t]*((?:\$'\#(ansiQuoteContents)'|'[^'\r\n]*'|"(?:\\.|[^"\\\r\n])*"|\\.|[^\\ \t\r\n;&|<>()"'])+)|(\r?\n)|(\$?\(\()|(\$'|['"`]|\$\(|\$\{)
-        """#
-    )
-    private static let heredocWordPart = try! NSRegularExpression(pattern:
-        #"""
-        \$'(\#(ansiQuoteContents))'|'([^']*)'|"((?:\\.|[^"\\])*)"|\\.|(?:[^\\'"$]|\$(?!'))+
-        """#
-    )
 
     /// Startup files are shared across lmux instances, including instances with different state directories.
     public static func pristineDirectory(home: URL) -> URL {
@@ -54,6 +34,7 @@ public enum ShellStartupInstaller {
         case invalidMarkers(String)
         case danglingStartupLink(String)
         case inactiveStartupBlock(String)
+        case modifiedStartupBlock(String)
         case customZshDirectory(String)
         case unsupportedLoginShell(String)
         case missingLoginStartup(String)
@@ -66,6 +47,7 @@ public enum ShellStartupInstaller {
             case .invalidMarkers(let path): return "Incomplete or repeated lmux startup block in \(path)"
             case .danglingStartupLink(let path): return "The shell startup symlink at \(path) has no target."
             case .inactiveStartupBlock(let path): return "The lmux startup block in \(path) is missing or changed. Reopen the install preview."
+            case .modifiedStartupBlock(let path): return "The lmux startup block in \(path) was modified. Uninstall or remove it, then open the install preview again."
             case .customZshDirectory(let path): return "zsh uses startup files in \(path). Migrate from a shell that reads ~/.zshrc."
             case .unsupportedLoginShell(let shell): return "Claude Code hooks in lmux tabs need a zsh or Bash login shell. Current shell: \(shell)."
             case .missingLoginStartup(let path): return "The login shell doesn’t read any of the selected startup files. Create \(path) and open the install preview again."
@@ -104,7 +86,9 @@ public enum ShellStartupInstaller {
                 return HookInstaller.Change(path: path, before: before, after: block, expectedResolvedPath: resolved)
             }
             if try blockRange(in: before, path: path) != nil {
-                try requireStartupBlock(path)
+                guard try containsCanonicalBlock(before, path: path) else {
+                    throw StartupError.modifiedStartupBlock(path)
+                }
                 return nil
             }
             return HookInstaller.Change(path: path, before: before, after: before + separator(after: before) + block,
@@ -173,7 +157,7 @@ public enum ShellStartupInstaller {
             try requireStartupBlock(requiredStartupPath)
             let path = URL(fileURLWithPath: requiredStartupPath)
             let shell = path.lastPathComponent == ".zshrc" ? "zsh" : "bash"
-            if let issue = try customFunctionIssue(home: path.deletingLastPathComponent(), loginShell: shell) {
+            if let issue = try ShellStartupScanner.customFunctionIssue(home: path.deletingLastPathComponent(), loginShell: shell) {
                 throw issue
             }
             try HookInstaller.apply(change, pristineDirectory: legacyPristineDirectory)
@@ -209,9 +193,10 @@ public enum ShellStartupInstaller {
     }
 
     public static func planMigration(home: URL, loginShell: String, settingsPath: String,
-                                     pristineDirectory: URL?) throws -> [HookInstaller.Change] {
-        if let issue = loginIssue(home: home, loginShell: loginShell) { throw issue }
-        if let issue = try customFunctionIssue(home: home, loginShell: loginShell) { throw issue }
+                                     pristineDirectory: URL?,
+                                     environment: [String: String] = ProcessInfo.processInfo.environment) throws -> [HookInstaller.Change] {
+        if let issue = loginIssue(home: home, loginShell: loginShell, environment: environment) { throw issue }
+        if let issue = try ShellStartupScanner.customFunctionIssue(home: home, loginShell: loginShell) { throw issue }
         var changes = try planInstall(home: home, loginShell: loginShell)
         let resolvedSettings = URL(fileURLWithPath: settingsPath).resolvingSymlinksInPath().path
         if try HookInstaller.read(settingsPath) != nil {
@@ -226,14 +211,16 @@ public enum ShellStartupInstaller {
         return changes
     }
 
-    public static func status(home: URL, loginShell: String, settingsPath: String) throws -> Status {
+    public static func status(home: URL, loginShell: String, settingsPath: String,
+                              environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Status {
         let files = try paths(in: home).map { path in
             let hasBlock = try readStartup(path).map { try containsCanonicalBlock($0, path: path) } ?? false
             return StartupFile(path: path, hasBlock: hasBlock)
         }
         let legacy = try HookInstaller.status(of: HookInstaller.read(settingsPath))
         let hasLegacy = !legacy.installedEvents.isEmpty
-        let issue = try loginIssue(home: home, loginShell: loginShell) ?? customFunctionIssue(home: home, loginShell: loginShell)
+        let issue = try loginIssue(home: home, loginShell: loginShell, environment: environment)
+            ?? ShellStartupScanner.customFunctionIssue(home: home, loginShell: loginShell)
         let activePath = loginStartupPath(home: home, loginShell: loginShell)
         return Status(startupFiles: files, hasLegacyHooks: hasLegacy, loginIssue: issue?.localizedDescription,
                       isInstalled: issue == nil && !hasLegacy && files.contains { $0.path == activePath && $0.hasBlock })
@@ -247,13 +234,13 @@ public enum ShellStartupInstaller {
         }
     }
 
-    private static func loginIssue(home: URL, loginShell: String) -> StartupError? {
+    private static func loginIssue(home: URL, loginShell: String, environment: [String: String]) -> StartupError? {
         let name = (loginShell as NSString).lastPathComponent
         let fm = FileManager.default
         guard let startup = loginStartupPath(home: home, loginShell: loginShell) else {
             return .unsupportedLoginShell(loginShell)
         }
-        if name == "zsh", let zdotdir = ProcessInfo.processInfo.environment["ZDOTDIR"], !zdotdir.isEmpty,
+        if name == "zsh", let zdotdir = environment["ZDOTDIR"], !zdotdir.isEmpty,
            URL(fileURLWithPath: zdotdir).resolvingSymlinksInPath().path != home.resolvingSymlinksInPath().path {
             return .customZshDirectory(zdotdir)
         }
@@ -264,7 +251,7 @@ public enum ShellStartupInstaller {
         return targets(home: home, loginShell: loginShell).contains(startup) ? nil : .missingLoginStartup(startup)
     }
 
-    private static func readStartup(_ path: String) throws -> String? {
+    static func readStartup(_ path: String) throws -> String? {
         let text = try HookInstaller.read(path)
         if text == nil, (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil {
             throw StartupError.danglingStartupLink(path)
@@ -274,302 +261,6 @@ public enum ShellStartupInstaller {
 
     private static func separator(after text: String) -> String {
         text.unicodeScalars.last == "\n" ? "\n" : "\n\n"
-    }
-
-    // Check direct declarations and common literal source paths without running user startup code.
-    // The runtime guard also preserves functions defined through dynamic shell expansion.
-    private static func customFunctionIssue(home: URL, loginShell: String) throws -> StartupError? {
-        let isZsh = (loginShell as NSString).lastPathComponent == "zsh"
-        let names = isZsh
-            ? [".zshenv", ".zprofile", ".zshrc", ".zlogin"] : [".bash_profile"]
-        var files = names.map { home.appendingPathComponent($0) }
-        var visited = Set(files.map { $0.resolvingSymlinksInPath().path })
-        let resolvedHome = home.resolvingSymlinksInPath()
-        var next = 0
-        while next < files.count {
-            let path = files[next].path
-            next += 1
-            guard var text = try readStartup(path) else { continue }
-            if let range = try blockRange(in: text, path: path) { text.removeSubrange(range) }
-            let entire = NSRange(text.startIndex..., in: text)
-            guard let data = shellDataRanges(in: text, isZsh: isZsh) else { return .incompleteShellSyntax(path) }
-            func isCode(_ match: NSTextCheckingResult) -> Bool {
-                !data.contains { NSLocationInRange(match.range.location, $0) }
-            }
-            if claudeFunction.matches(in: text, range: entire).contains(where: isCode) {
-                return .customClaudeFunction(path)
-            }
-            if files.count >= 64 { continue }
-            for match in sourceCommand.matches(in: text, range: entire) where isCode(match) {
-                guard let file = literalSource(match, in: text, home: resolvedHome), visited.insert(file.path).inserted else { continue }
-                files.append(file)
-                if files.count >= 64 { break }
-            }
-        }
-        return nil
-    }
-
-    /// Locate comments, quoted words, and heredoc payloads without evaluating startup code.
-    /// A source operand can still be quoted. Only the start of the command must be outside these ranges.
-    private struct Heredoc {
-        let word: String
-        let stripsTabs: Bool
-        let joinsLines: Bool
-
-        init?(_ token: NSTextCheckingResult, in source: NSString) {
-            let raw = source.substring(with: token.range(at: 2))
-            guard let delimiter = heredocDelimiter(raw) else { return nil }
-            word = delimiter
-            stripsTabs = token.range(at: 1).length != 0
-            joinsLines = !raw.contains(where: { "'\"\\".contains($0) })
-        }
-    }
-
-    private static func shellDataRanges(in text: String, isZsh: Bool) -> [NSRange]? {
-        let source = text as NSString
-        var data: [NSRange] = []
-        var pending: [Heredoc] = []
-        var offset = 0
-        while offset < source.length,
-              let token = shellDataToken.firstMatch(in: text, options: .withTransparentBounds,
-                                                     range: NSRange(offset..<source.length)) {
-            offset = NSMaxRange(token.range)
-            if token.range(at: 2).location != NSNotFound {
-                guard let heredoc = Heredoc(token, in: source) else { return nil }
-                pending.append(heredoc)
-            } else if token.range(at: 4).location != NSNotFound || token.range(at: 5).location != NSNotFound {
-                let contexts: [ShellContext]
-                if token.range(at: 4).location != NSNotFound {
-                    // An arithmetic shift is not a heredoc operator.
-                    contexts = [.arithmetic, .arithmetic]
-                } else {
-                    let opener = source.substring(with: token.range)
-                    switch opener {
-                    case "$'": contexts = [.ansiQuote]
-                    case "$(": contexts = [.parenthesis]
-                    case "${": contexts = [.parameter]
-                    case "'": contexts = [.singleQuote]
-                    case "\"": contexts = [.doubleQuote]
-                    case "`": contexts = [.backtick]
-                    default: return nil
-                    }
-                }
-                guard let end = endOfShellContext(in: text, after: offset, contexts: contexts,
-                                                  isZsh: isZsh) else { return nil }
-                offset = end
-            } else if token.range(at: 3).location != NSNotFound {
-                for heredoc in pending {
-                    guard let end = endOfHeredoc(in: source, from: offset, heredoc: heredoc,
-                                                 isZsh: isZsh) else { return nil }
-                    data.append(NSRange(offset..<end))
-                    offset = end
-                }
-                pending.removeAll()
-                continue
-            }
-            data.append(NSRange(token.range.location..<offset))
-        }
-        return pending.isEmpty ? data : nil
-    }
-
-    private enum ShellContext: UInt16 {
-        case singleQuote = 0x27, doubleQuote = 0x22, backtick = 0x60, parenthesis = 0x29
-        case ansiQuote = 0x24, arithmetic = 0x28, quotedZshParameter = 0x7B, parameter = 0x7D
-
-        var closing: UInt16 {
-            switch self {
-            case .ansiQuote: ShellContext.singleQuote.rawValue
-            case .arithmetic: ShellContext.parenthesis.rawValue
-            case .quotedZshParameter: ShellContext.parameter.rawValue
-            default: rawValue
-            }
-        }
-    }
-
-    private static func endOfShellContext(in text: String, after start: Int, contexts: [ShellContext],
-                                          isZsh: Bool) -> Int? {
-        let source = text as NSString
-        var contexts = contexts
-        var pending: [Int: [Heredoc]] = [:]
-        var next = start
-        while let context = contexts.last, next < source.length {
-            let position = next
-            let char = source.character(at: next)
-            next += 1
-            if char == context.closing {
-                guard pending[contexts.count] == nil else { return nil }
-                contexts.removeLast()
-            } else if context == .singleQuote {
-                continue
-            } else if char == 0x5C {
-                next = min(next + 1, source.length)
-            } else if context == .ansiQuote {
-                continue
-            } else if context != .backtick, char == 0x24, next < source.length, source.character(at: next) == 0x7B {
-                // Replacement words can contain redirection characters, but only nested commands can redirect.
-                let inheritsZshQuotes = isZsh && (context == .doubleQuote || context == .quotedZshParameter)
-                contexts.append(inheritsZshQuotes ? .quotedZshParameter : .parameter)
-                next += 1
-            } else if context != .backtick, char == 0x24, next < source.length, source.character(at: next) == 0x28 {
-                // A command substitution inside double quotes has its own quoting context.
-                next += 1
-                if next < source.length, source.character(at: next) == 0x28 {
-                    contexts.append(contentsOf: [.arithmetic, .arithmetic])
-                    next += 1
-                } else {
-                    contexts.append(.parenthesis)
-                }
-            } else if char == ShellContext.backtick.rawValue {
-                contexts.append(.backtick)
-            } else if context == .quotedZshParameter {
-                // Within zsh's double quotes, apostrophes and $' are literal in replacement words.
-                if char == ShellContext.doubleQuote.rawValue { contexts.append(.doubleQuote) }
-            } else if context == .parenthesis || context == .arithmetic || context == .parameter {
-                switch char {
-                case 0x28 where context != .parameter:
-                    if context == .parenthesis, next < source.length, source.character(at: next) == 0x28 {
-                        contexts.append(contentsOf: [.arithmetic, .arithmetic])
-                        next += 1
-                    } else {
-                        contexts.append(context)
-                    }
-                case 0x24 where next < source.length && source.character(at: next) == 0x27:
-                    contexts.append(.ansiQuote)
-                    next += 1
-                case ShellContext.singleQuote.rawValue: contexts.append(.singleQuote)
-                case ShellContext.doubleQuote.rawValue: contexts.append(.doubleQuote)
-                case 0x23 where context == .parenthesis && startsShellComment(in: source, at: position):
-                    let lineEnd = NSMaxRange(source.lineRange(for: NSRange(location: position, length: 0)))
-                    next = source.character(at: lineEnd - 1) == 0x0A ? lineEnd - 1 : lineEnd
-                case 0x3C where context == .parenthesis && next < source.length && source.character(at: next) == 0x3C:
-                    if next + 1 < source.length, source.character(at: next + 1) == 0x3C {
-                        next += 2 // A here-string has no subsequent payload lines.
-                        continue
-                    }
-                    guard let token = shellDataToken.firstMatch(in: text, options: [.anchored, .withTransparentBounds],
-                                                                range: NSRange(position..<source.length)),
-                          token.range(at: 2).location != NSNotFound,
-                          let heredoc = Heredoc(token, in: source) else { return nil }
-                    pending[contexts.count, default: []].append(heredoc)
-                    next = NSMaxRange(token.range)
-                case 0x0A:
-                    for heredoc in pending.removeValue(forKey: contexts.count) ?? [] {
-                        guard let end = endOfHeredoc(in: source, from: next, heredoc: heredoc,
-                                                     isZsh: isZsh) else { return nil }
-                        next = end
-                    }
-                default: break
-                }
-            }
-        }
-        return contexts.isEmpty ? next : nil
-    }
-
-    private static func startsShellComment(in source: NSString, at offset: Int) -> Bool {
-        guard offset > 0 else { return true }
-        switch source.character(at: offset - 1) {
-        case 0x09, 0x0A, 0x0D, 0x20, 0x26, 0x28, 0x29, 0x3B, 0x7C: return true
-        default: return false
-        }
-    }
-
-    private static func endOfHeredoc(in source: NSString, from start: Int, heredoc: Heredoc,
-                                     isZsh: Bool) -> Int? {
-        var offset = start
-        var logicalLine = ""
-        var continued = false
-        while offset < source.length {
-            var end = offset
-            var contentEnd = offset
-            source.getLineStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: offset, length: 0))
-            let line = source.substring(with: NSRange(offset..<contentEnd))
-            offset = end
-            // zsh strips tabs at the start of the input line. Bash strips them after joining.
-            let physicalLine = isZsh && heredoc.stripsTabs && !continued ? line.drop(while: { $0 == "\t" }) : line[...]
-            let trailingEscapes = heredoc.joinsLines ? physicalLine.reversed().prefix { $0 == "\\" }.count : 0
-            if end > contentEnd, trailingEscapes % 2 == 1 {
-                logicalLine += physicalLine.dropLast()
-                continued = true
-                continue
-            }
-            logicalLine += physicalLine
-            let delimiter = !isZsh && heredoc.stripsTabs ? logicalLine.drop(while: { $0 == "\t" }) : logicalLine[...]
-            if delimiter.utf8.elementsEqual(heredoc.word.utf8) { return offset }
-            logicalLine = ""
-            continued = false
-        }
-        return nil
-    }
-
-    private static func heredocDelimiter(_ word: String) -> String? {
-        let text = word as NSString
-        var offset = 0
-        var delimiter = ""
-        for part in heredocWordPart.matches(in: word, range: NSRange(0..<text.length)) {
-            guard part.range.location == offset else { return nil }
-            offset = NSMaxRange(part.range)
-            if part.range(at: 1).location != NSNotFound {
-                guard let decoded = decodeANSIDelimiter(text.substring(with: part.range(at: 1))) else { return nil }
-                delimiter += decoded
-            } else if part.range(at: 2).location != NSNotFound {
-                delimiter += text.substring(with: part.range(at: 2))
-            } else if part.range(at: 3).location != NSNotFound {
-                delimiter += text.substring(with: part.range(at: 3))
-                    .replacingOccurrences(of: #"\\([\\`"$])"#, with: "$1", options: .regularExpression)
-            } else {
-                let literal = text.substring(with: part.range)
-                delimiter += literal.hasPrefix("\\") ? String(literal.dropFirst()) : literal
-            }
-        }
-        return offset == text.length ? delimiter : nil
-    }
-
-    // Accept literal text and escapes with a portable, single-line result. For other
-    // escapes, stop migration rather than inferring where an executable line starts.
-    private static func decodeANSIDelimiter(_ word: String) -> String? {
-        var bytes = word.utf8.makeIterator()
-        var result: [UInt8] = []
-        while let byte = bytes.next() {
-            guard byte == 0x5C else {
-                result.append(byte)
-                continue
-            }
-            guard let escaped = bytes.next() else { return nil }
-            switch escaped {
-            case 0x22, 0x27, 0x5C:
-                result.append(escaped)
-            case 0x74: result.append(0x09)
-            case 0x78:
-                guard let high = bytes.next(), let low = bytes.next(),
-                      [high, low].allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0) }),
-                      let decoded = UInt8(String(decoding: [high, low], as: UTF8.self), radix: 16),
-                      (0x20...0x7E).contains(decoded) else { return nil }
-                result.append(decoded)
-            default: return nil
-            }
-        }
-        return String(bytes: result, encoding: .utf8)
-    }
-
-    private static func literalSource(_ match: NSTextCheckingResult, in text: String, home: URL) -> URL? {
-        guard let group = (1...3).first(where: { match.range(at: $0).location != NSNotFound }),
-              let range = Range(match.range(at: group), in: text) else { return nil }
-        let raw = text[range]
-        let path: String
-        if group != 2, let prefix = ["$HOME/", "${HOME}/", "~/"].first(where: {
-            raw.hasPrefix($0) && (group == 3 || $0 != "~/")
-        }) {
-            path = home.path + "/" + raw.dropFirst(prefix.count)
-        } else {
-            guard raw.hasPrefix("/") else { return nil }
-            path = String(raw)
-        }
-        if group != 2, path.contains(where: { "$`\\*?[]".contains($0) }) { return nil }
-        let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        guard url.path.hasPrefix(home.path + "/"),
-              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true, let size = values.fileSize, size <= 1_048_576 else { return nil }
-        return url
     }
 
     private static func containsCanonicalBlock(_ text: String, path: String) throws -> Bool {
@@ -592,7 +283,7 @@ public enum ShellStartupInstaller {
         return paths.filter { seen.insert(URL(fileURLWithPath: $0).resolvingSymlinksInPath().path).inserted }
     }
 
-    private static func blockRange(in text: String, path: String) throws -> Range<String.Index>? {
+    static func blockRange(in text: String, path: String) throws -> Range<String.Index>? {
         let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let starts = lines.filter { $0 == startMarker }
         let ends = lines.filter { $0 == endMarker }

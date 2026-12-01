@@ -1,10 +1,10 @@
 ---
 change: session-scoped-hooks
 date: 2026-11-30
-sha: 621beb4
+sha: 6e017bd
 mode: incremental
-round: 8
-base: 2abb06b
+round: 9
+base: 621beb4
 findings:
   - { id: F1, severity: CRITICAL, dimension: 3, scenario: "安裝後沒被改過的 shell 啟動檔，解除安裝時還原成安裝前的內容", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:88", fix: "在 App 與 CLI 共用的私有使用者目錄儲存 shell 還原紀錄，保留舊全域 settings 的既有查找路徑，並測試跨 state directory 解除安裝。", status: fixed }
   - { id: F2, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:15", fix: "保留使用者的 Claude 函式，在無法啟用 scoped hook 時阻止清除舊 hook 並提示手動整合方式，加入真實 shell 測試。", status: fixed }
@@ -76,13 +76,72 @@ findings:
   - { id: F68, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/bundle.sh:55", fix: "查明首次打包寫入 D2Coding-Regular.ttf 時的權限錯誤，確保字型轉換在本機套件的執行環境可以完成，再用原流程回測。", status: fixed }
   - { id: F69, severity: CRITICAL, dimension: 4, scenario: "lmux-hook 指令列安裝採用同一套行為", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:407", fix: "讓 zsh 的雙引號內參數展開保留外層引號語義，並用真實 zsh 回測含單引號的替代值能原樣完成首次安裝。", status: fixed }
   - { id: F70, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:169", fix: "追蹤 Ctrl-Z 案例的 working 狀態在暫停前是否已建立，修正前景程序與狀態銜接並重跑原斷言。", status: fixed }
-  - { id: F71, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Contrast.swift:387", fix: "分析對比度驗證超過 30 秒的原因，確認渲染效能及測試時序符合原預算。", status: fixed }
-  - { id: F72, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/GPUIdle.swift:289", fix: "重現反覆開關 workspace 的 GPU 閒置記憶體升幅，驗證釋放資源後符合原 8 MB 預算。", status: fixed }
+  - { id: F71, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Contrast.swift:399", fix: "分析對比度驗證超過 30 秒的原因，確認渲染效能及測試時序符合原預算。", status: fixed }
+  - { id: F72, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:392", fix: "重現反覆開關 workspace 的 GPU 閒置記憶體升幅，驗證釋放資源後符合原 8 MB 預算。", status: fixed }
   - { id: F73, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:71", fix: "對照主 App 與 status-extras 的視窗記錄，確認物件類型並修正 headless 位置，重跑視窗隔離斷言。", status: fixed }
-  - { id: F74, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/imetest.sh:74", fix: "追蹤獨立 IME 測試期間的 shell history 寫入來源，驗證所有測試 shell 使用隔離 history 並重跑原隔離斷言。", status: open }
+  - { id: F74, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/imetest.sh:78", fix: "追蹤獨立 IME 測試期間的 shell history 寫入來源，驗證所有測試 shell 使用隔離 history 並重跑原隔離斷言。", status: fixed }
   - { id: F75, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/perf_budget.py:342", fix: "重測 40 個單 tab pane 在 tab bar 開啟與關閉時的記憶體差，定位超過原 8 MB 預算的原因。", status: fixed }
-  - { id: F76, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:318", fix: "對照完整 App 與獨立 220 次 GPU 重建的分段取樣，找出閒置記憶體成長的條件，並依原 6 MB 門檻重跑完整套件。", status: open }
-  - { id: F77, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:78", fix: "在完整 App 測試各階段追蹤真實 history 變動的時間與寫入程序，並驗證所有測試 shell 使用私有 history 後重跑原斷言。", status: open }
+  - { id: F76, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:396", fix: "對照完整 App 與獨立 220 次 GPU 重建的分段取樣，找出閒置記憶體成長的條件，並依原 6 MB 門檻重跑完整套件。", status: fixed }
+  - { id: F77, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:142", fix: "在完整 App 測試各階段追蹤真實 history 變動的時間與寫入程序，並驗證所有測試 shell 使用私有 history 後重跑原斷言。", status: fixed }
+  - { id: F78, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/preview-webkit-check-regressions.swift:337", fix: "追蹤完整 App 測試中的 WebKit 預覽頁面與圖片就緒順序，讓 S4 原本的快取前置驗收可通過。", status: fixed }
+  - { id: F79, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:331", fix: "對照八個從未顯示的背景 workspace 各自持有的資源與程序記憶體，找出超過原每個 3 MiB 預算的條件。", status: fixed }
+---
+
+# session-scoped-hooks 第九輪驗證
+
+## 第九輪修正與回測
+
+- **F71** 完整 App 的對比度檢查 14/14，15.5 秒，低於原 30 秒門檻。改用逐位元組比較連續的像素資料，仍要求完整畫面相同。以相同畫面重播 48 次，單比較耗時從 12.177 秒降到 0.045 秒。
+- **F72** 修正前，六次開關有 18 個已關閉的 pane 圖層仍持有最後一幀。關閉時清除內容，並在先前排隊的畫面交付結束後再清一次。完整 App 的六輪都確認三個 pane 先繪製，關閉當下與閒置後均為 0 個圖層保留畫面。記憶體從第二次的 106.033 MiB 增至末次的 106.377 MiB，低於原 8 MiB 增幅上限。閒置後仍可觀察到 6 個 workspace 和 18 個 pane 存活，先前記憶體超標的完整成因尚未確定。
+- **F78** 重現前一個預覽的網站資料清除與 Markdown 監看重載交錯，令點擊後仍停在起始頁。S4 用專屬的預覽實例保留兩次真實點擊及返回流程。完整 App 確認先載入 `x.html` 並顯示圖片，再切換目錄通過原本的隔離檢查。
+- **F79** 修正前，八個未顯示的 pane 已釋放 swap chain 和 Metal queue，但每個圖層仍保留一幀。隱藏圖層時清除內容，並在同步與排隊的畫面交付時檢查是否隱藏。完整 App 確認八個 pane 都已啟動，釋放後留存 0 個 swap chain、0 個 Metal queue、0 幀，合計增加 9.6 MiB，低於原 24 MiB 預算。先前超標的完整成因尚未確定。
+
+GPU 階段通過 31/31，220 次重繪均成功。Claude E2E 通過 72/72。完整 App 在 OSC 7501 reporter 退出後的四個斷言失敗，回傳 1。相同程式單獨重跑 `App/scripts/apptest.sh --agents` 通過 88/88，該次失敗原因尚未確認。執行紀錄與受測程式差異的雜湊位於 `/private/tmp/lmux-r9-apply.FgKNsr/logs`。
+
+## 原驗證結果
+
+`621beb4` 是 `6e017bd` 的祖先，本輪採增量審查，納入尚未提交的 App、IME 和 Ghostty 原生查詢變更。兩位獨立代理分別驗證規格與程式碼。本輪重審共用 shell fixture、App 與 IME 的 history 驗收、原 220 次 GPU 門檻與資源診斷。其餘情境沿用先前審查，Feature 未修改，略過 `.orig` 語意比對。
+
+**驗證未通過。3 項原發現已關閉，目前 4 項 CRITICAL、0 項 WARNING，另有 F11、F12 兩項既有建議。**
+
+| 面向 | 結果 |
+| --- | --- |
+| Gherkin 品質與覆蓋 | 3 個 `@e2e`、13 個 `@behavior`。受影響的行為有可執行測試。 |
+| 提案與設計 | 受控 App 和 IME history 仍是失敗閘門，真實歷程變動保留寫入者未知的警告。App hook 安裝的暫存 home、視窗及暫存目錄檢查仍在。 |
+| 程式碼品質 | Ghostty 在 renderer 鎖內讀取 swap chain 與 Metal queue。每輪結果包括資源狀態，保留原 220 次及 6 MiB 預算。背景 workspace 與開關 workspace 是各自獨立的斷言。 |
+| 既有文件同步 | F11、F12 沿用。新增的非重大審查備註依第九輪收斂規則不開新項。 |
+
+## 重查通過
+
+- **F74** 已關閉。完整 IME 878/878，真實 pane 的 canary 寫入被拒絕，暫存檔位元組一致。真實 history 變動仍出現在警告，先前寫入程序未確認。 `App/scripts/imetest.sh:78`
+- **F76** 已關閉。完整 App 的 220 次重建畫面均通過，55 輪都讀到兩種資源釋放，閒置記憶體低點 111.2 → 92.7 MiB，低於原 6 MiB 增幅上限。歷史 +11.3 MiB 的原因仍未知。 `App/Sources/lmux-apptest/GpuIdle.swift:396`
+- **F77** 已關閉。完整 App 實際執行受控驗收，真實 pane 使用暫存 home、私有 history 可寫、模擬使用者的 history 原樣。真實 history 變動另留警告，原寫入者未確認。 `App/scripts/apptest.sh:116–142`
+
+## CRITICAL
+
+- **F71** 重新開啟。完整 App 對比度 13/14，37.4 秒超過原 30 秒門檻。串行單獨重跑 14/14，耗時 29.0 秒。 `App/Sources/lmux-apptest/Contrast.swift:387`
+- **F72** 重新開啟。三 pane workspace 開關六次後，相較第二次的約 101 MiB，末次約 111 MiB，超過原 8 MiB。 `App/Sources/lmux-apptest/GpuIdle.swift:348`
+- **F78** 新增。完整 App 的 WebKit S4 前置檢查未成功載入測試頁面和圖片，無法確認該輪已建立圖片快取。串行單獨重跑時，S4 頁面與圖片都載入成功，預覽套件回傳 0。 `App/scripts/preview-webkit-check-regressions.swift:308`
+- **F79** 新增。八個從未顯示的背景 workspace，在相同程式差異的前次單項執行量到 +26.7 MiB，在更早完整 App 執行量到 +28.1 MiB，皆超過合計 24 MiB。這輪完整 App 為 +10.0 MiB。保留間歇性失敗及對應資料。 `App/Sources/lmux-apptest/GpuIdle.swift:320`
+
+
+## 自動化測試
+
+| 檢查 | 結果 |
+| --- | --- |
+| Core、release 打包 | Core 269/269，release 打包通過。 |
+| 完整 App | 受控 history、真實檔案觀察、視窗與暫存目錄檢查完成。App 階段因對比度、WebKit 前置條件與 workspace 開關預算回傳 1。 |
+| Headless IME | 878/878，canary 通過。 |
+| 閒置與效能預算 | 兩項閒置測試通過。效能預算 17/17，tab bar 配對中位差 5.14 MiB，history 檢查通過。 |
+| Claude E2E | scoped hooks 9/9、訊息操作 63/63，合計 72/72。 |
+| Beat lint | Schema 和 feature lint 均無錯誤。有 13 筆既有 Swift 測試路徑辨識警告。 |
+
+`scripts/build-docs.py` 在此提交不存在。可見 App 視窗與真實輸入法套件未執行。紀錄位於 `/private/tmp/lmux-session-verify-round9.QLVnhB/logs`，其中 `worktree.sha256` 記錄本次受測程式差異。F79 的單項證據位於 `/private/tmp/lmux-renderer-evidence.zEolDE/gpu-final.log`。
+
+共用的 `App/scripts/isolated-shell.sh`、`App/scripts/apptest.sh` 與 `scripts/ghostty.patch` 涉及多個相依情境。如需重審其餘規格，可執行 `/beat:verify session-scoped-hooks full`。
+
+上一輪有 3 項 CRITICAL，本輪有 4 項。F71、F72 重新開啟，F78、F79 新增，達到分歧條件。先人工核對 `6e017bd` 與最新未提交的測試差異，再決定如何分開追蹤對比度、WebKit 與兩個不同的 GPU 預算。這些失敗與最新差異的因果仍未確認。
+
 ---
 
 # session-scoped-hooks 第八輪驗證

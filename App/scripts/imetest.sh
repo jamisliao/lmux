@@ -4,6 +4,7 @@
 # borderless off-screen windows). Exit code 0 = all checks passed.
 #
 #   App/scripts/imetest.sh                       simulated Korean 2-Set, Pinyin and Japanese IMEs (default)
+#   App/scripts/imetest.sh --history-isolation   only check the IME pane history guard
 #   App/scripts/imetest.sh --visible             + checks against the REAL Korean IME
 #                                                (shows a window, takes focus and
 #                                                temporarily switches the input source)
@@ -23,7 +24,10 @@ trap 'rm -rf "$TMPDIR"' EXIT
 source "$APP_DIR/scripts/isolated-shell.sh"
 HIST0="$(history_stamp)"
 lmux_isolated_shell "$TMPDIR/shell"
-lmux_history_write_guard "$TMPDIR/ime-pane"
+mkdir "$TMPDIR/history-fixture"
+printf '%s\n' 'existing history entry' > "$TMPDIR/history-fixture/original"
+cp "$TMPDIR/history-fixture/original" "$TMPDIR/history-fixture/.zsh_history"
+lmux_history_write_guard "$TMPDIR/ime-pane" "$HOME/.zsh_history" "$TMPDIR/history-fixture/.zsh_history"
 export LMUX_IMETEST_PANE_WRAPPER="$LMUX_TEST_HISTORY_GUARD"
 # Fonts are normally registered from lmux.app/Contents/Resources/Fonts.
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts"
@@ -71,11 +75,11 @@ if ls -d "$TMPDIR"/lmux-imetest-* >/dev/null 2>&1; then
 else
   echo "PASS  [hygiene] the harness removed its temp dir"
 fi
-HIST1="$(history_stamp)"
-if [ "$HIST1" != "$HIST0" ]; then
-  echo "FAIL  [hygiene] ~/.zsh_history changed during the run ($HIST0 -> $HIST1)"
+if ! cmp -s "$TMPDIR/history-fixture/original" "$LMUX_TEST_HISTORY_CANARY"; then
+  echo "FAIL  [history isolation] the IME pane history canary changed"
   st=1
 else
-  echo "PASS  [hygiene] ~/.zsh_history untouched ($HIST1)"
+  echo "PASS  [history isolation] the IME pane history canary stayed unchanged"
 fi
+report_home_history "$HIST0"
 exit $st

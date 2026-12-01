@@ -256,6 +256,12 @@ open class SurfaceView: NSView, NSTextInputClient {
         if let surface, let app = ghostty_surface_app(surface) { ghostty_app_tick(app) }
         if let surface { ghostty_surface_free(surface) }
         surface = nil
+
+        // The layer can outlive the renderer and retain its last IOSurface. Clear it again
+        // after any frame publications that the renderer queued before it stopped.
+        guard let layer else { return }
+        layer.contents = nil
+        DispatchQueue.main.async { [weak layer] in layer?.contents = nil }
     }
 
     private static func withCValue<T>(_ o: SurfaceOptions, view: SurfaceView,
@@ -330,14 +336,10 @@ open class SurfaceView: NSView, NSTextInputClient {
     public func setOcclusion(visible: Bool) {
         guard let surface else { return }
         occlusionVisible = visible
+        layer?.isHidden = !visible
+        if !visible { layer?.contents = nil }
+        // Ghostty checks the layer's visibility again when an in-flight frame is delivered.
         ghostty_surface_set_occlusion(surface, visible)
-        // lmux: hidden, libghostty frees its swap chain but the layer keeps showing (and holding)
-        // the last frame's IOSurface. Let go of it; becoming visible draws a new frame right away.
-        // Again on the next turn: a frame that was already in flight lands on the main queue.
-        if !visible {
-            layer?.contents = nil
-            DispatchQueue.main.async { [weak self] in if self?.occlusionVisible == false { self?.layer?.contents = nil } }
-        }
     }
 
     /// lmux: the cursor's bottom edge in view points from the top (one read under the terminal lock).

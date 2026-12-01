@@ -77,12 +77,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runRealWindow()
             } else if args.contains("--regressions") {
                 code = await runRegressions()
+            } else if args.contains("--history-isolation") {
+                code = await runHistoryIsolation()
             } else if args.contains("--scrollback-restore") {
                 code = await runScrollbackRestore()
             } else if args.contains("--scrollback") {
                 code = await runScrollback()
-            } else if args.contains("--gpu-idle") {
-                code = await runGpuIdle()
+            } else if args.contains("--gpu-idle") || args.contains("--gpu-idle-control") {
+                code = await runGpuIdle(control: args.contains("--gpu-idle-control"))
             } else if args.contains("--codex-real-restore") {
                 code = await runCodexRealRestore()
             } else if args.contains("--codex-real") {

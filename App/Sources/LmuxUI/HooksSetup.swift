@@ -15,11 +15,11 @@ public enum HooksSetup {
 
     static var pristineDirectory: URL { LmuxPaths().stateDir.appendingPathComponent("hooks-pristine", isDirectory: true) }
 
-    static func claudeShellContext() throws -> (home: URL, loginShell: String, testRunRoot: URL?) {
-        guard Bundle.main.executableURL?.lastPathComponent == "lmux-apptest" else {
-            return (FileManager.default.homeDirectoryForCurrentUser, ShellStartupInstaller.loginShell(), nil)
-        }
+    static func claudeShellContext() throws -> (home: URL, loginShell: String, environment: [String: String], testRunRoot: URL?) {
         let environment = ProcessInfo.processInfo.environment
+        guard Bundle.main.executableURL?.lastPathComponent == "lmux-apptest" else {
+            return (FileManager.default.homeDirectoryForCurrentUser, ShellStartupInstaller.loginShell(environment: environment), environment, nil)
+        }
         guard let homePath = environment["LMUX_APPTEST_HOOKS_HOME"], let tmp = environment["TMPDIR"] else {
             throw CocoaError(.fileReadInvalidFileName)
         }
@@ -29,12 +29,13 @@ public enum HooksSetup {
               home.resolvingSymlinksInPath().path == root.path + "/hooks-home" else {
             throw CocoaError(.fileReadInvalidFileName)
         }
-        return (home, "/bin/zsh", root)
+        return (home, "/bin/zsh", [:], root)
     }
 
     static func claudeStatus(settingsPath: String = settingsPath()) throws -> ShellStartupInstaller.Status {
         let shell = try claudeShellContext()
-        return try ShellStartupInstaller.status(home: shell.home, loginShell: shell.loginShell, settingsPath: settingsPath)
+        return try ShellStartupInstaller.status(home: shell.home, loginShell: shell.loginShell,
+                                                settingsPath: settingsPath, environment: shell.environment)
     }
 
     public static func apply(_ change: HookInstaller.Change) throws {
@@ -161,7 +162,7 @@ extension LmuxController {
     func presentMoveToApplications() {
         let a = NSAlert()
         a.messageText = "Move lmux to Applications first"
-        a.informativeText = "macOS is running lmux from a temporary copy, so Claude Code hooks installed now "
+        a.informativeText = "macOS is running lmux from a temporary copy, so Codex hooks installed now "
             + "would stop working after you quit. Quit lmux, drag lmux.app to Applications, and open it from there."
         a.beginSheetModal(for: window)
     }
@@ -227,7 +228,8 @@ extension LmuxController {
         let shellPristine = ShellStartupInstaller.pristineDirectory(home: shell.home)
         let changes = try install
             ? ShellStartupInstaller.planMigration(home: shell.home, loginShell: shell.loginShell,
-                                                  settingsPath: settings, pristineDirectory: legacyPristine)
+                                                  settingsPath: settings, pristineDirectory: legacyPristine,
+                                                  environment: shell.environment)
             : ShellStartupInstaller.planUninstall(home: shell.home, pristineDirectory: shellPristine,
                                                    fallbackPristineDirectory: legacyPristine)
         if let root = shell.testRunRoot {

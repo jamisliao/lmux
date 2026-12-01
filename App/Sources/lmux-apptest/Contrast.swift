@@ -82,6 +82,18 @@ struct PanePixels {
         width = IOSurfaceGetWidth(surf); height = IOSurfaceGetHeight(surf); bpr = IOSurfaceGetBytesPerRow(surf)
         bytes = [UInt8](UnsafeRawBufferPointer(start: IOSurfaceGetBaseAddress(surf), count: bpr * height))
     }
+
+    /// Compare the full snapshots in bulk. Array equality scans byte by byte in debug builds.
+    func hasSameBytes(as other: PanePixels) -> Bool {
+        guard bytes.count == other.bytes.count else { return false }
+        guard !bytes.isEmpty else { return true }
+        return bytes.withUnsafeBytes { lhs in
+            other.bytes.withUnsafeBytes { rhs in
+                memcmp(lhs.baseAddress!, rhs.baseAddress!, lhs.count) == 0
+            }
+        }
+    }
+
     /// 0xRRGGBB at (x, y), top-left origin, as stored (Display P3).
     subscript(x x: Int, y y: Int) -> UInt32 {
         let i = y * bpr + x * 4
@@ -221,7 +233,7 @@ final class ContrastBench {
             await sleepMs(40)
             guard let p = PanePixels(s), p.width > 8 else { continue }
             if let want, !near(p.srgb(x: 2, y: 2), want) { last = nil; seen = hex(p.srgb(x: 2, y: 2)); continue }
-            if let l = last, l.bytes == p.bytes, let g = Grid(s, p) { return (p, g) }
+            if let l = last, l.hasSameBytes(as: p), let g = Grid(s, p) { return (p, g) }
             last = p
         }
         print("      no stable frame: corner \(seen), want \(want.map(hex) ?? "?")")

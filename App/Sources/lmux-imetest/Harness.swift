@@ -78,7 +78,8 @@ final class SinkTerminal {
 
     init(runtime: GhosttyRuntime, view makeView: (ghostty_app_t, SurfaceOptions) -> SurfaceView,
          title: String, echo: Bool = true, frame: NSRect = NSRect(x: 200, y: 200, width: 640, height: 300),
-         prelude: String = "", window makeWindow: ((NSRect, NSWindow.StyleMask) -> NSWindow)? = nil) {
+         prelude: String = "", probeHistory: Bool = false,
+         window makeWindow: ((NSRect, NSWindow.StyleMask) -> NSWindow)? = nil) {
         hasPrelude = !prelude.isEmpty
         let dir = imetestTempDir
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -86,8 +87,15 @@ final class SinkTerminal {
         sinkURL = dir.appendingPathComponent("sink-\(id).bin")
         let ready = dir.appendingPathComponent("ready-\(id)")
         let script = dir.appendingPathComponent("sink-\(id).sh")
+        let historyProbe = probeHistory ? """
+            [ -f "$LMUX_TEST_HISTORY_CANARY" ] || exit 2
+            if (printf '%s\\n' 'unexpected pane write' >> "$LMUX_TEST_HISTORY_CANARY") 2>/dev/null; then
+                exit 1
+            fi
+            """ : ""
         try? """
         #!/bin/sh
+        \(historyProbe)
         stty raw \(echo ? "echo" : "-echo")
         \(prelude.isEmpty ? "" : "printf '\(prelude)' > /dev/tty")
         : > '\(sinkURL.path)'

@@ -18,6 +18,35 @@ private func shellReady(_ p: Pane) async -> Bool {
 private func fileMode(_ url: URL) -> mode_t? { PrivateFile.mode(of: url.path) }
 
 @MainActor
+func runHistoryIsolation() async -> Int32 {
+    let r = Report()
+    r.section = "history isolation"
+    guard let history = env["HISTFILE"],
+          let fixtureHome = env["LMUX_HISTORY_FIXTURE_HOME"] else {
+        print("FAIL  [history isolation] missing the isolated history fixture")
+        return 2
+    }
+    let c = makeController()
+    guard let surface = c.model.selected?.panes.first?.surface else {
+        r.check("the shell pane starts", false)
+        return finish(r, c)
+    }
+    let ready = await waitFor(10) { surface.readText().contains("%") }
+    r.check("the shell pane reaches its prompt", ready)
+    if ready {
+        // The marker on its own line can only come from executing the command, not local echo.
+        surface.sendText("printf '%s\\n' \"$HOME\"; echo LMX-HISTORY-FLUSH; fc -W \"$HISTFILE\"\r")
+        r.check("the real pane shell uses the disposable home", await waitFor(5) {
+            surface.readText().components(separatedBy: .newlines).contains(fixtureHome)
+        })
+        r.check("the command is saved in the private history", await waitFor(5) {
+            (try? String(contentsOfFile: history, encoding: .utf8))?.contains("LMX-HISTORY-FLUSH") == true
+        })
+    }
+    return finish(r, c)
+}
+
+@MainActor
 func runScrollback() async -> Int32 {
     let r = Report()
     r.section = "scrollback"

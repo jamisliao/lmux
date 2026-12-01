@@ -610,6 +610,55 @@ import Testing
         }
         #expect(try Data(contentsOf: settings) == Data(legacy.utf8))
     }
+
+    @Test func zdotdirCheckUsesExplicitEnvironment() throws {
+        let home = try home()
+        let custom = home.appendingPathComponent("xdg-zsh", isDirectory: true)
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        let settings = home.appendingPathComponent("settings.json")
+        let legacy = try HookInstaller.install(into: nil, hookPath: "/old/lmux-hook")
+        try Data(legacy.utf8).write(to: settings)
+
+        let blocked = try ShellStartupInstaller.status(home: home, loginShell: "/bin/zsh", settingsPath: settings.path,
+                                                       environment: ["ZDOTDIR": custom.path])
+        #expect(blocked.loginIssue?.contains(custom.path) == true)
+        #expect(throws: ShellStartupInstaller.StartupError.self) {
+            _ = try ShellStartupInstaller.planMigration(home: home, loginShell: "/bin/zsh", settingsPath: settings.path,
+                                                        pristineDirectory: nil, environment: ["ZDOTDIR": custom.path])
+        }
+
+        let clean = try ShellStartupInstaller.status(home: home, loginShell: "/bin/zsh", settingsPath: settings.path,
+                                                     environment: [:])
+        #expect(clean.loginIssue == nil)
+        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: "/bin/zsh", settingsPath: settings.path,
+                                                              pristineDirectory: nil, environment: [:])
+        #expect(changes.count == 2)
+    }
+
+    @Test func modifiedStartupBlockGuidesRemovalInsteadOfReopenLoop() throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(".zshrc")
+        let edited = ShellStartupInstaller.block.replacingOccurrences(of: "command claude", with: "command custom-claude")
+        try Data(edited.utf8).write(to: rc)
+        let settings = home.appendingPathComponent("settings.json")
+        let legacy = try HookInstaller.install(into: nil, hookPath: "/old/lmux-hook")
+        try Data(legacy.utf8).write(to: settings)
+
+        do {
+            _ = try ShellStartupInstaller.planMigration(home: home, loginShell: "/bin/zsh",
+                                                        settingsPath: settings.path, pristineDirectory: nil,
+                                                        environment: [:])
+            Issue.record("Expected modifiedStartupBlock error")
+        } catch let error as ShellStartupInstaller.StartupError {
+            guard case .modifiedStartupBlock(let path) = error else {
+                Issue.record("Unexpected error: \(error)")
+                return
+            }
+            #expect(path == rc.path)
+            #expect(error.localizedDescription.contains("Uninstall or remove"))
+        }
+        #expect(try Data(contentsOf: settings) == Data(legacy.utf8))
+    }
 }
 
 @Suite struct SessionHooksCLITests {

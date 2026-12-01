@@ -93,7 +93,8 @@ func runClaudeCommand(_ sub: String) throws -> Never {
     let legacyPristine = HookInstaller.defaultPristineDirectory(environment: environment)
     let shellPristine = ShellStartupInstaller.pristineDirectory(home: claudeHome)
     if sub == "status" {
-        let status = try ShellStartupInstaller.status(home: claudeHome, loginShell: shell, settingsPath: settings)
+        let status = try ShellStartupInstaller.status(home: claudeHome, loginShell: shell,
+                                                      settingsPath: settings, environment: environment)
         for file in status.startupFiles {
             print("\(file.path): \(file.hasBlock ? "lmux startup block installed" : "no lmux startup block")")
         }
@@ -104,7 +105,7 @@ func runClaudeCommand(_ sub: String) throws -> Never {
 
     let changes = sub == "install"
         ? try ShellStartupInstaller.planMigration(home: claudeHome, loginShell: shell, settingsPath: settings,
-                                                   pristineDirectory: legacyPristine)
+                                                   pristineDirectory: legacyPristine, environment: environment)
         : try ShellStartupInstaller.planUninstall(home: claudeHome, pristineDirectory: shellPristine,
                                                    fallbackPristineDirectory: legacyPristine)
     if changes.isEmpty {

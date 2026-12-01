@@ -64,6 +64,7 @@ extension PreviewWebKitCheck {
 
         await symlinkAndFlowRegressions(root, docs: docs, site: site, v: v)
         await subdirectoryHTMLRegressions(root, site: site, v: v)
+        await crossRootCacheRegression(root, docs: docs, site: site)
     }
 
     @MainActor static func symlinkAndFlowRegressions(_ root: URL, docs: URL, site: URL, v: PreviewView) async {
@@ -273,8 +274,13 @@ extension PreviewWebKitCheck {
         check("安全回歸：初始外指非 HTML symlink 不將 root 錯釘到外部資料夾",
               stillMissing && probeScripts == 0 && v.webView.url?.lastPathComponent != "probe.html",
               "missing=\(stillMissing) scripts=\(probeScripts) url=\(v.webView.url?.lastPathComponent ?? "nil")")
+    }
 
+    @MainActor static func crossRootCacheRegression(_ root: URL, docs: URL, site: URL) async {
         // S4: 同一個 WKWebView 切換到不同 HTML root 後，不得保留先前目錄的 file:// 讀取權
+        let crossMD = docs.appendingPathComponent("cross.md")
+        try? "# CrossStart\n\n[goA](../cross-a/x.html) [goB](../cross-b/y.html)\n"
+            .write(to: crossMD, atomically: true, encoding: .utf8)
         let crossA = root.appendingPathComponent("cross-a", isDirectory: true)
         let crossB = root.appendingPathComponent("cross-b", isDirectory: true)
         try? FileManager.default.createDirectory(at: crossA, withIntermediateDirectories: true)
@@ -296,20 +302,44 @@ extension PreviewWebKitCheck {
         <script src="\(secretJS.absoluteString)"></script>
         </body></html>
         """.write(to: yHTML, atomically: true, encoding: .utf8)
-        let crossMD = root.appendingPathComponent("docs/cross.md")
-        try? "# CrossStart\n\n[goA](../cross-a/x.html) [goB](../cross-b/y.html)\n"
-            .write(to: crossMD, atomically: true, encoding: .utf8)
-        v.show(crossMD)
-        _ = await waitH1(v.webView, "CrossStart")
-        _ = await js(v.webView, "document.querySelector('a[href=\"../cross-a/x.html\"]').click(); true")
-        let xLoaded = await waitH1(v.webView, "CrossX")
+        // 使用獨立預覽，讓 x.html 成為第一個 HTML root，避免前一個情境留下的 root 先觸發異步清快取。
+        let v = PreviewView(fileURL: crossMD)
+        let win = host(v)
+        defer { v.close(); win.close() }
+        let web = v.webView
+
+        func clickCrossStartLink(_ href: String) async -> Bool {
+            let ready = await wait { web.url?.lastPathComponent == "cross.md" && !web.isLoading }
+            guard ready else { return false }
+            return await waitJS(web, """
+                (() => {
+                  const link = document.querySelector('a[href="\(href)"]');
+                  if (document.readyState !== 'complete' ||
+                      document.querySelector('h1')?.textContent !== 'CrossStart' || !link) return false;
+                  link.click();
+                  return true;
+                })()
+                """) { ($0 as? Bool) == true }
+        }
+
+        func waitForHTML(_ filename: String, heading: String) async -> Bool {
+            let ready = await wait { web.url?.isFileURL == true && web.url?.lastPathComponent == filename && !web.isLoading }
+            guard ready else { return false }
+            return await waitH1(web, heading)
+        }
+
+        let clickedX = await clickCrossStartLink("../cross-a/x.html")
+        let xLoaded = clickedX ? await waitForHTML("x.html", heading: "CrossX") : false
         // 先確認 x.html 真的載入了 secret.png（快取才算被「放進去」）；否則後面「讀不到」是空洞的
-        let xImgOK = await waitJS(v.webView, "(() => { const i = document.images[0]; return !!i && i.complete && i.naturalWidth > 0 })()") { ($0 as? Bool) == true }
-        check("S4 前置：x.html 載入且 secret.png 真的顯示出來（快取已建立）", xLoaded && xImgOK, "loaded=\(xLoaded) img=\(xImgOK)")
-        v.webView.goBack()
-        _ = await waitH1(v.webView, "CrossStart")
-        _ = await js(v.webView, "document.querySelector('a[href=\"../cross-b/y.html\"]').click(); true")
-        _ = await waitH1(v.webView, "CrossY")
+        let xImgOK = xLoaded ? await waitJS(web, """
+            (() => { const i = document.images[0]; return !!i && i.complete && i.naturalWidth > 0 })()
+            """) { ($0 as? Bool) == true } : false
+        check("S4 前置：x.html 載入且 secret.png 真的顯示出來（快取已建立）", xLoaded && xImgOK,
+              "loaded=\(xLoaded) img=\(xImgOK) clicked=\(clickedX) url=\(web.url?.lastPathComponent ?? "nil")")
+        guard xLoaded && xImgOK else { return }
+        web.goBack()
+        let clickedY = await clickCrossStartLink("../cross-b/y.html")
+        let yLoaded = clickedY ? await waitForHTML("y.html", heading: "CrossY") : false
         // 圖片還在載入時 naturalWidth 也是 0：等兩張圖都「載入結束」才判斷
         let settled = await waitJS(v.webView, "document.getElementById('leakImg').complete && document.getElementById('unloadedImg').complete") { ($0 as? Bool) == true }
         try? await Task.sleep(for: .milliseconds(300))
@@ -317,7 +347,7 @@ extension PreviewWebKitCheck {
         let unloadedW = await js(v.webView, "document.getElementById('unloadedImg').naturalWidth") as? Int ?? -1
         let leaked = await js(v.webView, "window.leakedFromA === true") as? Bool ?? false
         check("S4 安全查證：切換 HTML root 後讀不到前一個目錄的圖片與 script",
-              settled && imgW == 0 && unloadedW == 0 && !leaked,
-              "settled=\(settled) cachedImgW=\(imgW) unloadedImgW=\(unloadedW) leakedJS=\(leaked)")
+              yLoaded && settled && imgW == 0 && unloadedW == 0 && !leaked,
+              "loaded=\(yLoaded) settled=\(settled) cachedImgW=\(imgW) unloadedImgW=\(unloadedW) leakedJS=\(leaked)")
     }
 }

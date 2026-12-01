@@ -12,6 +12,9 @@
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
 #   App/scripts/apptest.sh --agents         only the OSC 7501 agent status, wait and list suite
 #   App/scripts/apptest.sh --session-hooks  only the Claude session settings startup tests
+#   App/scripts/apptest.sh --history-isolation  real pane with a disposable home
+#   App/scripts/apptest.sh --gpu-idle       GPU release/rebuild checks with memory diagnostics on failure
+#   App/scripts/apptest.sh --gpu-idle-control  same GPU setup, with no redraws in the sampling phase
 #   App/scripts/apptest.sh --screenshots D  also write D/p1-dark.png and D/p1-light.png
 #   App/scripts/apptest.sh --real-window [SHOTS_DIR]
 #                                           CI ONLY (refuses unless GITHUB_ACTIONS=true): a VISIBLE window
@@ -73,12 +76,6 @@ windows_unseen() {
   fi
   echo "PASS  [hygiene] no window of this run on any display, no test process in the Dock / ⌘Tab (polled every 50 ms)"
 }
-history_unchanged() {
-  # No pane of this run may have written the user's shell history.
-  local now; now="$(history_stamp)"
-  if [ "$now" != "$HIST0" ]; then echo "FAIL  [hygiene] ~/.zsh_history changed during the run ($HIST0 -> $now)"; return 1; fi
-  echo "PASS  [hygiene] ~/.zsh_history untouched (size/mtime $now)"
-}
 cp "$BIN/lmux-cli" "$T/bin/lmux"
 cp "$(cd ../Core && swift build --show-bin-path)/lmux-hook" "$T/bin/lmux-hook"
 cat > "$T/sink.sh" <<'SINK'
@@ -115,6 +112,56 @@ filter() { grep -v '^\(info\|debug\|warning\)(' || true; }
 status=0
 # A phase that exits non-zero fails the run; say which, since it may have printed no FAIL line.
 phase_failed() { echo "FAIL  [harness] the phase on apptest.sh line ${BASH_LINENO[0]} exited $1"; status=1; }
+
+run_history_isolation() {
+  local fixture="$T/history-isolation"
+  mkdir -p "$fixture/home"
+  printf '%s\n' 'existing history entry' > "$fixture/original"
+  cp "$fixture/original" "$fixture/home/.zsh_history"
+  cat > "$fixture/home/.zshrc" <<'ZSH'
+HISTFILE="$HOME/.zsh_history"
+HISTSIZE=2000
+SAVEHIST=1000
+printf '%s\n' 'home startup file read' >> "$HISTFILE"
+PROMPT='%~ %# '
+ZSH
+  cat > "$fixture/fixture-shell" <<'SH'
+#!/bin/sh
+export HOME="$LMUX_HISTORY_FIXTURE_HOME"
+exec "$LMUX_HISTORY_FIXTURE_SHELL"
+SH
+  chmod +x "$fixture/fixture-shell"
+  LMUX_STATE_DIR="$fixture/state" LMUX_IGNORE_GHOSTTY_CONFIG=1 \
+    LMUX_HISTORY_FIXTURE_HOME="$fixture/home" LMUX_HISTORY_FIXTURE_SHELL="$LMUX_PANE_COMMAND" \
+    LMUX_PANE_COMMAND="$fixture/fixture-shell" "$BIN/lmux-apptest" --history-isolation | filter || phase_failed $?
+  if cmp -s "$fixture/original" "$fixture/home/.zsh_history"; then
+    echo "PASS  [history isolation] the disposable home's history stayed unchanged"
+  else
+    echo "FAIL  [history isolation] the disposable home's history changed"
+    status=1
+  fi
+}
+
+run_gpu_idle() {
+  mkdir -p "$T/gpuidle"
+  LMUX_STATE_DIR="$T/gpuidle" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/gpuidle/lmux-config" \
+    "$BIN/lmux-apptest" "$1" 2>/dev/null | filter || phase_failed $?
+}
+
+case "${1:-}" in
+  --history-isolation|--gpu-idle|--gpu-idle-control)
+    if [ "$1" = "--history-isolation" ]; then
+      run_history_isolation
+    else
+      run_gpu_idle "$1"
+    fi
+    leftovers || status=1
+    report_home_history "$HIST0"
+    windows_unseen || status=1
+    exit $status
+    ;;
+esac
+
 if [ "${1:-}" = "--real-window" ]; then
   unset LMUX_HEADLESS
   [ -n "${2:-}" ] && export LMUX_SHOTS_DIR="$2"
@@ -172,7 +219,7 @@ run_agents_suite() {
 if [ "${1:-}" = "--agents" ]; then
   run_agents_suite
   leftovers || status=1
-  history_unchanged || status=1
+  report_home_history "$HIST0"
   windows_unseen || status=1
   exit $status
 fi
@@ -204,7 +251,7 @@ CLAUDE
 if [ "${1:-}" = "--session-hooks" ]; then
   run_session_hooks_suite
   leftovers || status=1
-  history_unchanged || status=1
+  report_home_history "$HIST0"
   windows_unseen || status=1
   exit $status
 fi
@@ -361,7 +408,8 @@ else
   echo "FAIL  [single-instance] concurrent launches: $race_ok/3 rounds clean"; status=1
 fi
 rm -f "$T/sink/race.pids"
-if [ "${1:-}" = "--quick" ]; then leftovers || status=1; history_unchanged || status=1; windows_unseen || status=1; exit $status; fi
+run_history_isolation
+if [ "${1:-}" = "--quick" ]; then leftovers || status=1; report_home_history "$HIST0"; windows_unseen || status=1; exit $status; fi
 rm -f "$T/sink/"*
 LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --restore 2>/dev/null | filter || phase_failed $?
 # A fresh process (no panes left over from the run above), so its memory is the app's.
@@ -369,9 +417,7 @@ mkdir -p "$T/big"
 LMUX_STATE_DIR="$T/big" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --big 2>/dev/null | filter || phase_failed $?
 # Idle surfaces release their GPU memory and rebuild it on the next frame (scripts/ghostty.patch),
 # under output, resize, zoom, split / close, occlusion, an appearance change and 220 cycles.
-mkdir -p "$T/gpuidle"
-LMUX_STATE_DIR="$T/gpuidle" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/gpuidle/lmux-config" \
-  "$BIN/lmux-apptest" --gpu-idle 2>/dev/null | filter || phase_failed $?
+run_gpu_idle --gpu-idle
 # Clicks the event queue held back (delivered directly, the queued copy later): every one still
 # lands once and keeps its ⌘ / ⇧ / ⌥ (they used to come from whatever event was current).
 mkdir -p "$T/late-titlebar" "$T/late-sidebar"
@@ -402,6 +448,6 @@ if [ "${1:-}" = "--screenshots" ]; then
   LMUX_STATE_DIR="$T/shots" "$BIN/lmux-apptest" --screenshots "${2:?dir}" 2>/dev/null | filter
 fi
 leftovers || status=1
-history_unchanged || status=1
+report_home_history "$HIST0"
 windows_unseen || status=1
 exit $status
