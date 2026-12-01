@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-11-27
-source: beat/changes/session-scoped-hooks
+source: beat/changes/archive/2026-12-01-session-scoped-hooks
 ---
 
 # Claude hook 改由 shell 啟動檔的函式加上 `--settings` 帶入，不再寫進全域 settings
@@ -15,4 +15,4 @@ lmux 的 Claude hook 原本寫在 `~/.claude/settings.json`，Claude Desktop 與
 - **HTTP hook**：完全不開程式，但仍要寫進全域 settings；lmux 沒開時，每次 PreToolUse 都會顯示「A hook gave no usable answer」（2026-11-27 以 Claude Code 2.1.328 實測）。
 - **shell 啟動檔改成 source 一個 lmux 寫的檔案**：lmux 可隨時改函式，但每開一個 shell 都會執行 lmux 寫的檔案，而且要寫死狀態資料夾路徑。
 
-來源：`beat/changes/session-scoped-hooks/design.md` 的 Key Decisions 1、3（2026-11-27）。
+來源：`beat/changes/archive/2026-12-01-session-scoped-hooks/design.md` 的 Key Decisions 1、3（2026-11-27）。

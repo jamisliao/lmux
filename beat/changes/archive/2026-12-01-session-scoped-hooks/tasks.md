@@ -8,7 +8,7 @@
 
 **技術**　Swift 6、Swift Testing、AppKit／SwiftUI、zsh／bash、Ghostty 與既有 apptest harness。
 
-規格見 [proposal.md](proposal.md)、[design.md](design.md) 與 [feature](features/)。shell 函式與全域遷移的權衡已記錄於 [ADR 0002](../../../docs/adr/0002-claude-hooks-via-shell-function.md)。
+規格見 [proposal.md](proposal.md)、[design.md](design.md) 與 [feature](features/)。shell 函式與全域遷移的權衡已記錄於 [ADR 0002](../../../../docs/adr/0002-claude-hooks-via-shell-function.md)。
 
 ## Quality Principles
 

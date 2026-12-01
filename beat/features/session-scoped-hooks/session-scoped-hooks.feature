@@ -84,7 +84,9 @@
     那麼 畫面列出 `~/.zshrc` 要加入的 **lmux 啟動區塊**，以及 **全域 settings** 要移除的 **Claude hook**
     當 使用者同意
     那麼 `~/.zshrc` 有一個 **lmux 啟動區塊**
-    而且 **全域 settings** 裡沒有 lmux 的 **Claude hook**，使用者自己的 hook 原樣保留
+    而且 **全域 settings** 的內容原樣保留
+    當 使用者在新開的驗證 pane 啟動 claude 且 lmux 收到這次驗證的 scoped hook
+    那麼 **全域 settings** 裡沒有 lmux 的 **Claude hook**，使用者自己的 hook 原樣保留
 
   @behavior @error-handling
   # @covered-by: App/Sources/lmux-apptest/NewUser.swift
@@ -143,9 +145,11 @@
   # @covered-by: Core/Tests/LmuxHooksTests/SessionHooksTests.swift
   場景: lmux-hook 指令列安裝採用同一套行為
     假設 使用者的家目錄有 `~/.zshrc`
+    而且 **全域 settings** 裡有 lmux 的 **Claude hook**
     當 使用者執行 lmux-hook install
     那麼 `~/.zshrc` 有一個 **lmux 啟動區塊**
-    而且 **全域 settings** 裡沒有 lmux 的 **Claude hook**
+    而且 **全域 settings** 的內容原樣保留
+    而且 指令提示使用者在 lmux 驗證 pane 後完成遷移
 
   @behavior @edge-case
   # @covered-by: Core/Tests/LmuxHooksTests/SessionHooksTests.swift

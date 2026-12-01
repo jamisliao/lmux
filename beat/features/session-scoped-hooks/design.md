@@ -27,8 +27,8 @@ lmux 啟動 ──寫出──▶ <stateDir>/claude-hooks.json（0600，指向�
    另一個選項是區塊 `source` 一個 lmux 寫的檔案，lmux 可以隨時改函式；不選的原因是每開一個 shell 都會執行一次 lmux 寫的檔案，而且區塊裡要寫死狀態資料夾的路徑。
 2. **讀不到 hook 設定檔就照常啟動 claude**
    函式執行時先檢查 `-f` 和 `-r`，讀不到就 `command claude "$@"`。理由：Claude Code 對讀不到的 `--settings` 檔案的行為沒有實測；寧可這次沒有 lmux 狀態，也不能讓 claude 起不來。
-3. **安裝即取代全域 settings**
-   同意安裝時一併移除全域 settings 裡 lmux 的 Claude hook（沿用 `HookInstaller.planUninstall`）。不保留兩邊：兩邊都有時，終端機 tab 裡的 claude 每個事件會送兩次。
+3. **驗證成功後才取代全域 settings**
+   使用者同意安裝後先寫入啟動區塊，並用普通的終端機啟動流程開啟驗證 pane。只有該 pane 的 SessionStart 帶有本次 scoped 設定的驗證識別碼，才允許移除舊 hook。驗證設定只增加一個驗證事件，驗證事件不更新 agent 狀態。設定版本、登入檔或原 settings 變了，或驗證未完成，就保留舊 hook。指令列可準備啟動區塊，透過 App 的實際 pane 完成驗證。
 4. **寫入哪些 shell 啟動檔**
    寫入已存在的 `~/.zshrc`、`~/.bashrc`、`~/.bash_profile`。lmux 開的是登入 shell（`/usr/bin/login`），bash 的登入 shell 讀 `.bash_profile`、不讀 `.bashrc`，所以兩個都寫；`.bash_profile` 有 source `.bashrc` 時函式會定義兩次，結果相同。三個都不存在時依登入 shell（`$SHELL` 的檔名）建立 `~/.zshrc` 或 `~/.bash_profile`；不是 zsh 也不是 bash 時建立 `~/.zshrc` 並在畫面上說明不支援該 shell。
    遷移前檢查選定的檔案是否包含目前登入 shell 會讀的啟動檔。只有 Bash 的 .bashrc、zsh 只有 Bash 啟動檔、Bash 的 .bash_login／.profile 會被新建檔案遮蔽，已知的自訂 ZDOTDIR，以及不支援的登入 shell，均先提示原因並保留舊 hook。使用者可補上登入檔後重新預覽。
@@ -66,7 +66,7 @@ lmux 啟動 ──寫出──▶ <stateDir>/claude-hooks.json（0600，指向�
    - `planUninstall(home:) -> [HookInstaller.Change]`：移除兩個標記之間（含標記）的內容，並移除可從原始內容確認由 lmux 補上的分隔。安裝後未修改的檔案直接還原原始位元組，由 lmux 建立且未修改的檔案則刪除。App 和 CLI 共用使用者私有的 `~/Library/Application Support/lmux/claude-shell-pristine`，沿用 `HookInstaller` 的 `Pristine` 機制與檔案路徑鍵。舊版紀錄仍可從原 state directory 查找。
    - 套用沿用 `HookInstaller.apply`。App 和 CLI 使用共用還原目錄的鎖，讓啟動檔和還原紀錄依序更新。寫入前確認啟動檔與舊設定仍指向預覽的檔案。移除舊設定前再次確認登入檔包含完整啟動區塊，並檢查登入檔及家目錄內可靜態解析的 `source` 檔案是否定義自訂 `claude` 函式。掃描會辨識命令替換與參數展開的邊界。zsh 的雙引號內，參數展開沿用外層引號規則，內層命令替換有自己的引號規則。掃描會略過註解，並依登入 shell 的續行與 tab 規則辨識 heredoc 內容。ANSI-C 引號的 heredoc 結束標記支援文字及可確認產生單行結果的跳脫。若掃描無法確認範圍或結束標記，則停止遷移。掃描只讀取使用者的 shell 程式碼，動態載入的定義仍須手動確認。
 3. **`Core/Sources/lmux-hook/main.swift`**
-   - `install`（Claude 目標）：shell 啟動檔的 install 變更＋全域 settings 的 uninstall 變更，一起顯示 diff（`--dry-run`）或套用。
+   - `install`（Claude 目標）：`--dry-run` 顯示啟動檔變更與驗證後預計移除的舊 hook。實際套用只寫入啟動區塊，並提示如何從 App 繼續。
    - `uninstall`：只移除 lmux 啟動區塊。
    - `status`：列出每個 shell 啟動檔有沒有區塊、全域 settings 還有沒有 lmux 的 Claude hook。
    - Claude CLI 從同一個 home 解析預設啟動檔與 .claude/settings.json。遷移曾另外安裝的設定時，使用 `lmux-hook install --settings <path>` 指定來源。

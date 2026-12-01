@@ -20,10 +20,10 @@
    - 寫入已存在的 `~/.zshrc`、`~/.bashrc`、`~/.bash_profile`；三個都不存在時，依使用者的登入 shell 建立 `~/.zshrc` 或 `~/.bash_profile`。
    - 已經有 lmux 啟動區塊的檔案不重複加。
 4. **安裝取代全域 settings**
-   - 安裝時同時做兩件事：寫入 lmux 啟動區塊、從全域 settings 移除 lmux 的 Claude hook。確認畫面一次列出兩個檔案的差異。
+   - 確認畫面一次列出 shell 啟動區塊與預計移除的舊 hook。同意後先寫入啟動區塊，使用者在新開的驗證 pane 執行 `claude`。lmux 接到本次 scoped 設定的驗證事件後才移除全域 settings 裡的舊 hook。
    - 解除安裝：移除每個 shell 啟動檔裡的 lmux 啟動區塊。
    - lmux 啟動時發現全域 settings 還有 lmux 的 Claude hook，就提議改成新的安裝方式（同一個位置的 lmux 只提一次，維持現有「Not Now 會記住」的行為）。
-   - `lmux-hook install`／`uninstall`／`status` 對 Claude Code 採用同一套行為。
+   - `lmux-hook install` 可準備啟動區塊。舊 hook 會保留，直到使用者透過 lmux 驗證 pane 並完成遷移。
 5. **收不到 hook 的提示卡**
    - 終端機 tab 裡的 claude 跑了一段時間都沒有 hook 事件時，提示卡改為提議安裝 lmux 啟動區塊。原本「裝到另一個 `CLAUDE_CONFIG_DIR`」的選項移除：hook 設定檔透過 `--settings` 帶入，不受 `CLAUDE_CONFIG_DIR` 影響。
 

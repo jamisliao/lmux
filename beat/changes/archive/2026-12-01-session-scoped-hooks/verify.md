@@ -1,10 +1,10 @@
 ---
 change: session-scoped-hooks
-date: 2026-11-30
-sha: 6e017bd
+date: 2026-12-01
+sha: 62b6851
 mode: incremental
-round: 9
-base: 621beb4
+round: 11
+base: 62b6851
 findings:
   - { id: F1, severity: CRITICAL, dimension: 3, scenario: "安裝後沒被改過的 shell 啟動檔，解除安裝時還原成安裝前的內容", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:88", fix: "在 App 與 CLI 共用的私有使用者目錄儲存 shell 還原紀錄，保留舊全域 settings 的既有查找路徑，並測試跨 state directory 解除安裝。", status: fixed }
   - { id: F2, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:15", fix: "保留使用者的 Claude 函式，在無法啟用 scoped hook 時阻止清除舊 hook 並提示手動整合方式，加入真實 shell 測試。", status: fixed }
@@ -16,7 +16,7 @@ findings:
   - { id: F8, severity: WARNING, dimension: 4, scenario: "解除安裝移除 lmux 啟動區塊", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:93", fix: "根據保存的原始內容，移除可確定由 lmux 插入的相鄰分隔，同時保留使用者新增的內容。", status: fixed, reach: reachable }
   - { id: F9, severity: WARNING, dimension: 4, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:102", fix: "規劃時記錄 symlink 實際目標，確認時拒絕套用到不同目標。", status: fixed, reach: reachable }
   - { id: F10, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/NewUser.swift:190", fix: "用不同的使用者設定檔執行實際 Restore 和 Fork，驗證傳入參數順序及 Claude 前後行為。", status: fixed, reach: reachable }
-  - { id: F11, severity: SUGGESTION, dimension: 1A, scenario: "", file: "beat/changes/session-scoped-hooks/features/session-scoped-hooks.feature:71", fix: "將巢狀 instance 與取消安裝兩個依賴執行中 App 或視窗的情境標為 @e2e。", status: open, reach: reachable }
+  - { id: F11, severity: SUGGESTION, dimension: 1A, scenario: "", file: "beat/changes/archive/2026-12-01-session-scoped-hooks/features/session-scoped-hooks.feature:71", fix: "將巢狀 instance 與取消安裝兩個依賴執行中 App 或視窗的情境標為 @e2e。", status: open, reach: reachable }
   - { id: F12, severity: SUGGESTION, dimension: 5C, scenario: "", file: "Core/Sources/LmuxHooks/ShellStartupInstaller.swift:3", fix: "為 Core 的新公開 hook 設定與遷移介面補充模組文件。", status: open, reach: reachable }
   - { id: F13, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:194", fix: "重現 OSC 7501 行程群組退出，讓 reporter watcher 完成狀態與 header 清理後重跑完整 App 套件。", status: fixed }
   - { id: F14, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/Agents.swift:196", fix: "與 F13 一起驗證 reporter 退出後移除 header 的 agent 名稱。", status: fixed }
@@ -85,6 +85,119 @@ findings:
   - { id: F77, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:142", fix: "在完整 App 測試各階段追蹤真實 history 變動的時間與寫入程序，並驗證所有測試 shell 使用私有 history 後重跑原斷言。", status: fixed }
   - { id: F78, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/preview-webkit-check-regressions.swift:337", fix: "追蹤完整 App 測試中的 WebKit 預覽頁面與圖片就緒順序，讓 S4 原本的快取前置驗收可通過。", status: fixed }
   - { id: F79, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:331", fix: "對照八個從未顯示的背景 workspace 各自持有的資源與程序記憶體，找出超過原每個 3 MiB 預算的條件。", status: fixed }
+  - { id: F80, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupScanner.swift:10", fix: "辨認 builtin 呼叫的家目錄來源檔，無法檢查時保留舊 hook，並用真實 zsh 與 Bash 驗證自訂函式與舊設定都保留。", status: fixed }
+  - { id: F81, severity: CRITICAL, dimension: 4, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupScanner.swift:42", fix: "比對函式宣告與來源命令時辨認 shell 續行，並用真實 zsh 與 Bash 驗證這兩種路徑都不移除舊 hook。", status: fixed }
+  - { id: F82, severity: CRITICAL, dimension: 4, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "App/Sources/LmuxUI/HooksSetup.swift:37", fix: "依實際終端機啟動命令判定登入 shell 與啟動檔，無法判定時保留舊 hook，並覆蓋 Ghostty command 覆寫情境。", status: fixed }
+  - { id: F83, severity: CRITICAL, dimension: 4, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "App/Sources/LmuxUI/HooksSetup.swift:397", fix: "App 移除舊 hook 前確認能產生可供 pane 使用的 scoped 設定檔，失敗時保留舊設定並顯示原因。", status: fixed }
+  - { id: F84, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "Core/Sources/LmuxHooks/ShellStartupScanner.swift:10", fix: "將移除舊 hook 的條件改為實際 pane 回報本次 scoped 事件，讓靜態掃描未辨認的自訂 claude 函式仍不會造成舊 hook 被移除。", status: fixed }
+  - { id: F85, severity: CRITICAL, dimension: 3, scenario: "安裝時一次列出兩邊的變更，同意後才寫入", file: "App/Sources/LmuxUI/HooksSetup.swift", fix: "用實際 Ghostty pane 驗證 scoped 事件，未收到本次驗證的 scoped 事件就保留舊 hook，並在寫入前確認有效設定與舊檔仍符合預覽。", status: fixed }
+  - { id: F86, severity: CRITICAL, dimension: 4, scenario: "", file: "scripts/test-local.sh:41", fix: "將 hook 延遲移至編譯與 Core 功能測試完成後的獨立階段，保留 50 次樣本與原 p95 門檻，超標或缺少量測時回傳失敗。", status: fixed }
+---
+
+# session-scoped-hooks 第十一輪驗證
+
+## F86 獨立效能階段回測
+
+- 本機、CI 和新安裝的 pre-push hook 共用同一 runner。Core 功能測試先編譯並跑完，接著以 `--skip-build` 單獨執行原延遲測試。保留 50 次樣本和 p95 小於 100 ms 的門檻。驗證超標、篩選不到測試、Core 先失敗、快速模式、完整模式和只跑 Core 的六種 runner 結果。
+- 單獨執行 `scripts/test-local.sh --core-only`，事件收件和無 socket 對照的 p95 分別為 13.73 ms 和 15.16 ms。完整 `scripts/test-local.sh` 分別為 11.54 ms 和 11.86 ms。兩輪均通過 273 項 Core 功能測試和獨立延遲測試。
+- 完整本機流程仍回傳 1。App 的八個背景工作區增加 27.0 MiB，超過原 24 MiB 預算，留存 GPU 資源及畫面皆為零。效能預算 17/17 通過，真實 `~/.zsh_history` 的 hygiene 檢查失敗，寫入者未知。Release 打包、IME 878/878 與兩項閒置預算通過。
+
+執行紀錄位於 `/private/tmp/lmux-f86-final.oan0Z1`。
+
+## 遷移修正與延遲定位
+
+- **F84、F85** 改為兩階段遷移。App 先準備啟動區塊，再用新 pane 的前景 Claude 行程回報本次、限時的 scoped 驗證事件。移除前重查目前有效的 Ghostty 設定版本、lmux 設定檔、可辨認的 shell 啟動檔與來源檔、Claude 設定路徑及舊設定。驗證 pane 只增加一個不更新 agent 狀態的驗證 hook。CLI 可準備啟動區塊，完成遷移須透過 App。測試涵蓋只收到舊事件、實際收到 scoped 事件、啟動檔或來源檔變更、個人 hook 保留，以及在 lmux 外啟動 Claude。
+- **F86 修正前定位。** 保留 p95 必須低於 100 ms 的斷言與 50 次樣本量。前三次完整 Core 和兩次單項均通過。App 編譯同時執行時重現，事件 p95 170.54 ms。對應樣本在 hook 程式入口前花了 167.32 ms，入口至收件 3.22 ms。沒有 socket 的對照 p95 也達 141.27 ms。串行完整 Core 274/274，事件 p95 21.97 ms。已定位到程式入口前，該段的排程與載入成本尚未拆開。
+
+執行紀錄位於 `/private/tmp/lmux-latency-diagnostic.AWDiEO`。本輪完整 Core 274/274、App session hooks 通過，Claude 遷移 11/11 與訊息操作 63/63，全套 E2E 74/74。其餘完整 App 矩陣仍待獨立驗證。
+
+## 原驗證結果
+
+以上輪驗證的 `62b6851` 為基準。HEAD 相同，增量審查納入該提交上的未提交 App、Core 與 Ghostty patch。兩位獨立代理核對遷移、啟動檔掃描及設定寫入的差異。無關情境沿用第十輪審查，本輪仍執行完整自動化測試。Feature 未改動，沒有 `.feature.orig` 需要比對。
+
+**驗證未通過。3 項 CRITICAL、0 項 WARNING。F11、F12 兩項既有建議繼續開放。**
+
+| 面向 | 結果 |
+| --- | --- |
+| Gherkin 品質與覆蓋 | 3 個 `@e2e`、13 個 `@behavior` 有可執行測試。上輪四項修正的原回歸案例均通過。F11 標籤建議仍適用。 |
+| 提案 | 遷移預覽、確認和 Claude scoped E2E 通過原有流程。 |
+| 設計 | 兩種目前可判定的啟動方式，仍可能讓遷移先移除舊 hook。 |
+| 程式碼品質 | F80–F83 的原案例已覆蓋。兩位代理找到不同的掃描漏判，併入 F84。兩位也都確認 F85。 |
+| 文件 | F12 的 Core 公開介面文件建議繼續開放。 |
+
+## CRITICAL
+
+- **F84** 掃描器漏掉命令字帶引號的靜態來源，以及 `source "$HOME"/.claude-functions` 這類相鄰片段組成的固定路徑。來源檔若定義自訂 `claude`，登入 shell 會保留函式並跳過 scoped hook，但遷移可能已移除舊 hook，違反設計要求。 `Core/Sources/LmuxHooks/ShellStartupScanner.swift:10`、`design.md:67`
+- **F85** Ghostty 的 `env` 可替新 pane 設定不同的 `ZDOTDIR`。預覽與確認目前檢查 App 繼承的環境，可能驗過 `~/.zshrc` 並移除舊 hook，實際上新 pane 讀的是另一份啟動檔。已成功寫入的 `LMUX_CLAUDE_SETTINGS` 由 lmux 傳入 pane，該值可覆蓋 Ghostty 的同名設定。 `App/Sources/LmuxUI/HooksSetup.swift:283`、`App/Sources/LmuxUI/HooksSetup.swift:403`
+- **F86** 完整本機測試的 Core 階段，hook 行程啟動至事件收件的 p95 量到 188.02 ms，未達小於 100 ms 的門檻。整套結束後用相同程式單獨重跑 Core，p95 12.43 ms，272/272 通過。首跑失敗原因尚未確認。 `Core/Tests/LmuxHooksTests/SocketEndToEndTests.swift:191`
+
+## 自動化測試
+
+| 檢查 | 結果 |
+| --- | --- |
+| Core、release 打包 | 完整本機測試中的 Core 271/272，失敗為 F86。release 打包通過。單獨重跑 Core 272/272。 |
+| 完整 App | 通過。F82–F83 回歸通過。OSC 7501 88/88，對比度 14/14（15.5 秒），WebKit S4 快取前置與隔離檢查通過。 |
+| GPU | 31/31。六次開關的第二次至末次增加約 7.953 MiB，八個背景工作區增加 23.0 MiB，均低於原預算。兩項都沒有留下畫面。220 次重繪全數通過。 |
+| Headless IME | 878/878，history canary 通過。 |
+| 閒置與效能預算 | 1 pane 與 10 panes 通過，效能預算 17/17。tab bar 配對中位差 0.984 MB。 |
+| Claude E2E | scoped hooks 9/9、訊息操作 63/63，合計 72/72。 |
+| Beat lint | Schema 與 feature lint 0 錯誤，feature lint 有 13 筆既有 Swift 路徑辨識警告。 |
+
+App 和 IME 的受控 history 檢查通過。兩階段都觀察到真實 `~/.zsh_history` 變動，仍未確認寫入者。可見視窗與真實輸入法測試未執行。此版本沒有 `scripts/build-docs.py`。測試紀錄與受測程式差異的雜湊位於 `/private/tmp/lmux-verify-r11.uBBbs6/logs`。
+
+依本輪收斂規則，有 1 項新增建議未編號，與無法驗證 shell 時首次啟動重複顯示提示有關。本輪的 CRITICAL 從 4 降至 3。後續若再調整，可把 scoped hook 遷移和一般效能回歸分開追蹤。此次有共用的 Controller、HooksSetup 與 Ghostty patch 差異，如需重審其他相依情境，可另跑 `/beat:verify session-scoped-hooks full`。
+
+---
+
+# session-scoped-hooks 第十輪驗證
+
+## 第十輪修正與回測
+
+- F80、F81 更新 Bash 與 zsh 啟動檔掃描。辨認 `builtin source`、`builtin .` 和合法續行。回歸測試執行暫存家目錄的自訂函式，確認不會因掃描漏判而移除舊 hook，並涵蓋註解、引號與 heredoc。
+- F82 使用新 pane 實際採用的 Ghostty 設定判定 shell。測試涵蓋 Bash 命令覆寫、不讀啟動檔的命令，以及主題切換造成的命令變動。安裝只接受可辨認的 zsh 或 Bash 絕對路徑與無參數命令，確認時重新核對原預覽的啟動檔。
+- F83 App 在移除舊 hook 前重新產生 scoped 設定。實際確認 sheet 在路徑不可寫時保留舊設定並顯示錯誤，重試則確認先寫入權限為 `0600` 的 scoped 設定，再移除舊 hook。
+
+GhosttyKit 重建成功，完整 Core 272/272，headless App `--session-hooks` 通過，Claude E2E 72/72。這輪 App 回測集中在 session hooks，完整 App 矩陣留待下一輪驗證。執行紀錄位於 `/private/tmp/lmux-apply-f80-83.qTx8wW`。
+
+## 原驗證結果
+
+在 `fix/test-infra-and-gpu-idle` 驗證 `62b6851`。啟動時狀態檔缺少上一輪 SHA，並記錄了與發現清單不符的 CRITICAL 數量。這次採完整審查，輪次延續上一份驗證報告。兩位獨立代理分別核對規格與程式碼。沒有 `.feature.orig` 需要比對。
+
+**驗證未通過。4 項 CRITICAL、0 項 WARNING，另有 F11、F12 兩項既有建議。**
+
+| 面向 | 結果 |
+| --- | --- |
+| Gherkin 品質與覆蓋 | 3 個 `@e2e`、13 個 `@behavior` 都有可執行測試。F11 的巢狀 instance 與取消安裝情境仍標為 `@behavior`。 |
+| 提案 | 主要流程有實作與測試，涵蓋 scoped 設定、pane 環境、hook 遷移、CLI 與提示卡。 |
+| 設計 | 載入自訂 Claude 函式時有一條可靜態判定的來源路徑未被辨認，違反保留舊 hook 的設計。 |
+| 程式碼品質 | 另有三條路徑可在替代方案尚無法運作時移除舊 hook。 |
+| 文件 | 詞彙表、ADR 與 App README 有涵蓋。Core 公開介面的模組 README 建議 F12 仍開放。 |
+
+## CRITICAL
+
+- **F80** 啟動檔用 `builtin source` 載入家目錄裡的檔案時，掃描器可能漏掉該檔案定義的自訂 `claude` 函式。實際啟動會保留自訂函式並跳過 scoped hook，遷移卻仍可移除舊 hook。 `Core/Sources/LmuxHooks/ShellStartupScanner.swift:10`
+- **F81** Bash 與 zsh 都接受用反斜線續行的宣告。掃描器把 `function`、`source` 後的空白當成單行文字比對，漏判合法的自訂函式或來源檔。App 與 CLI 的規劃和套用檢查都使用這個掃描器。 `Core/Sources/LmuxHooks/ShellStartupScanner.swift:5`
+- **F82** App 以帳號的登入 shell 判斷該修改哪份啟動檔，但 Ghostty 的 `command` 設定可以改用另一個 shell。例如帳號用 zsh、終端機實際啟動 Bash 時，改完 `.zshrc` 就移除舊 hook，新的 Bash tab 仍讀不到啟動區塊。 `App/Sources/LmuxUI/HooksSetup.swift:18`
+- **F83** App 寫入 scoped 設定檔失敗時會繼續啟動，pane 也不帶 `LMUX_CLAUDE_SETTINGS`。此時確認遷移仍能移除舊 hook。既有 App fixture 已涵蓋設定檔路徑被目錄佔用造成的寫入失敗。 `App/Sources/LmuxUI/HooksSetup.swift:342`
+
+## 自動化測試
+
+| 檢查 | 結果 |
+| --- | --- |
+| Core、release 打包 | Core 271/271，打包通過。 |
+| 完整 App | 通過。OSC 7501 88/88，對比度 14/14（16.1 秒），WebKit S4 的快取前置與隔離檢查通過。 |
+| GPU | 31/31。反覆開關從 99.642 降至 94.408 MiB。八個背景工作區合計增加 8.9 MiB，留存 0 個 swap chain、0 個 Metal queue、0 幀。220 次重繪都正確。 |
+| Headless IME | 870/870，history canary 通過。 |
+| 閒置與效能預算 | 1 pane 與 10 panes 通過，效能預算 17/17。tab bar 配對中位差 0.859 MB。 |
+| Claude E2E | scoped hooks 9/9、訊息操作 63/63，合計 72/72。 |
+| Beat lint | Feature lint 0 錯誤，13 筆既有 Swift 測試路徑辨識警告。初始狀態檔的發現數與 SHA 問題由本輪紀錄更正。 |
+
+完整 App 的受控 history 檢查通過。測試期間觀察到真實 `~/.zsh_history` 變動，寫入程序仍未知。此次未執行需要可見視窗的 App 或真實輸入法測試。此版本沒有 `scripts/build-docs.py`。測試紀錄位於 `/private/tmp/lmux-verify-r10.SMpjpo/logs`。
+
+這輪有三項非 CRITICAL 審查意見依輪次規則未新增編號，分別是驗證中繼資料不一致、提示卡測試未實際點擊安裝按鈕，以及 GPU 測試只記錄 workspace 和 pane 物件仍存活。本輪的錄得資料仍顯示 6 個 workspace 和 18 個 pane 在閒置後可觀察，畫面留存為零。
+
+上輪四項 CRITICAL 都已通過回測。本輪四項新 CRITICAL 都落在 `62b6851` 修改的遷移檔案。下一次修正前先人工核對 `6e017bd..62b6851` 的遷移差異，尤其是允許移除舊 hook 的條件。
+
 ---
 
 # session-scoped-hooks 第九輪驗證
