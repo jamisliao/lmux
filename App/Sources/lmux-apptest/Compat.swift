@@ -602,6 +602,17 @@ func runCompat() async -> Int32 {
     // ------------------------------------- ⌘ shortcuts with the Korean IME (cmux #1790 #1945 #2215)
     if want("imecmd") {
         r.section = "imecmd"
+        let previousLayout = NSEvent.layoutCharactersOverride
+        NSEvent.layoutCharactersOverride = { event, modifiers in
+            // The synthetic Korean 2-Set events use ASCII brackets, including
+            // when AppKit asks for the unshifted character on a Zhuyin host.
+            switch event.keyCode {
+            case 33: return modifiers.contains(.shift) ? "{" : "["
+            case 30: return modifiers.contains(.shift) ? "}" : "]"
+            default: return previousLayout?(event, modifiers)
+            }
+        }
+        defer { NSEvent.layoutCharactersOverride = previousLayout }
         // The Korean 2-Set source: ⌘ events carry the Latin character, the key's own character is the jamo.
         let jamo: [String: String] = ["n": "ㅜ", "d": "ㅇ", "D": "ㅇ", "w": "ㅈ", "W": "ㅉ", "f": "ㄹ", "s": "ㄴ"]
         func press(_ ch: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags) async {
@@ -653,8 +664,10 @@ func runCompat() async -> Int32 {
             await step("⌃⌘]", "]", 30, [.command, .control]) { c.model.selected === ws }
             let t0 = ws.focusedPane
             await step("⌘T", "t", 17, [.command]) { ws.focusedPane !== t0 && ws.root.find(t0!)?.tabs.count == 2 }
+            let t1 = ws.focusedPane
             await step("⇧⌘[", "{", 33, [.command, .shift]) { ws.focusedPane === t0 }
-            await step("⇧⌘]", "}", 30, [.command, .shift]) { ws.focusedPane !== t0 }
+            if let t0, ws.focusedPane !== t0 { c.focus(t0) }
+            await step("⇧⌘]", "}", 30, [.command, .shift]) { t1 !== t0 && ws.focusedPane === t1 }
             await step("⌘9", "9", 25, [.command]) { c.model.selected === c.model.workspaces.last }
             let sb = c.model.sidebarVisible
             await step("⌃⌘S", "s", 1, [.command, .control]) { c.model.sidebarVisible != sb }
@@ -782,10 +795,12 @@ func runCompat() async -> Int32 {
         c.focus(p)
         _ = await waitFile("cjk.ready")
         await sleepMs(300)
+        _ = s.viewportRows()  // Read the surface's actual left padding.
         let none = NSRange(location: NSNotFound, length: 0)
         let cell = s.cellSize
-        // Cursor at row 5, column 12 (1-based) after "abc" at column 9.
-        let expectX = s.terminalPadding.width + 11 * cell.width
+        // Ghostty anchors the IME at the midpoint of the cursor cell, column 12
+        // (1-based) after "abc" at column 9.
+        let expectX = s.terminalPadding.width + 11.5 * cell.width
         var mark = 0
         func fresh() -> String { String(out("cjk.bin").unicodeScalars.dropFirst(mark)) }
         for (lang, steps, commit) in [("Japanese", ["に", "にほ", "にほん", "にほんご"], "日本語"),
@@ -794,7 +809,7 @@ func runCompat() async -> Int32 {
             await sleepMs(100)
             let rect = w.convertFromScreen(s.firstRect(forCharacterRange: NSRange(location: 0, length: 1), actualRange: nil))
             let local = s.convert(rect, from: nil)
-            r.check("\(lang): the composition window sits at the cursor (column 12)", abs(local.minX - expectX) <= cell.width * 0.6,
+            r.check("\(lang): the composition window sits at the cursor (column 12)", abs(local.minX - expectX) <= cell.width * 0.25,
                     String(format: "x=%.1f expected %.1f", local.minX, expectX))
             // Candidate selection: the IME replaces the marked text with the candidate, then commits it.
             s.setMarkedText(commit, selectedRange: NSRange(location: 0, length: commit.count), replacementRange: none)

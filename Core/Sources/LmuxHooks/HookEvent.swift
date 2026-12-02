@@ -84,6 +84,9 @@ public struct HookEvent: Sendable, Equatable {
     public var sentAtNanos: UInt64?
     /// Wall clock (unix ns) when the server parsed the line.
     public var receivedAtNanos: UInt64?
+    /// Present only for a SessionStart command installed by a scoped migration check.
+    public var scopedVerification: UUID?
+    public var verificationLegacySettings: String?
     /// The Claude Code process that ran the hook and its process group (sent by lmux-hook;
     /// nil from older clients). The pane's own claude is the pty's foreground group, a
     /// nested `claude -p` (e.g. from Claude's Bash tool) is not.
@@ -165,6 +168,10 @@ public struct HookEvent: Sendable, Equatable {
         guard let hook = dict["hook"] as? [String: Any] else { throw ParseError.missingHook }
         var event = try HookEvent(paneID: pane, payload: hook)
         event.paneToken = dict["token"] as? String
+        event.scopedVerification = (dict["scoped_verification"] as? String).flatMap(UUID.init(uuidString:))
+        if event.scopedVerification != nil {
+            event.verificationLegacySettings = dict["verification_legacy_settings"] as? String
+        }
         if let a = dict["agent"] as? String, let k = AgentKind(rawValue: a) { event.agent = k }
         if let n = dict["sent_ns"] as? NSNumber { event.sentAtNanos = n.uint64Value }
         if let n = dict["ppid"] as? NSNumber, n.int32Value > 0 { event.claudePID = n.int32Value }

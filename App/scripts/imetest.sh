@@ -4,6 +4,7 @@
 # borderless off-screen windows). Exit code 0 = all checks passed.
 #
 #   App/scripts/imetest.sh                       simulated Korean 2-Set, Pinyin and Japanese IMEs (default)
+#   App/scripts/imetest.sh --history-isolation   only check the IME pane history guard
 #   App/scripts/imetest.sh --visible             + checks against the REAL Korean IME
 #                                                (shows a window, takes focus and
 #                                                temporarily switches the input source)
@@ -19,13 +20,23 @@ BIN="$(swift build --show-bin-path)/lmux-imetest"
 # Everything the harness writes to the temp dir (sink scripts, pasted images) goes in one run dir.
 export TMPDIR="$(mktemp -d /tmp/lmux-imetest-run.XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
-# Its panes are byte sinks, never a shell; anything that does start one gets an isolated zsh.
+# Isolate shell startup and history even when a fixture runs a shell.
 source "$APP_DIR/scripts/isolated-shell.sh"
 HIST0="$(history_stamp)"
 lmux_isolated_shell "$TMPDIR/shell"
+mkdir "$TMPDIR/history-fixture"
+printf '%s\n' 'existing history entry' > "$TMPDIR/history-fixture/original"
+cp "$TMPDIR/history-fixture/original" "$TMPDIR/history-fixture/.zsh_history"
+lmux_history_write_guard "$TMPDIR/ime-pane" "$HOME/.zsh_history" "$TMPDIR/history-fixture/.zsh_history"
+export LMUX_IMETEST_PANE_WRAPPER="$LMUX_TEST_HISTORY_GUARD"
 # Fonts are normally registered from lmux.app/Contents/Resources/Fonts.
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts"
 export LMUX_HEADLESS=1
+# Use lmux defaults and the checklist's simulated overrides. The empty XDG directory
+# also prevents a user theme named Nord from shadowing the bundled theme.
+export LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$TMPDIR/lmux-config"
+export XDG_CONFIG_HOME="$TMPDIR/xdg"
+mkdir -p "$XDG_CONFIG_HOME"
 # Theme files as bundled in lmux.app (Contents/Resources/ghostty/themes).
 RES="$APP_DIR/build/test-resources/ghostty"
 mkdir -p "$RES/themes" && cp "$APP_DIR/Resources/themes/"* "$RES/themes/"
@@ -64,6 +75,11 @@ if ls -d "$TMPDIR"/lmux-imetest-* >/dev/null 2>&1; then
 else
   echo "PASS  [hygiene] the harness removed its temp dir"
 fi
-if [ "$(history_stamp)" != "$HIST0" ]; then echo "FAIL  [hygiene] ~/.zsh_history changed during the run"; st=1
-else echo "PASS  [hygiene] ~/.zsh_history untouched"; fi
+if ! cmp -s "$TMPDIR/history-fixture/original" "$LMUX_TEST_HISTORY_CANARY"; then
+  echo "FAIL  [history isolation] the IME pane history canary changed"
+  st=1
+else
+  echo "PASS  [history isolation] the IME pane history canary stayed unchanged"
+fi
+report_home_history "$HIST0"
 exit $st

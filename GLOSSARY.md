@@ -112,6 +112,28 @@ _Avoid_: workspace 標題、sidebar 列名稱（lmux 的自動名稱會跟著 fo
 Claude 替一個 **tab** 的 session 取的標題，或使用者用 `/rename`、lmux 重新命名取的名稱。
 _Avoid_: session 名稱、標題、tab 名稱
 
+### Claude Code hook
+
+**Claude hook**:
+Claude Code 在事件（送出訊息、呼叫工具、停止等）發生時執行的指令；lmux 靠它得知 agent 狀態。只指 lmux 的那些，不含使用者自己的 hook。
+_Avoid_: 掛勾、鉤子、lmux hooks（不分 Claude 與 Codex 時）
+
+**全域 settings**:
+所有 Claude Code session 都會讀的使用者設定檔 `~/.claude/settings.json`（設了 `CLAUDE_CONFIG_DIR` 時是那個資料夾裡的 `settings.json`）。Claude Desktop 與 CLI 共用。
+_Avoid_: user settings、settings.json（沒說是哪一份時）
+
+**hook 設定檔**:
+lmux 每次啟動時寫在自己狀態資料夾、只含 **Claude hook** 的 Claude Code 設定檔；claude 用 `--settings` 讀它，所以只在 **終端機 tab** 裡生效。
+_Avoid_: hooks.json、lmux settings
+
+**shell 啟動檔**:
+互動 shell 啟動時讀的使用者檔案：`~/.zshrc`、`~/.bashrc`、`~/.bash_profile`。
+_Avoid_: rc 檔、dotfile、profile（沒說是哪一個時）
+
+**lmux 啟動區塊**:
+lmux 寫在 **shell 啟動檔** 裡、前後有標記的一段；只在 **終端機 tab** 裡定義 `claude` 函式，讓 claude 讀 **hook 設定檔**。
+_Avoid_: rc snippet、shell integration（Ghostty 的 shell integration 是另一件事）
+
 ## Relationships
 
 - 一個 **workspace** 有一個或多個 **tab**；同一時間最多一個 **focused tab**。
@@ -120,6 +142,8 @@ _Avoid_: session 名稱、標題、tab 名稱
 - 一個 **終端機 tab** 有零個或一個 **任務名稱**（不是 Claude、或 Claude 還沒取標題時沒有）。**預覽 tab** 沒有 Claude agent 的任務名稱，但使用者仍可透過雙擊標題或右鍵選單在 lmux 手動重新命名其 tab 標題。
 - 一則通知在 **通知 bar** 裡對應一張 **通知卡片**。
 - 一個 **預覽 tab** 同一時間顯示一個 **可預覽檔案**；在預覽裡點連結換頁後，仍是同一個預覽 tab。
+- 每次 lmux 啟動對應一份 **hook 設定檔**；每個 **終端機 tab** 都指向同一份。
+- 一個 **shell 啟動檔** 最多有一個 **lmux 啟動區塊**；**Claude hook** 不在 **全域 settings** 裡，只在 **hook 設定檔** 裡。
 
 ## Example dialogue
 

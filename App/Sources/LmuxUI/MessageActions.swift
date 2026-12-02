@@ -183,11 +183,29 @@ enum ClaudeProcess {
         guard pgid > 0 else { return nil }
         // The leader is the job itself (claude, vim, …) unless it was a login wrapper that is gone.
         if let leader = name(pgid), leader != "login" { return pgid }
-        var pids = [pid_t](repeating: 0, count: 256)
-        let n = proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(pgid), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        let members = pids.prefix(max(0, Int(n) / MemoryLayout<pid_t>.size)).filter { $0 > 0 }
+        let members = groupMembers(pgid)
         let named = members.filter { name($0) != "login" }
         return (named.isEmpty ? members : named).max()
+    }
+
+    private static func groupMembers(_ pgid: pid_t) -> [pid_t] {
+        var pids = [pid_t](repeating: 0, count: 256)
+        let n = proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(pgid), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        return pids.prefix(max(0, Int(n) / MemoryLayout<pid_t>.size)).filter { $0 > 0 }
+    }
+
+    /// Signal zero also accepts zombies. A reporter watch needs a member that can still exit.
+    static func isLiveMember(_ pid: pid_t, ofGroup pgid: pid_t) -> Bool {
+        var info = proc_bsdshortinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        return proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size
+            && info.pbsi_status != SZOMB && info.pbsi_pgid == UInt32(pgid)
+    }
+
+    static func liveMember(ofGroup pgid: pid_t, excluding exitedPID: pid_t? = nil) -> pid_t? {
+        guard groupAlive(pgid) else { return nil }
+        if pgid != exitedPID, isLiveMember(pgid, ofGroup: pgid) { return pgid }
+        return groupMembers(pgid).first { $0 != exitedPID && isLiveMember($0, ofGroup: pgid) }
     }
 
     /// argv of a running process (KERN_PROCARGS2). macOS only shows another process's

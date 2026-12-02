@@ -50,6 +50,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     private var accentCounter = 0
     var hookServer: HookSocketServer?
     var controlServer: ControlServer?
+    private var claudeHooksSettingsPath: String?
+    var pendingClaudeMigration: PendingClaudeMigration?
+    var claudeTerminalConfigRevision = 0
     var saveWork: DispatchWorkItem?
     /// Persistence is off until restore finished (so restore doesn't save half a layout).
     var persistenceEnabled = false
@@ -68,8 +71,6 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     var hookTap: ((HookEvent) -> Void)?
     /// How long a claude may run in a pane without a hook event before the hooks hint (tests: shorter).
     var hooksHintDelay: TimeInterval = 10
-    /// Tests: where to look for other Claude config dirs instead of the home folder.
-    var claudeConfigCandidatesOverride: [URL]?
     /// The undo-send toast currently shown, if any.
     var pendingUndo: PendingUndo?
     /// Pending reads of Claude's session title after a Stop, per pane (R16).
@@ -121,6 +122,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     private var ageTick: DispatchWorkItem?
     /// Observer that presents a deferred sheet once the window is key (see presentWhenWindowIsUp).
     var pendingSheetObserver: NSObjectProtocol?
+    var headlessClaudeHooksAlert: NSAlert?
     /// The config file ⌘, opened last (tests).
     public internal(set) var lastOpenedConfig: URL?
     /// `activate` requests from a second launch (tests).
@@ -225,6 +227,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             alreadyRunning = true
             return
         }
+        if paths.hookBinary != nil {
+            do {
+                try prepareClaudeHooksSettings()
+            } catch {
+                log("Claude hooks settings at \(paths.claudeHooksSettings.path): \(error.localizedDescription)")
+            }
+        }
         SplitNode.stripWithOneTab = settings.tabBarWithOneTab
         buildWindow(frame: windowFrame)
         loadRetiredPaneTokens()
@@ -266,6 +275,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public func shutdown() {
         guard !didShutdown else { return }
         didShutdown = true
+        if let pendingClaudeMigration { clearClaudeMigration(pendingClaudeMigration) }
         saveScrollback()
         saveNow()
         hookServer?.stop()
@@ -485,8 +495,25 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     // MARK: - Panes
 
+    /// Retry generation immediately before retiring legacy hooks. New panes inherit the path only after a successful write.
+    func prepareClaudeHooksSettings() throws {
+        claudeHooksSettingsPath = nil
+        let settings = paths.claudeHooksSettings
+        guard paths.secureStateDir(), let hook = paths.hookBinary, FileManager.default.isExecutableFile(atPath: hook) else {
+            throw ClaudeMigrationError.scopedSettingsUnavailable(
+                path: settings.path, reason: "The state directory or the lmux-hook executable is unavailable.")
+        }
+        do {
+            try SessionHooks.write(to: settings, hookPath: hook)
+        } catch {
+            throw ClaudeMigrationError.scopedSettingsUnavailable(path: settings.path, reason: error.localizedDescription)
+        }
+        claudeHooksSettingsPath = settings.path
+    }
+
     func makePane(id: String = UUID().uuidString, cwd: String?, initialInput: String? = nil,
-                  command: String? = nil, extraEnvironment: [String: String] = [:]) -> Pane {
+                  command: String? = nil, extraEnvironment: [String: String] = [:],
+                  verificationSettings: URL? = nil) -> Pane {
         let token = Self.randomToken()
         var env: [String: String] = [
             "LMUX_PANE_ID": id,
@@ -503,6 +530,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         // shell's environment instead of typed `VAR=x` assignments (which shell history keeps).
         let replay = extraEnvironment.filter { HookClient.replayable($0.key) }
         env.merge(replay) { $1 }
+        let claudeSettings = replay["CLAUDE_CONFIG_DIR"].map { HookInstaller.defaultSettingsPath(environment: ["CLAUDE_CONFIG_DIR": $0]) }
+            ?? HooksSetup.settingsPath()
+        env["LMUX_CLAUDE_SETTINGS"] = verificationSettings?.path
+        if verificationSettings == nil, let settings = claudeHooksSettingsPath,
+           !HooksSetup.legacyClaudeHooksPresent(settingsPath: claudeSettings) {
+            env["LMUX_CLAUDE_SETTINGS"] = settings
+        }
         let validCwd = cwd.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
         let opts = SurfaceOptions(command: command ?? paths.paneCommand, workingDirectory: validCwd,
                                   environment: env, initialInput: initialInput)
@@ -612,7 +646,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         "KITTY_LISTEN_ON", "ALACRITTY_SOCKET", "ALACRITTY_LOG", "ALACRITTY_WINDOW_ID", "WEZTERM_PANE",
         "WEZTERM_UNIX_SOCKET", "WEZTERM_EXECUTABLE", "WEZTERM_CONFIG_DIR", "WEZTERM_CONFIG_FILE",
         "ITERM_SESSION_ID", "ITERM_PROFILE", "WT_SESSION", "VSCODE_INJECTION", "COLORFGBG",
-        "LMUX_PANE_ID", "LMUX_PANE_NONCE", "LMUX_PANE_TOKEN", "LMUX_SOCKET", "LMUX_CONTROL_SOCKET", "CLAUDE_PID",
+        "LMUX_PANE_ID", "LMUX_PANE_NONCE", "LMUX_PANE_TOKEN", "LMUX_SOCKET", "LMUX_CONTROL_SOCKET",
+        "LMUX_CLAUDE_SETTINGS", "CLAUDE_PID",
     ]
     nonisolated static let inheritedPrefixes = ["CLAUDE_CODE_", "CMUX_", "GHOSTTY_", "ITERM_", "KITTY_", "WEZTERM_", "VSCODE_",
                                     "TERMINAL_EMULATOR"]
@@ -670,6 +705,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public func pane(id: String) -> Pane? { panesByID[id] }
 
     func discard(_ pane: Pane) {
+        if let pendingClaudeMigration, pendingClaudeMigration.paneID == pane.id {
+            clearClaudeMigration(pendingClaudeMigration)
+        }
         transcripts.drop(pane: pane.id)
         codexPermissionWork.removeValue(forKey: pane.id)?.work.cancel()
         if pane.ranCodex { retirePaneTokens(paneIDByToken.filter { $0.value == pane.id }.map { ($0.key, $0.value) }) }
@@ -717,6 +755,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                             command: program)
         pane.startedPlain = command == nil && program == nil
         if command != nil { pane.lastSentAt = Date() }
+        return insertWorkspace(pane, select: select)
+    }
+
+    @discardableResult
+    func insertWorkspace(_ pane: Pane, select: Bool) -> Workspace {
         let ws = Workspace(id: UUID().uuidString, accent: nextAccent(), root: SplitNode(pane: pane))
         if let i = model.workspaces.firstIndex(where: { $0.id == model.selectedID }) {
             model.workspaces.insert(ws, at: i + 1)
@@ -1204,6 +1247,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             else { DispatchQueue.main.async { MainActor.assumeIsolated { body() } } }
         }
         switch action.tag {
+        case GHOSTTY_ACTION_CONFIG_CHANGE where target.tag == GHOSTTY_TARGET_APP:
+            onMain { self.claudeTerminalConfigRevision += 1 }
+            return nil
         case GHOSTTY_ACTION_NEW_SPLIT:
             guard let pane else { return false }
             let d: SplitDirection
@@ -1471,7 +1517,12 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 /// The lmux window. Focus-on-click and the focus invariant live here so they
 /// hold for every click, whichever view receives it.
 public final class LmuxWindow: NSWindow {
-    weak var controller: LmuxController?
+    weak var controller: LmuxController? {
+        didSet {
+            // Mission Control can show ordered windows even when their frames are offscreen.
+            if controller?.headless == true { collectionBehavior.insert(.transient) }
+        }
+    }
 
     /// ⌘W with a multi-selection closes the selected workspaces, before the terminal sees it
     /// (libghostty would close just the focused pane).

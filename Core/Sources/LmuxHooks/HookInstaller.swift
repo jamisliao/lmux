@@ -63,6 +63,7 @@ public enum HookInstaller {
         public var kind: Kind = .install
         /// Uninstall of a file that did not exist before lmux created it.
         public var removesFile = false
+        var expectedResolvedPath: String?
         public var changed: Bool { removesFile || before != after }
     }
 
@@ -236,11 +237,15 @@ public enum HookInstaller {
     /// a change shown for confirmation is never written over edits made meanwhile.
     public static func apply(_ change: Change, pristineDirectory: URL? = defaultPristineDirectory()) throws {
         guard change.changed else { return }
-        guard try read(change.path) == change.before else { throw InstallError.changedSincePlanned(change.path) }
         let url = URL(fileURLWithPath: change.path).resolvingSymlinksInPath()
+        if let expected = change.expectedResolvedPath, url.path != expected {
+            throw InstallError.changedSincePlanned(change.path)
+        }
+        let recordPath = change.expectedResolvedPath ?? change.path
+        guard try read(recordPath) == change.before else { throw InstallError.changedSincePlanned(change.path) }
         if change.removesFile {
             try FileManager.default.removeItem(at: url)
-            if let dir = pristineDirectory { Pristine.remove(dir, change.path) }
+            if let dir = pristineDirectory { Pristine.remove(dir, recordPath) }
             return
         }
         guard !(change.before == nil && change.after.isEmpty) else { return }
@@ -249,14 +254,14 @@ public enum HookInstaller {
         guard let dir = pristineDirectory else { return }
         switch change.kind {
         case .install:
-            Pristine.prune(dir, keeping: change.path)
+            Pristine.prune(dir, keeping: recordPath)
             // A reinstall over lmux's own install keeps the first original.
-            let prev = Pristine.load(dir, change.path)
+            let prev = Pristine.load(dir, recordPath)
             let original = prev.flatMap { p in change.before.map(Pristine.digest) == p.installed ? p : nil }
-            try Pristine.save(dir, change.path, original: original.map { $0.original } ?? change.before,
+            try Pristine.save(dir, recordPath, original: original.map { $0.original } ?? change.before,
                               installed: Pristine.digest(change.after))
         case .uninstall:
-            Pristine.remove(dir, change.path)
+            Pristine.remove(dir, recordPath)
         }
     }
 

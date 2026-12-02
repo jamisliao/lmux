@@ -56,6 +56,16 @@ let headless = !CommandLine.arguments.contains("--visible")
 /// Sink scripts, sinks and demo scripts of this run (removed when the harness exits).
 let imetestTempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-imetest-\(getpid())")
 
+/// Run fixture executables through the launcher’s history write restriction.
+func imePaneOptions(executable: String) -> SurfaceOptions {
+    func quoted(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+    let wrapper = ProcessInfo.processInfo.environment["LMUX_IMETEST_PANE_WRAPPER"]
+    let command = [wrapper, executable].compactMap { $0 }.map(quoted).joined(separator: " ")
+    return SurfaceOptions(command: command)
+}
+
 /// A terminal window whose child process is a byte sink: the pty is put in
 /// raw mode (echo kept on so text is rendered) and everything the terminal
 /// writes to the pty is appended to a file we can inspect.
@@ -68,7 +78,8 @@ final class SinkTerminal {
 
     init(runtime: GhosttyRuntime, view makeView: (ghostty_app_t, SurfaceOptions) -> SurfaceView,
          title: String, echo: Bool = true, frame: NSRect = NSRect(x: 200, y: 200, width: 640, height: 300),
-         prelude: String = "", window makeWindow: ((NSRect, NSWindow.StyleMask) -> NSWindow)? = nil) {
+         prelude: String = "", probeHistory: Bool = false,
+         window makeWindow: ((NSRect, NSWindow.StyleMask) -> NSWindow)? = nil) {
         hasPrelude = !prelude.isEmpty
         let dir = imetestTempDir
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -76,8 +87,15 @@ final class SinkTerminal {
         sinkURL = dir.appendingPathComponent("sink-\(id).bin")
         let ready = dir.appendingPathComponent("ready-\(id)")
         let script = dir.appendingPathComponent("sink-\(id).sh")
+        let historyProbe = probeHistory ? """
+            [ -f "$LMUX_TEST_HISTORY_CANARY" ] || exit 2
+            if (printf '%s\\n' 'unexpected pane write' >> "$LMUX_TEST_HISTORY_CANARY") 2>/dev/null; then
+                exit 1
+            fi
+            """ : ""
         try? """
         #!/bin/sh
+        \(historyProbe)
         stty raw \(echo ? "echo" : "-echo")
         \(prelude.isEmpty ? "" : "printf '\(prelude)' > /dev/tty")
         : > '\(sinkURL.path)'
@@ -86,7 +104,7 @@ final class SinkTerminal {
         """.write(to: script, atomically: true, encoding: .utf8)
         chmod(script.path, 0o755)
 
-        view = makeView(runtime.app!, SurfaceOptions(command: script.path))
+        view = makeView(runtime.app!, imePaneOptions(executable: script.path))
         if headless {
             // Borderless and far off-screen: rendered (so pixels can be read
             // from the IOSurface) but never visible, never key, never activating.

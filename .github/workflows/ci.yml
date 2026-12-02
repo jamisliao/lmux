@@ -52,9 +52,19 @@ jobs:
           echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$XCODE/Contents/Developer" xcodebuild -version
           DEVELOPER_DIR="$XCODE/Contents/Developer" swift --version
-      - name: swift test
-        working-directory: Core
-        run: swift test
+      - name: Core tests and isolated hook latency
+        env:
+          LOGS: ${{ runner.temp }}/lmux-core
+        run: |
+          status=0
+          scripts/test-local.sh --core-only || status=$?
+          if [ "$status" != 0 ] && [ -f "$LOGS/core.log" ]; then
+            tail -n 100 "$LOGS/core.log"
+          fi
+          if [ -f "$LOGS/hook-latency.log" ]; then
+            cat "$LOGS/hook-latency.log"
+          fi
+          exit "$status"
 
   # The App suite in three jobs that run side by side: one job ran past 60 minutes on the runners
   # (apptest ~25, imetest ~17, real-IME imetest ~20, then the budgets).

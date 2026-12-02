@@ -33,8 +33,14 @@ fi
 (cd "$APP_DIR/../Core" && swift build -c "$CONFIG" --product lmux-hook)
 HOOK="$(cd "$APP_DIR/../Core" && swift build -c "$CONFIG" --show-bin-path)/lmux-hook"
 
-OUT="$APP_DIR/build/lmux.app"
-rm -rf "$OUT"
+BUILD_DIR="$APP_DIR/build"
+PUBLISHED="$BUILD_DIR/lmux.app"
+mkdir -p "$BUILD_DIR"
+STAGING="$(mktemp -d "$BUILD_DIR/.lmux-bundle.XXXXXX")"
+trap 'rm -rf "$STAGING"' EXIT
+# Assemble in an ordinary directory before presenting a .app to macOS. Keep
+# the previous bundle in place until copying and font conversion have finished.
+OUT="$STAGING/bundle"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources/ghostty/themes" "$OUT/Contents/Resources/Fonts" \
          "$OUT/Contents/Resources/bin"
 cp "$BIN" "$OUT/Contents/MacOS/lmux"
@@ -119,5 +125,31 @@ if [ "$CONFIG" = release ]; then
 fi
 
 # Ad-hoc sign so TCC / input methods treat it as a stable app identity.
-codesign --force --sign - "$OUT" >/dev/null 2>&1 || true
-echo "$OUT"
+STAGED_APP="$STAGING/lmux.app"
+mv "$OUT" "$STAGED_APP"
+codesign --force --sign - "$STAGED_APP" >/dev/null 2>&1 || true
+
+# Rename on the same volume. Unlike mv, rename cannot accidentally put the
+# new bundle inside another bundle that has just appeared at the output path.
+if ! python3 - "$STAGED_APP" "$PUBLISHED" "$STAGING/previous.app" <<'PY'
+import os
+import sys
+
+staged, published, previous = sys.argv[1:]
+if os.path.lexists(published):
+    os.rename(published, previous)
+try:
+    os.rename(staged, published)
+except OSError:
+    if os.path.lexists(previous) and not os.path.lexists(published):
+        os.rename(previous, published)
+    raise
+PY
+then
+  if [ -e "$STAGING/previous.app" ] || [ -L "$STAGING/previous.app" ]; then
+    trap - EXIT
+    echo "previous bundle preserved at $STAGING/previous.app" >&2
+  fi
+  exit 1
+fi
+echo "$PUBLISHED"

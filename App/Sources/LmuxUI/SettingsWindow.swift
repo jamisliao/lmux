@@ -85,6 +85,7 @@ public final class SettingsModel {
     public var removeAction: LmuxSettings.RemoveAction = .ask
     public var allowExternalSend = false
     public var hooksInstalled = false
+    var claudeHooksDetail = ""
     /// Codex CLI: found on this Mac, lmux's hooks installed, and whether Codex trusted them.
     public var codexFound = false
     public var codexHooksInstalled = false
@@ -125,8 +126,23 @@ public final class SettingsModel {
     }
 
     /// Hooks status for both agents (after an install / uninstall, and when the window opens).
-    func refreshHooks() {
-        hooksInstalled = HooksSetup.isInstalled(settingsPath: HooksSetup.settingsPath())
+    func refreshHooks(claudeSettingsPath: String = HooksSetup.settingsPath()) {
+        let claude = Result { try controller?.claudeStatus(settingsPath: claudeSettingsPath) }
+        let status = (try? claude.get()) ?? nil
+        hooksInstalled = status?.isInstalled == true
+        if controller?.pendingClaudeMigration != nil {
+            claudeHooksDetail = "Run claude in the verification pane to finish migration."
+        } else if case .failure(let error as ClaudeMigrationError) = claude {
+            claudeHooksDetail = error.localizedDescription
+        } else if let issue = status?.loginIssue {
+            claudeHooksDetail = issue
+        } else if status?.hasLegacyHooks == true {
+            claudeHooksDetail = "Migrate the legacy hooks to the lmux shell startup block."
+        } else if hooksInstalled {
+            claudeHooksDetail = "Shell startup block installed. Open a new terminal tab and run claude to use it."
+        } else {
+            claudeHooksDetail = "Install the lmux shell startup block to show Claude Code activity in terminal tabs."
+        }
         codexHooksInstalled = CodexHooksSetup.isInstalled()
         codexFound = codexHooksInstalled || CodexHookInstaller.isInstalled()
         codexTrust = codexHooksInstalled ? CodexHooksSetup.trust() : .notInstalled
@@ -588,7 +604,7 @@ struct GeneralTab: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Claude Code hooks")
-                        Text(model.hooksInstalled ? "Installed: states, alerts and History work." : "Not installed: rows can’t show what Claude is doing.")
+                        Text(model.claudeHooksDetail)
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }

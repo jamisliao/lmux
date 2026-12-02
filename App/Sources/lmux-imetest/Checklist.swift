@@ -610,7 +610,7 @@ func runConfigChecks(_ r: Report) async {
             r.check("e2e \(label)", false, "runtime"); continue
         }
         keepAlive.append(rt)
-        let v = SurfaceView(app: rt.app!, options: SurfaceOptions(command: "/bin/cat"))
+        let v = SurfaceView(app: rt.app!, options: imePaneOptions(executable: "/bin/cat"))
         let fam = primaryFontFamily(v)
         r.check("e2e \(label): primary font = \(expect)", fam == expect, "got \(fam)")
         v.close()
@@ -713,7 +713,7 @@ func runThemeChecks(_ r: Report) async {
                                          ("light", .aqua, Nord.lightBackground)] {
         NSApp.appearance = NSAppearance(named: appearance)
         await sleepMs(200)
-        let v = SurfaceView(app: rt.app!, options: SurfaceOptions(command: script.path))
+        let v = SurfaceView(app: rt.app!, options: imePaneOptions(executable: script.path))
         let frame = headless ? NSRect(x: -10000, y: -10000, width: 760, height: 260) : NSRect(x: 200, y: 200, width: 760, height: 260)
         let w = NSWindow(contentRect: frame, styleMask: headless ? [.borderless] : [.titled], backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false

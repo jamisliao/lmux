@@ -7,7 +7,10 @@ showing: releasing it would empty its IOSurface) and its Metal command queue. On
 lives as long as the queue that submitted it: with every surface idle it is freed. The next frame
 rebuilds both (~3 ms), the same path a surface takes when it becomes visible again. The focused
 surface keeps everything (the next key pays nothing), and so does a surface whose frames fail.
-Files: src/renderer/{Metal,generic,Thread}.zig.
+The embedded API reports the swap chain and command queue state for the headless regression.
+On macOS, a frame already queued for the compositor is discarded when its hosted layer is hidden.
+Files: include/ghostty.h, src/apprt/embedded.zig, src/renderer/{Metal,generic,Thread}.zig,
+src/renderer/metal/IOSurfaceLayer.zig.
 
 No per-thread alternate signal stack (std_options.signal_stack_size = null, src/main_ghostty.zig):
 Zig's default puts 256 KB in every thread's TLS, 5 threads per pane. Without it the Sentry/Zig
@@ -24,10 +27,12 @@ codepoint when it is inside the preedit (moving through a Chinese or Japanese co
 arrow keys); at either end nothing is drawn, as before. Files: include/ghostty.h, src/Surface.zig,
 src/apprt/embedded.zig, src/renderer/{State,generic}.zig.
 
+Expose Ghostty shell commands to lmux hook migration, including the effective app config.
+
 Every change is marked "lmux:".
 
 diff --git a/include/ghostty.h b/include/ghostty.h
-index 9a12b9c..83d59a2 100644
+index 9a12b9c..e4b704f 100644
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
 @@ -914,6 +914,31 @@ typedef struct {
@@ -78,7 +83,34 @@ index 9a12b9c..83d59a2 100644
    ghostty_action_command_finished_s command_finished;
    ghostty_action_start_search_s start_search;
    ghostty_action_search_total_s search_total;
-@@ -1204,6 +1231,8 @@ GHOSTTY_API bool ghostty_surface_key_is_binding(ghostty_surface_t,
+@@ -1151,6 +1178,8 @@ GHOSTTY_API void ghostty_config_load_default_files(ghostty_config_t);
+ GHOSTTY_API void ghostty_config_load_recursive_files(ghostty_config_t);
+ GHOSTTY_API void ghostty_config_finalize(ghostty_config_t);
+ GHOSTTY_API bool ghostty_config_get(ghostty_config_t, void*, const char*, uintptr_t);
++// Borrowed string for the finalized shell command, or NULL for a direct/unset command.
++GHOSTTY_API const char* ghostty_config_lmux_shell_command(ghostty_config_t);
+ GHOSTTY_API ghostty_input_trigger_s ghostty_config_trigger(ghostty_config_t,
+                                                               const char*,
+                                                               uintptr_t);
+@@ -1169,6 +1198,8 @@ GHOSTTY_API bool ghostty_app_key(ghostty_app_t, ghostty_input_key_s);
+ GHOSTTY_API void ghostty_app_keyboard_changed(ghostty_app_t);
+ GHOSTTY_API void ghostty_app_open_config(ghostty_app_t);
+ GHOSTTY_API void ghostty_app_update_config(ghostty_app_t, ghostty_config_t);
++// lmux: borrow the shell command from the live configuration used for new surfaces.
++GHOSTTY_API const char* ghostty_app_lmux_shell_command(ghostty_app_t);
+ GHOSTTY_API bool ghostty_app_needs_confirm_quit(ghostty_app_t);
+ GHOSTTY_API bool ghostty_app_has_global_keybinds(ghostty_app_t);
+ GHOSTTY_API void ghostty_app_set_color_scheme(ghostty_app_t, ghostty_color_scheme_e);
+@@ -1189,6 +1220,8 @@ GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
+ GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
+ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
++// lmux: bit 0 = swap chain, bit 1 = Metal command queue.
++GHOSTTY_API uint8_t ghostty_surface_gpu_resource_state(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
+ GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
+ GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
+@@ -1204,6 +1237,8 @@ GHOSTTY_API bool ghostty_surface_key_is_binding(ghostty_surface_t,
  GHOSTTY_API void ghostty_surface_text(ghostty_surface_t, const char*, uintptr_t);
  GHOSTTY_API void ghostty_surface_paste_text(ghostty_surface_t, const char*, uintptr_t);
  GHOSTTY_API void ghostty_surface_preedit(ghostty_surface_t, const char*, uintptr_t);
@@ -196,7 +228,7 @@ index 708898e..69776ac 100644
 +    }
 +};
 diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
-index 697f0a7..22699cf 100644
+index 697f0a7..28364ef 100644
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
 @@ -1122,7 +1122,12 @@ pub const Surface = struct {
@@ -213,7 +245,35 @@ index 697f0a7..22699cf 100644
              log.err("error in preedit callback err={}", .{err});
              return;
          };
-@@ -2138,6 +2143,17 @@ pub const CAPI = struct {
+@@ -1818,6 +1823,15 @@ pub const CAPI = struct {
+         return v.core_app.needsConfirmQuit();
+     }
+
++    // lmux: use the app's effective config after applying appearance conditionals.
++    export fn ghostty_app_lmux_shell_command(v: *const App) ?[*:0]const u8 {
++        const command = v.config.command orelse return null;
++        return switch (command) {
++            .shell => |value| value.ptr,
++            .direct => null,
++        };
++    }
++
+     /// Returns true if the app has global keybinds.
+     export fn ghostty_app_has_global_keybinds(v: *App) bool {
+         return v.hasGlobalKeybinds();
+@@ -2048,6 +2062,11 @@ pub const CAPI = struct {
+         surface.occlusionCallback(visible);
+     }
+
++    /// lmux: report the renderer-owned GPU resources used by the idle test.
++    export fn ghostty_surface_gpu_resource_state(surface: *Surface) u8 {
++        return surface.core_surface.renderer.gpuResourceState();
++    }
++
+     /// Filter the mods if necessary. This handles settings such as
+     /// `macos-option-as-alt`. The filtered mods should be used for
+     /// key translation but should NOT be sent back via the `_key`
+@@ -2138,6 +2157,17 @@ pub const CAPI = struct {
          surface.preeditCallback(if (len == 0) null else ptr[0..len]);
      }
  
@@ -231,6 +291,25 @@ index 697f0a7..22699cf 100644
      /// Returns true if the surface currently has mouse capturing
      /// enabled.
      export fn ghostty_surface_mouse_captured(surface: *Surface) bool {
+diff --git a/src/config/CApi.zig b/src/config/CApi.zig
+index f69f48e..db02ab8 100644
+--- a/src/config/CApi.zig
++++ b/src/config/CApi.zig
+@@ -112,6 +112,14 @@ export fn ghostty_config_trigger(
+     };
+ }
+
++export fn ghostty_config_lmux_shell_command(self: *const Config) ?[*:0]const u8 {
++    const command = self.command orelse return null;
++    return switch (command) {
++        .shell => |value| value.ptr,
++        .direct => null,
++    };
++}
++
+ fn config_trigger_(
+     self: *Config,
+     str: []const u8,
 diff --git a/src/apprt/surface.zig b/src/apprt/surface.zig
 index 3b1a04d..21e2ab3 100644
 --- a/src/apprt/surface.zig
@@ -489,7 +568,7 @@ index 19d43f5..142dc2b 100644
      // a configuration to introduce a delay to coalesce renders, we can
      // use this.
 diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
-index df70aa3..da9a3b4 100644
+index df70aa3..d38e4db 100644
 --- a/src/renderer/generic.zig
 +++ b/src/renderer/generic.zig
 @@ -191,6 +191,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
@@ -528,10 +607,19 @@ index df70aa3..da9a3b4 100644
              if (self.swap_chain) |*sc| {
                  // Waits for any in-flight frames to complete, then
                  // frees all GPU resources.
-@@ -1255,6 +1270,59 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1255,6 +1270,68 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              }
          }
  
++        /// lmux: snapshot both resource handles while holding the renderer lock.
++        pub fn gpuResourceState(self: *Self) u8 {
++            if (comptime !@hasDecl(GraphicsAPI, "releaseIdle")) return 0;
++            self.draw_mutex.lockUncancelable(global.io());
++            defer self.draw_mutex.unlock(global.io());
++            return (@as(u8, @intFromBool(self.swap_chain != null)) |
++                (@as(u8, @intFromBool(self.api.queue != null)) << 1));
++        }
++
 +        /// lmux: once nothing has been drawn for `idle_ms`, release the swap
 +        /// chain (the layer keeps showing the last frame, which it retains) and
 +        /// the graphics API's per-surface objects (Metal: the command queue, see
@@ -588,7 +676,7 @@ index df70aa3..da9a3b4 100644
          /// Create the display link if needed, then ask it to match the
          /// current surface state: bound to `display_id` if one is given,
          /// and running only while the surface is visible and has
-@@ -1779,6 +1847,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1779,6 +1856,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                          self.api,
                          self.has_custom_shaders,
                      );
@@ -596,7 +684,7 @@ index df70aa3..da9a3b4 100644
                      break :rebuild .{ &self.swap_chain.?, true };
                  };
  
-@@ -1807,6 +1876,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1807,6 +1885,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              }
              self.cells_rebuilt = false;
              self.images_rebuilt = false;
@@ -604,7 +692,7 @@ index df70aa3..da9a3b4 100644
  
              // Wait for a frame to be available.
              const frame = swap_chain.nextFrame();
-@@ -2780,7 +2850,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -2780,7 +2859,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                  };
  
                  // If we have preedit text, we don't setup a cursor
@@ -622,6 +710,29 @@ index df70aa3..da9a3b4 100644
  
                  // If there isn't a cursor visual style requested then
                  // we don't render a cursor.
+diff --git a/src/renderer/metal/IOSurfaceLayer.zig b/src/renderer/metal/IOSurfaceLayer.zig
+index cd97126..19b7461 100644
+--- a/src/renderer/metal/IOSurfaceLayer.zig
++++ b/src/renderer/metal/IOSurfaceLayer.zig
+@@ -85,6 +85,7 @@ pub inline fn setSurface(self: *IOSurfaceLayer, surface: *IOSurface) !void {
+ ///
+ /// Does not ensure this happens on the main thread.
+ pub inline fn setSurfaceSync(self: *IOSurfaceLayer, surface: *IOSurface) void {
++    if (self.layer.getProperty(bool, "isHidden")) return;
+     self.layer.setProperty("contents", surface);
+ }
+
+@@ -102,6 +103,10 @@ fn setSurfaceCallback(
+     // See explanation of why we retain and release in `setSurface`.
+     defer surface.release();
+
++    // lmux: an already submitted frame can arrive after its pane is hidden.
++    // Don't make the layer retain the IOSurface again after the host cleared it.
++    if (layer.getProperty(bool, "isHidden")) return;
++
+     // We check to see if the surface is the appropriate size for
+     // the layer, if it's not then we discard it. This is because
+     // asynchronously drawn frames can sometimes finish just after
 diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
 index 7fbd442..f605534 100644
 --- a/src/termio/stream_handler.zig

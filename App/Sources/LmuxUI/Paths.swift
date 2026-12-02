@@ -30,6 +30,8 @@ public struct LmuxPaths {
     }
 
     public var layoutFile: URL { stateDir.appendingPathComponent("layout.json") }
+    var claudeHooksSettings: URL { stateDir.appendingPathComponent("claude-hooks.json") }
+    var claudeVerificationSettings: URL { stateDir.appendingPathComponent("claude-hooks-verification.json") }
     /// Hook socket (LmuxHooks wire format). Same default as `HookSocket.defaultPath()`.
     public var hookSocket: String { socketDir.appendingPathComponent("lmux.sock").path }
     /// CLI control socket.

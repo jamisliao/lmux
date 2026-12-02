@@ -2,7 +2,7 @@
 # scripts/install-git-hooks.sh [--uninstall]
 #
 # Opt-in: installs a git pre-push hook in this checkout that runs, before every push,
-#   1. Core: swift test
+#   1. Core and isolated hook latency: scripts/test-local.sh --core-only
 #   2. App:  App/scripts/apptest.sh --quick   (headless app smoke test, ~1 min once built:
 #            no window, no focus change; state, sockets and settings are temp)
 # and blocks the push if either fails. `git push --no-verify` skips it once.
@@ -29,11 +29,11 @@ mkdir -p "$(dirname "$HOOK")"
 cat > "$HOOK" <<EOF
 #!/bin/bash
 $MARK
-# Core swift test + headless app smoke test. Skip once with: git push --no-verify
+# Core, isolated hook latency, and a headless app smoke test. Skip once with: git push --no-verify
 set -euo pipefail
 cd "\$(git rev-parse --show-toplevel)"
-echo "pre-push: Core swift test" >&2
-(cd Core && swift test >/dev/null 2>&1) || { echo "pre-push: Core tests failed (run: cd Core && swift test)" >&2; exit 1; }
+echo "pre-push: Core tests and isolated hook latency" >&2
+scripts/test-local.sh --core-only >&2 || exit 1
 if [ -f App/Frameworks/GhosttyKit.xcframework/Info.plist ]; then
   echo "pre-push: App/scripts/apptest.sh --quick (headless)" >&2
   App/scripts/apptest.sh --quick | grep -E '^(FAIL|RESULT)' >&2 || { echo "pre-push: app smoke test failed (run: App/scripts/apptest.sh --quick)" >&2; exit 1; }

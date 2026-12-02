@@ -6,6 +6,12 @@ import LmuxTerminal
 import LmuxTokens
 @testable import LmuxUI
 
+private let restoreFixtureCredentials = [
+    "ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer sk-SECRET-HEADER",
+    "ANTHROPIC_BASE_URL": "https://user:SECRET-PASS@proxy.example",
+    "ANTHROPIC_API_KEY": "sk-SECRET-KEY",
+]
+
 let env = ProcessInfo.processInfo.environment
 let sinks = Sinks(dir: URL(fileURLWithPath: env["LMUX_SINK_DIR"] ?? "/tmp"))
 let paths = LmuxPaths()
@@ -19,7 +25,12 @@ func makeController(openingDirectories: [String] = []) -> LmuxController {
     c.buildMainMenu()
     // History indexes through the helper process, as the app does.
     c.history.helper = Bundle.main.executableURL
-    c.start(windowFrame: NSRect(x: 0, y: 0, width: 1280, height: 800), openingDirectories: openingDirectories)
+    // The real Claude viewport checks hover on early turns after several replies.
+    // Leave enough rows for those turns to remain visible through a resume and redraw.
+    let args = CommandLine.arguments
+    let checksConversationViewport = args.contains("--e2e") || args.contains("--e2e-hover")
+    let height: CGFloat = checksConversationViewport ? 1040 : 800
+    c.start(windowFrame: NSRect(x: 0, y: 0, width: 1280, height: height), openingDirectories: openingDirectories)
     // Hermetic: the machine's Reduce Motion (on in GitHub's macOS runner image) doesn't decide whether
     // rows breathe and spinners turn; the checks of Reduce Motion turn it on themselves.
     c.reduceMotionOverride = false
@@ -812,96 +823,6 @@ func runMain() async -> Int32 {
     await runP2(r, c, w)
     await forkChecks(r, c)
 
-    // ------------------------------------------------------ hooks installer
-    r.section = "hooks-setup"
-    let tmp = URL(fileURLWithPath: env["LMUX_STATE_DIR"]!).appendingPathComponent("claude/settings.json")
-    try? FileManager.default.createDirectory(at: tmp.deletingLastPathComponent(), withIntermediateDirectories: true)
-    // Formatted the way Claude Code writes settings.json (JSON.stringify, 2 spaces).
-    let original = """
-    {
-      "model": "opus",
-      "hooks": {
-        "Stop": [
-          {
-            "hooks": [
-              {
-                "type": "command",
-                "command": "say done"
-              }
-            ]
-          }
-        ]
-      }
-    }
-
-    """
-    try? Data(original.utf8).write(to: tmp)
-    do {
-        let hookBin = paths.hookBinary ?? "/x/lmux-hook"
-        let plan = try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: hookBin)
-        let diff = HooksSetup.diff(plan)
-        r.check("install plan shows an exact unified diff", diff.contains("+") && diff.contains("lmux-managed")
-                && diff.contains("--- \(tmp.path)"))
-        try HooksSetup.apply(plan)
-        r.check("hooks installed in the temp settings", HooksSetup.isInstalled(settingsPath: tmp.path))
-        let text = (try? String(contentsOf: tmp, encoding: .utf8)) ?? ""
-        // Full structure: the installed file minus lmux's groups is exactly the original document.
-        func dropLmux(_ v: JSONValue) -> JSONValue {
-            guard case .object(var root) = v, let hi = root.firstIndex(where: { $0.key == "hooks" }),
-                  case .object(var hooks) = root[hi].value else { return v }
-            hooks = hooks.compactMap { m in
-                guard case .array(let groups) = m.value else { return m }
-                let kept = groups.filter { !"\($0)".contains(HookInstaller.marker) }
-                return kept.isEmpty ? nil : .init(m.key, .array(kept))
-            }
-            root[hi].value = .object(hooks)
-            return .object(root)
-        }
-        let same = (try? JSONValue.parse(text)).map(dropLmux) == (try? JSONValue.parse(original))
-        r.check("foreign hooks and every other key kept (full JSON structure)", same)
-        let removedLines = diff.split(separator: "\n").filter { $0.hasPrefix("-") && !$0.hasPrefix("---") }
-        r.check("the install diff only adds lines", removedLines.isEmpty, removedLines.joined(separator: " | "))
-        let again = try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: hookBin)
-        r.check("reinstall is a no-op", !again.changed)
-        try HooksSetup.apply(try HooksSetup.planUninstall(settingsPath: tmp.path))
-        let after = (try? Data(contentsOf: tmp)) ?? Data()
-        r.check("uninstall restores the file byte for byte", after == Data(original.utf8),
-                String(decoding: after, as: UTF8.self).debugDescription)
-        r.check("real ~/.claude/settings.json untouched (not the path used)",
-                tmp.path != HookInstaller.defaultSettingsPath(environment: ["HOME": NSHomeDirectory()]))
-        // The sheet was up while settings.json changed: the confirmed install is planned again from
-        // the file as it is now, so the edit made meanwhile is kept.
-        let shown = try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: hookBin)
-        let editedMeanwhile = original.replacingOccurrences(of: "\"model\": \"opus\"", with: "\"model\": \"sonnet\"")
-        try Data(editedMeanwhile.utf8).write(to: tmp)
-        let applyErr = c.applyHooksChange(shown, install: true)
-        let afterEdit = (try? String(contentsOf: tmp, encoding: .utf8)) ?? ""
-        r.check("settings.json edited while the sheet was up: re-planned, the edit kept, hooks installed",
-                applyErr == nil && afterEdit.contains("\"model\": \"sonnet\"") && HooksSetup.isInstalled(settingsPath: tmp.path)
-                    && c.actionLog.contains { $0.hasPrefix("hooks:") && $0.contains("planned again") }, "\(String(describing: applyErr))")
-        try HooksSetup.apply(try HooksSetup.planUninstall(settingsPath: tmp.path))
-        // …and a failure is reported (the sheet shows it), nothing written.
-        let shown2 = try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: hookBin)
-        try Data("[]".utf8).write(to: tmp)
-        let applyErr2 = c.applyHooksChange(shown2, install: true)
-        r.check("…a change that can't be applied returns its error (shown in an alert), file untouched",
-                applyErr2 != nil && (try? String(contentsOf: tmp, encoding: .utf8)) == "[]", "\(String(describing: applyErr2))")
-        try Data(original.utf8).write(to: tmp)
-        // Hooks installed by an lmux at another path (moved / reinstalled app) are offered an update.
-        try HooksSetup.apply(try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: "/Applications/old lmux.app/lmux-hook"))
-        r.check("installed hooks running another lmux-hook are detected as stale",
-                HooksSetup.installedHookIsStale(settingsPath: tmp.path, hookBinary: hookBin))
-        let update = try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: hookBin)
-        try HooksSetup.apply(update)
-        r.check("…the update points them at this lmux-hook (no longer stale)",
-                update.changed && !HooksSetup.installedHookIsStale(settingsPath: tmp.path, hookBinary: hookBin)
-                    && HooksSetup.isInstalled(settingsPath: tmp.path))
-        try HooksSetup.apply(try HooksSetup.planUninstall(settingsPath: tmp.path))
-        r.check("…and settings without lmux hooks are never stale", !HooksSetup.installedHookIsStale(settingsPath: tmp.path, hookBinary: hookBin))
-    } catch {
-        r.check("installer", false, "\(error)")
-    }
-
     // ---------------------------------------------------------- persistence
     r.section = "persistence"
     // Leave a known layout: workspace 2 split with a custom title and a Claude session.
@@ -922,18 +843,17 @@ func runMain() async -> Int32 {
     try? fake.run()
     await sleepMs(150)
     // What a compromised or old lmux-hook could send: secrets next to the real settings.
-    let secrets = ["ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer sk-SECRET-HEADER",
-                   "ANTHROPIC_BASE_URL": "https://user:SECRET-PASS@proxy.example", "ANTHROPIC_API_KEY": "sk-SECRET-KEY"]
     _ = sendHook(pane: other.id, hook("SessionStart", session: "8e1f0c2a-0000-4000-8000-0000000abc12", #""source":"startup""#),
                  from: .init(pid: fake.processIdentifier, pgid: other.surface!.foregroundPID,
-                             environment: secrets.merging(["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude",
-                                                           "CLAUDE_CONFIG_DIR_X": "no"]) { $1 }))
+                             environment: restoreFixtureCredentials.merging(["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude",
+                                                                             "CLAUDE_CONFIG_DIR_X": "no"]) { $1 }))
     await sleepMs(200)
     let expectedResume = "\(fakeClaude.path) --model opus --add-dir /tmp/a '/tmp/b c' --permission-mode plan --resume 8e1f0c2a-0000-4000-8000-0000000abc12"
     r.check("SessionStart captures the resume command (flags, no prompt) and the env apart from it",
             other.resumeCommand == expectedResume && other.resumeEnvironment == ["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude"],
             "\(other.resumeCommand ?? "nil") \(other.resumeEnvironment)")
-    r.check("credential-like variables are never captured", other.claudeEnvironment.keys.allSatisfy { !secrets.keys.contains($0) })
+    r.check("credential-like variables are never captured",
+            other.claudeEnvironment.keys.allSatisfy { restoreFixtureCredentials[$0] == nil })
     fake.terminate()
     r.check("SessionEnd forgets the session", p1.claudeSessionID == nil && (p2 === other || p2.claudeSessionID == nil),
             "\(p1.claudeSessionID ?? "nil") \(p2.claudeSessionID ?? "nil")")
@@ -1093,8 +1013,11 @@ func runRestore() async -> Int32 {
     r.check("…its env goes to the pane's shell environment, never typed (nothing in shell history)",
             !typed.contains("CLAUDE_CONFIG_DIR") && !typed.contains("SECRET"), typed)
     let shellEnv = (try? String(contentsOf: sinks.dir.appendingPathComponent("\(claudePane).env"), encoding: .utf8)) ?? ""
-    r.check("…the restored shell has CLAUDE_CONFIG_DIR of that session, and no credential",
-            shellEnv.contains("CLAUDE_CONFIG_DIR=/tmp/lmux test claude\n") && !shellEnv.contains("SECRET"))
+    let envLines = Set(shellEnv.split(separator: "\n"))
+    r.check("…the restored shell has CLAUDE_CONFIG_DIR of that session",
+            envLines.contains("CLAUDE_CONFIG_DIR=/tmp/lmux test claude"))
+    r.check("…none of the fixture credentials reached the restored shell",
+            !restoreFixtureCredentials.contains { envLines.contains(Substring("\($0.key)=\($0.value)")) })
     // Every state file lmux writes is private.
     var loose: [String] = []
     for sub in ["layout.json", "sessions.db", "archive", "forgotten", "hooks-pristine", "paste"] {

@@ -1,5 +1,7 @@
 import AppKit
 import LmuxHooks
+import Observation
+import os
 @testable import LmuxUI
 
 // `lmux-apptest --status-extras`: the running row's subagent count, the header's bypass / auto
@@ -47,6 +49,10 @@ func runStatusExtras() async -> Int32 {
     await settle()
     r.check("one left: singular, after the tool", line2(S)?.age == "1 subagent" && line2(S)?.text == "Bash · make",
             "\(String(describing: line2(S)))")
+    now = now.addingTimeInterval(1)
+    hookEvent(c, s, "PreToolUse", session: "sx-1", ["tool_name": "Bash", "tool_input": ["command": "make"]])
+    r.check("repeated hidden tool activity updates the quiet clock without queuing chrome",
+            c.attentionWork != nil && s.lastActivityAt == now && !c.chromePending.contains(s.id))
     hookEvent(c, s, "Stop", session: "sx-1", ["agent_id": "c", "last_assistant_message": "sub done"])
     await settle()
     r.check("a subagent's own Stop neither ends the turn nor the count", s.agent.state == .running && s.subagentCount == 1)
@@ -82,6 +88,14 @@ func runStatusExtras() async -> Int32 {
             s.agent.state == .running && line2(S)?.age == "2 subagents", "\(String(describing: line2(S)))")
     r.check("paused: Claude is at its prompt, not working (the last turn keeps ⧉ ✎ ×, rewind presses no Esc)",
             !c.claudeWorking(s))
+    let rowInvalidated = OSAllocatedUnfairLock(initialState: false)
+    withObservationTracking { _ = line2(S) } onChange: { rowInvalidated.withLock { $0 = true } }
+    hookEvent(c, s, "Stop", session: "sx-2", ["last_assistant_message": "Started two agents.",
+                                             "background_tasks": bg(["bg-a", "bg-new"])])
+    r.check("replacing a background subagent at the same count leaves the row unchanged",
+            s.agent.activeSubagents == ["bg-a", "bg-new"] && !rowInvalidated.withLock { $0 })
+    hookEvent(c, s, "Stop", session: "sx-2", ["last_assistant_message": "Started two agents.",
+                                             "background_tasks": bg(["bg-a", "bg-b"])])
     hookEvent(c, s, "SubagentStop", session: "sx-2", ["agent_id": "bg-a", "agent_type": "general-purpose"])
     hookEvent(c, s, "UserPromptSubmit", session: "sx-2", ["prompt": "bg-a reported back"])
     await settle()

@@ -122,7 +122,8 @@ public enum HookClient {
     /// Wraps the raw hook stdin into one wire line. Returns nil if the payload is not a JSON object.
     /// `agent`: set for a non-Claude agent (`lmux-hook codex`), nil for Claude Code.
     public static func envelope(pane: String, payload: [UInt8], sentNanos: UInt64, process: Origin? = nil,
-                                token: String? = nil, agent: AgentKind? = nil) -> [UInt8]? {
+                                token: String? = nil, agent: AgentKind? = nil,
+                                scopedVerification: UUID? = nil, verificationLegacySettings: String? = nil) -> [UInt8]? {
         var body = payload
         while let l = body.last, l == 0x20 || l == 0x0A || l == 0x0D || l == 0x09 { body.removeLast() }
         guard let first = body.firstIndex(where: { !($0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09) }),
@@ -135,6 +136,13 @@ public enum HookClient {
         if let token {
             out += Array(#"","token":""#.utf8)
             appendEscaped(token, to: &out)
+        }
+        if let scopedVerification {
+            out += Array(#"","scoped_verification":""#.utf8) + Array(scopedVerification.uuidString.utf8)
+            if let verificationLegacySettings {
+                out += Array(#"","verification_legacy_settings":""#.utf8)
+                appendEscaped(verificationLegacySettings, to: &out)
+            }
         }
         out += Array(#"","sent_ns":"#.utf8)
         out += Array(String(sentNanos).utf8)
@@ -245,6 +253,8 @@ public final class HookSocketServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var listenSource: DispatchSourceRead?
     private var clients: [Int32: (source: DispatchSourceRead, buffer: Data)] = [:]
+    // Each read copies its received bytes into the client's buffer before the next read.
+    private var readBuffer = [UInt8](repeating: 0, count: 64 * 1024)
 
     public init(path: String = HookSocket.defaultPath(),
                 queue: DispatchQueue = DispatchQueue(label: "lmux.hook-server"),
@@ -320,16 +330,15 @@ public final class HookSocketServer: @unchecked Sendable {
 
     private func readClient(_ fd: Int32) {
         guard var client = clients[fd] else { return }
-        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         var eof = false
         while true {
-            let n = chunk.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            let n = readBuffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
             if n > 0 {
                 // Complete lines go out as they arrive; only the unfinished tail is kept (one
                 // compaction per read, searched from the new bytes on), so a sender can't make the
                 // buffer grow past the cap or cost quadratic time.
                 let scanFrom = client.buffer.endIndex
-                client.buffer.append(chunk, count: n)
+                client.buffer.append(readBuffer, count: n)
                 var start = client.buffer.startIndex
                 var from = scanFrom
                 while let nl = client.buffer[from...].firstIndex(of: 0x0A) {

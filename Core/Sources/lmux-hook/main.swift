@@ -3,15 +3,17 @@ import LmuxHooks
 
 // lmux-hook                      hook mode (invoked by Claude Code; reads hook JSON on stdin)
 // lmux-hook codex                hook mode for Codex CLI (same, events tagged "codex")
-// lmux-hook install   [--codex] [--settings <path>] [--hook-path <path>] [--dry-run]
+// lmux-hook install   [--settings <legacy-path>] [--dry-run]
+// lmux-hook install   --codex [--settings <path>] [--hook-path <path>] [--dry-run]
 // lmux-hook uninstall [--codex] [--settings <path>] [--dry-run]
 // lmux-hook status    [--codex] [--settings <path>]
 //
-// --codex edits $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) instead of Claude Code's settings.json.
+// Claude mode prepares the shell startup block. Legacy hooks are retired after App verification.
+// --codex continues to edit $CODEX_HOME/hooks.json (default ~/.codex/hooks.json).
 //
 // Hook mode never writes to stdout and always exits 0.
 
-func runHookMode(agent: AgentKind? = nil) -> Never {
+func runHookMode(agent: AgentKind? = nil, scopedVerification: UUID? = nil) -> Never {
     let startNanos = clock_gettime_nsec_np(CLOCK_REALTIME)
     signal(SIGPIPE, SIG_IGN)
     guard let paneC = getenv("LMUX_PANE_ID"), paneC.pointee != 0 else { exit(0) }
@@ -30,8 +32,14 @@ func runHookMode(agent: AgentKind? = nil) -> Never {
     // (Codex can strip *TOKEN* names from what it runs); LMUX_PANE_TOKEN still read for one release.
     func variable(_ name: String) -> String? { getenv(name).flatMap { $0.pointee != 0 ? String(cString: $0) : nil } }
     let token = variable("LMUX_PANE_NONCE") ?? variable("LMUX_PANE_TOKEN")
+    let legacySettingsPath = scopedVerification.map { _ in
+        let home = variable("HOME") ?? NSHomeDirectory()
+        let directory = variable("CLAUDE_CONFIG_DIR") ?? home + "/.claude"
+        return URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent("settings.json").path
+    }
     if let line = HookClient.envelope(pane: String(cString: paneC), payload: input, sentNanos: startNanos,
-                                       process: .current(), token: token, agent: agent) {
+                                       process: .current(), token: token, agent: agent,
+                                       scopedVerification: scopedVerification, verificationLegacySettings: legacySettingsPath) {
         let path = getenv("LMUX_SOCKET").flatMap { $0.pointee != 0 ? String(cString: $0) : nil }
             ?? HookSocket.defaultPath()
         HookClient.send(line, socketPath: path)
@@ -60,8 +68,7 @@ func showDiff(_ change: HookInstaller.Change) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/diff")
     p.arguments = ["-u", "--label", change.path, "--label", change.path + " (lmux)", a.path, b.path]
-    try? p.run()
-    p.waitUntilExit()
+    if (try? p.run()) != nil { p.waitUntilExit() }
 }
 
 func selfPath() -> String {
@@ -75,15 +82,70 @@ func selfPath() -> String {
 let args = Array(CommandLine.arguments.dropFirst())
 guard let sub = args.first else { runHookMode() }
 if sub == AgentKind.codex.rawValue { runHookMode(agent: .codex) }
+if sub == "verify-scoped", args.count == 2, let verification = UUID(uuidString: args[1]) {
+    runHookMode(scopedVerification: verification)
+}
 
 let codex = args.contains("--codex")
 let target = codex ? CodexHookInstaller.target : .claude
-let settings = option("--settings", in: args) ?? (codex ? CodexHookInstaller.defaultHooksPath() : HookInstaller.defaultSettingsPath())
+let environment = ProcessInfo.processInfo.environment
+let claudeHome = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory(),
+                     isDirectory: true)
+let claudeConfig = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    ?? claudeHome.appendingPathComponent(".claude", isDirectory: true)
+let settings = option("--settings", in: args)
+    ?? (codex ? CodexHookInstaller.defaultHooksPath() : claudeConfig.appendingPathComponent("settings.json").path)
 let dryRun = args.contains("--dry-run")
+
+func runClaudeCommand(_ sub: String) throws -> Never {
+    let shell = ShellStartupInstaller.loginShell(environment: environment)
+    let legacyPristine = HookInstaller.defaultPristineDirectory(environment: environment)
+    let shellPristine = ShellStartupInstaller.pristineDirectory(home: claudeHome)
+    if sub == "status" {
+        let status = try ShellStartupInstaller.status(home: claudeHome, loginShell: shell,
+                                                      settingsPath: settings, environment: environment)
+        for file in status.startupFiles {
+            print("\(file.path): \(file.hasBlock ? "lmux startup block installed" : "no lmux startup block")")
+        }
+        print("\(settings): \(status.hasLegacyHooks ? "legacy lmux hooks present" : "no legacy lmux hooks")")
+        if let issue = status.loginIssue { print(issue) }
+        exit(status.isInstalled ? 0 : 3)
+    }
+
+    let changes = sub == "install"
+        ? try ShellStartupInstaller.planMigration(home: claudeHome, loginShell: shell, settingsPath: settings,
+                                                   pristineDirectory: legacyPristine, environment: environment)
+        : try ShellStartupInstaller.planUninstall(home: claudeHome, pristineDirectory: shellPristine,
+                                                   fallbackPristineDirectory: legacyPristine)
+    if changes.isEmpty {
+        print(sub == "install" ? "Claude Code hooks already installed" : "No lmux startup blocks to remove")
+    }
+    for change in changes {
+        if dryRun {
+            if sub == "install", change.path == settings {
+                print("Legacy removal after verification in lmux:")
+            }
+            showDiff(change)
+        } else if sub == "install", change.path == settings {
+            print("Legacy Claude hooks kept in \(settings). Complete migration from lmux to verify the new pane's scoped hooks.")
+        } else {
+            do {
+                try ShellStartupInstaller.apply(change, pristineDirectory: shellPristine,
+                                                 legacyPristineDirectory: legacyPristine)
+                print("\(change.path): updated")
+            } catch {
+                let reason = (error as? HookInstaller.InstallError)?.description ?? error.localizedDescription
+                fail("\(change.path): \(reason)")
+            }
+        }
+    }
+    exit(0)
+}
 
 do {
     switch sub {
     case "install", "uninstall":
+        if !codex { try runClaudeCommand(sub) }
         let change = sub == "install"
             ? try HookInstaller.planInstall(settingsPath: settings, hookPath: option("--hook-path", in: args) ?? selfPath(),
                                             target: target)
@@ -96,6 +158,7 @@ do {
             print("Codex asks once to trust new hooks: choose \"Trust all and continue\" (until then they don't run)")
         }
     case "status":
+        if !codex { try runClaudeCommand(sub) }
         let s = try HookInstaller.status(of: try? HookInstaller.read(settings), target: target)
         print("settings: \(settings)")
         print("installed: \(s.installedEvents.isEmpty ? "-" : s.installedEvents.joined(separator: ", "))")
@@ -110,11 +173,14 @@ do {
         }
         exit(s.isComplete ? 0 : 3)
     case "-h", "--help", "help":
-        print("usage: lmux-hook [install|uninstall|status] [--codex] [--settings <path>] [--hook-path <path>] [--dry-run]")
+        print("usage: lmux-hook [install|uninstall|status] [--codex] [--settings <path>] [--dry-run]")
+        print("Use --hook-path <path> with install --codex to select a hook binary.")
+        print("Claude Code install adds shell startup blocks and removes legacy lmux hooks from --settings (default ~/.claude/settings.json).")
     default:
         // Unknown args in hook context must still never break claude.
         runHookMode()
     }
 } catch {
+    if let startup = error as? ShellStartupInstaller.StartupError { fail(startup.localizedDescription) }
     fail("\(error)")
 }

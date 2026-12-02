@@ -24,6 +24,7 @@ Every pane runs an isolated zsh (temp ZDOTDIR / HISTFILE), Claude is never start
 are synthetic, sent on the real hook socket), and state, projects and config are temp dirs.
 """
 import ctypes, ctypes.util, json, os, plistlib, random, shutil, signal, socket, subprocess, sys, tempfile, time, uuid
+from statistics import median
 
 APP = os.environ.get("LMUX_APP", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../build/lmux.app"))
 EXE = os.path.join(APP, "Contents/MacOS/lmux")
@@ -127,17 +128,22 @@ class Lmux:
         plistlib.dump(dict({"remindAfterMinutes": 0}, **(settings or {})), open(os.path.join(state, "settings.plist"), "wb"))
         sh = os.path.join(self.dir, "sh"); os.makedirs(os.path.join(sh, "zdot"))
         hist = os.path.join(sh, "zsh_history"); open(hist, "w").close()
-        open(os.path.join(sh, "zdot/.zshrc"), "w").write(f"HISTFILE='{hist}'\nPROMPT='%~ %# '\n")
         self.pane_shell = os.path.join(sh, "pane-shell")
-        # Each pane leaves its LMUX_PANE_NONCE here: the app drops hook events and `send`s without it.
+        # Report only once zsh has loaded the private rc and set its history path.
         self.tokens_file, self.tokens = os.path.join(self.dir, "tokens"), {}
+        self.shell_pids_file = os.path.join(self.dir, "shell-pids")
+        with open(os.path.join(sh, "zdot/.zshrc"), "w") as rc:
+            rc.write(f"HISTFILE='{hist}'\nHISTSIZE=2000\nSAVEHIST=1000\nPROMPT='%~ %# '\n"
+                     f'printf "%s\\n" "$$" >> \'{self.shell_pids_file}\'\n'
+                     f'printf "%s %s\\n" "$LMUX_PANE_ID" "$LMUX_PANE_NONCE" >> \'{self.tokens_file}\'\n')
         open(self.pane_shell, "w").write(f"#!/bin/sh\nexport ZDOTDIR='{sh}/zdot' HISTFILE='{hist}' SHELL_SESSIONS_DISABLE=1\n"
-                                         f'echo "$LMUX_PANE_ID $LMUX_PANE_NONCE" >> \'{self.tokens_file}\'\n'
-                                         'exec /bin/zsh "$@"\n')
+                                         'exec /bin/zsh -d "$@"\n')
         os.chmod(self.pane_shell, 0o755)
         cfg = os.path.join(self.dir, "claude"); self.projects = os.path.join(cfg, "projects"); os.makedirs(self.projects)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "LMUX_", "GHOSTTY_", "TERM_PROGRAM", "CMUX_"))}
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in {"BASH_ENV", "ENV"} and not k.startswith(("CLAUDE", "LMUX_", "GHOSTTY_", "TERM_PROGRAM", "CMUX_"))}
         self.env.update({"LMUX_HEADLESS": "1", "LMUX_STATE_DIR": state, "LMUX_PANE_COMMAND": self.pane_shell,
+                         "LMUX_IGNORE_GHOSTTY_CONFIG": "1",
                          "SHELL_SESSIONS_DISABLE": "1", "HISTFILE": hist, "CLAUDE_CONFIG_DIR": cfg,
                          "LMUX_CLAUDE_PROJECTS": self.projects, "LMUX_CONFIG_FILE": os.path.join(self.dir, "config"),
                          "LMUX_CMUX_HOME": os.path.join(self.dir, "no-cmux"), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
@@ -146,6 +152,13 @@ class Lmux:
         self.proc = None
 
     def __enter__(self):
+        try:
+            return self.start()
+        except BaseException:
+            self.__exit__()
+            raise
+
+    def start(self):
         t0 = time.time()
         self.proc = subprocess.Popen([EXE], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=self.dir)
         self.pid = self.proc.pid
@@ -164,8 +177,29 @@ class Lmux:
         if self.proc and self.proc.poll() is None:
             self.proc.send_signal(signal.SIGTERM)
             try: self.proc.wait(5)
-            except subprocess.TimeoutExpired: self.proc.kill()
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.wait_for_shell_exit()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+    def wait_for_shell_exit(self):
+        try:
+            with open(self.shell_pids_file) as report:
+                pids = {int(line) for line in report if line.strip().isdigit() and int(line) > 1}
+        except FileNotFoundError:
+            return
+        deadline = time.monotonic() + 5
+        while pids:
+            for pid in tuple(pids):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pids.remove(pid)
+            if pids:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"test shells still running {sorted(pids)}; kept fixture at {self.dir}")
+                time.sleep(0.05)
 
     def ctl(self, req, timeout=30):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(timeout)
@@ -179,8 +213,15 @@ class Lmux:
 
     def token(self, pane):
         if pane not in self.tokens:
-            self.tokens = dict(l.split() for l in open(self.tokens_file) if len(l.split()) == 2)
+            self.tokens = self.read_tokens()
         return self.tokens[pane]
+
+    def read_tokens(self):
+        try:
+            with open(self.tokens_file) as tokens:
+                return dict(parts for line in tokens if len(parts := line.split()) == 2)
+        except FileNotFoundError:
+            return {}
 
     def hook(self, sock, pane, payload):
         sock.sendall((json.dumps({"lmux": 1, "pane": pane, "token": self.token(pane), "sent_ns": time.time_ns(),
@@ -203,10 +244,14 @@ class Lmux:
             time.sleep(0.2)
 
     def wait_shells(self, n, timeout=30):
-        """Until `n` panes started their shell (login(1) runs it with the pane-shell path in argv)."""
-        end = time.time() + timeout
-        while time.time() < end:
-            if len(subprocess.run(["pgrep", "-f", self.pane_shell], capture_output=True, text=True).stdout.split()) >= n: return
+        """Wait for at least n distinct panes to load the isolated zsh startup file."""
+        end = time.monotonic() + timeout
+        while True:
+            started = len(self.read_tokens())
+            if started >= n:
+                return
+            if time.monotonic() >= end:
+                raise RuntimeError(f"only {started} of {n} panes loaded the isolated zsh startup file")
             time.sleep(0.3)
 
 
@@ -319,13 +364,21 @@ def s_tabs():
         time.sleep(8); d = usage(L.pid)[1]
     print(f"      1 pane: {c:.1f}MB; after {k} tabs each shown once: {d:.1f}MB", flush=True)
     check("memory per tab shown once, then behind another", (d - c) / k, BUDGET["tab_shown_hidden_mb"], "MB")
-    foot = {}
-    for on in (True, False):
-        with Lmux(20, 2, env={"LMUX_HEADLESS_BACKGROUND": "1"}, settings={"tabBarWithOneTab": on}) as L:
-            L.wait_shells(40); time.sleep(12)
-            foot[on] = usage(L.pid)[1]
-    print(f"      20x2 one-tab panes in the background: tab bar on {foot[True]:.1f}MB, off {foot[False]:.1f}MB", flush=True)
-    check("the tab bar on 40 one-tab panes (20x2, on minus off)", foot[True] - foot[False], BUDGET["tab_bar_40_mb"] * CI_ALLOWANCE["tab_bar_40_mb"], "MB")
+    # The allocator can settle at different idle footprint plateaus across launches.
+    # Pair nearby runs and alternate which setting starts first to reduce launch-order bias.
+    deltas = []
+    for pair, order in enumerate(((True, False), (False, True)) * 2, start=1):
+        foot = {}
+        for on in order:
+            with Lmux(20, 2, env={"LMUX_HEADLESS_BACKGROUND": "1"}, settings={"tabBarWithOneTab": on}) as L:
+                L.wait_shells(40); time.sleep(12)
+                foot[on] = usage(L.pid)[1]
+        delta = foot[True] - foot[False]
+        deltas.append(delta)
+        print(f"      20x2 one-tab panes in the background, pair {pair}: tab bar on {foot[True]:.1f}MB, "
+              f"off {foot[False]:.1f}MB, delta {delta:+.2f}MB", flush=True)
+    check("the tab bar on 40 one-tab panes (20x2, median paired on minus off)", median(deltas),
+          BUDGET["tab_bar_40_mb"] * CI_ALLOWANCE["tab_bar_40_mb"], "MB")
     with Lmux(1, 1, tabs=1 + k, env={"LMUX_HEADLESS_BACKGROUND": "1"}) as L:
         L.wait_shells(1 + k); time.sleep(12); bg = usage(L.pid)[1]
     with Lmux(1, 1, tabs=1 + k) as L:

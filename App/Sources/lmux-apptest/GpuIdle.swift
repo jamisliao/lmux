@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 import IOSurface
 @testable import LmuxUI
 
@@ -87,13 +88,67 @@ private func bands(_ p: Pane, perBand: Int) -> Double {
 
 private func mb(_ b: UInt64) -> Double { Double(b) / 1_048_576 }
 
+private let swapChainBit: UInt8 = 1 << 0
+private let commandQueueBit: UInt8 = 1 << 1
+
+@MainActor
+private func resourceState(_ pane: Pane) -> UInt8? {
+    guard let surface = pane.surface?.surface else { return nil }
+    return ghostty_surface_gpu_resource_state(surface)
+}
+
+private struct IdleSample {
+    let footprint: Double
+    let internalBytes: UInt64
+    let compressedBytes: UInt64
+    let graphicsBytes: Int64
+    let mediaBytes: Int64
+    let frameCount: Int
+    let frameBytes: Int
+    let swapChains: Int
+    let commandQueues: Int
+    let missingStates: Int
+
+    @MainActor
+    init?(panes: [Pane]) {
+        guard let info = taskVMInfo() else { return nil }
+        footprint = mb(info.phys_footprint)
+        internalBytes = info.internal
+        compressedBytes = info.compressed
+        graphicsBytes = info.ledger_tag_graphics_footprint
+        mediaBytes = info.ledger_tag_media_footprint
+        var count = 0
+        var bytes = 0
+        var chains = 0
+        var queues = 0
+        var missing = 0
+        for pane in panes {
+            if let state = resourceState(pane) {
+                if state & swapChainBit != 0 { chains += 1 }
+                if state & commandQueueBit != 0 { queues += 1 }
+            } else {
+                missing += 1
+            }
+            if let surface = frame(pane) {
+                count += 1
+                bytes += IOSurfaceGetAllocSize(surface)
+            }
+        }
+        frameCount = count
+        frameBytes = bytes
+        swapChains = chains
+        commandQueues = queues
+        missingStates = missing
+    }
+}
+
 private func cpuSeconds() -> Double {
     var u = rusage(); getrusage(RUSAGE_SELF, &u)
     return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
 }
 
 @MainActor
-func runGpuIdle() async -> Int32 {
+func runGpuIdle(control: Bool = false) async -> Int32 {
     let r = Report()
     let c = makeController()
     let state = URL(fileURLWithPath: env["LMUX_STATE_DIR"]!)
@@ -250,70 +305,147 @@ func runGpuIdle() async -> Int32 {
     // ------------------------------------------------------------ never-shown workspaces (a restore at launch)
     r.section = "gpu idle: hidden"
     if env["LMUX_GPU_IDLE_SKIP_HIDDEN"] == nil {
-    await sleepMs(idleRelease)
-    let before = mb(footprint())
-    var hidden: [Workspace] = []
-    for _ in 0..<8 { hidden.append(c.newWorkspace(select: false, program: prog)) }
-    for w in hidden { _ = await sinks.waitReady(w.panes[0].id); band(w.panes[0]) }
-    await sleepMs(idleRelease)
-    let framed = hidden.filter { frame($0.panes[0]) != nil }.count
-    let held = mb(footprint())
-    for w in hidden { w.panes[0].surface!.layer?.contents = nil }
-    await sleepMs(500)
-    // A pane created hidden can keep the blank first frame that landed after it was hidden (the
-    // default 800x600 pt size, never written): it costs nothing resident.
-    r.check("8 workspaces opened in the background, never shown, released: under 3MB each",
-            (held - before) / 8 < 3 && mb(footprint()) > held - 4,
-            String(format: "%+.1fMB for 8 (%d hold a blank frame; %.1fMB without them)", held - before, framed, mb(footprint())))
-    for w in hidden { c.closeWorkspace(w) }
-    c.select(wsA); unfocusAll()
+        await sleepMs(idleRelease)
+        let before = mb(footprint())
+        var hidden: [Workspace] = []
+        for _ in 0..<8 { hidden.append(c.newWorkspace(select: false, program: prog)) }
+        let panes = hidden.flatMap(\.panes)
+        var ready = 0
+        for pane in panes {
+            if await sinks.waitReady(pane.id) { ready += 1 }
+            band(pane)
+        }
+        r.check("all eight unseen pane programs started", ready == 8, "\(ready)/8")
+        await sleepMs(idleRelease)
+        let sample = IdleSample(panes: panes)
+        r.check("all eight unseen panes release their GPU resources",
+                panes.count == 8 && sample.map { $0.swapChains == 0 && $0.commandQueues == 0 && $0.missingStates == 0 } == true,
+                "\(sample?.swapChains ?? -1) swap chains, \(sample?.commandQueues ?? -1) Metal queues, \(sample?.missingStates ?? -1) missing")
+        r.check("unseen panes do not keep a presented frame",
+                sample?.frameCount == 0, "\(sample?.frameCount ?? -1) hidden layers with \(sample?.frameBytes ?? -1) frame bytes")
+        let held = sample?.footprint ?? mb(footprint())
+        for pane in panes { pane.surface?.layer?.contents = nil }
+        await sleepMs(500)
+        let cleared = mb(footprint())
+        r.check("8 workspaces opened in the background, never shown, released: under 3MB each",
+                (held - before) / 8 < 3 && cleared > held - 4,
+                String(format: "%+.1f MiB for 8 (%.1f MiB before defensive layer clearing, %.1f MiB after)",
+                       held - before, held, cleared))
+        for w in hidden { c.closeWorkspace(w) }
+        c.select(wsA); unfocusAll()
     }
 
     // ------------------------------------------------------------ open / close: no leak
     r.section = "gpu idle: open-close"
     var openClose: [Double] = []
-    for _ in 0..<6 {
-        let w = c.newWorkspace(program: prog)
-        let q0 = w.panes[0]
-        let qs = [q0] + [c.split(q0, .right, program: prog), c.split(q0, .down, program: prog)].compactMap { $0 }
-        for q in qs { _ = await sinks.waitReady(q.id); band(q) }
-        unfocusAll()
-        _ = await waitFor(3) { qs.allSatisfy { (stats($0)?.red ?? 0) > 0 } }
-        c.closeWorkspace(w)
+    var drawnRounds = 0
+    var closedDrawnFrames = 0
+    var retainedWorkspaces = 0
+    var retainedPanes = 0
+    var retainedFrameLayers = 0
+    var closeDiagnostics: [String] = []
+    @MainActor class ClosedPane {
+        weak var pane: Pane?
+        weak var layer: CALayer?
+
+        init(_ pane: Pane) {
+            self.pane = pane
+            layer = pane.surface?.layer
+        }
+    }
+    for round in 1...6 {
+        weak var closedWorkspace: Workspace?
+        let closedPanes: [ClosedPane]
+        // Drop the harness's references to the closed panes and their layers before measuring.
+        do {
+            let w = c.newWorkspace(program: prog)
+            closedWorkspace = w
+            let q0 = w.panes[0]
+            let qs = [q0] + [c.split(q0, .right, program: prog), c.split(q0, .down, program: prog)].compactMap { $0 }
+            closedPanes = qs.map(ClosedPane.init)
+            for q in qs { _ = await sinks.waitReady(q.id); band(q) }
+            unfocusAll()
+            let drew = await waitFor(3) { qs.allSatisfy { (stats($0)?.red ?? 0) > 0 } }
+            if qs.count == 3 && drew { drawnRounds += 1 }
+            c.closeWorkspace(w)
+            closedDrawnFrames += qs.filter { $0.surface?.layer?.contents != nil }.count
+        }
         c.select(wsA)
         await sleepMs(300); unfocusAll()  // (focus can come back on the next turn)
         await sleepMs(idleRelease)
-        let first = mb(footprint())
+        let first = IdleSample(panes: visible)
         await sleepMs(2000)
-        openClose.append(min(first, mb(footprint())))
+        let second = IdleSample(panes: visible)
+        if let first, let second {
+            let sample = first.footprint <= second.footprint ? first : second
+            openClose.append(sample.footprint)
+            closeDiagnostics.append(String(format: "      close %ld: %.3f MiB, internal %llu, compressed %llu, graphics %lld, media %lld, visible frame bytes %ld, live swap chains %ld, command queues %ld, missing states %ld",
+                                           round, sample.footprint, sample.internalBytes, sample.compressedBytes,
+                                           sample.graphicsBytes, sample.mediaBytes, sample.frameBytes,
+                                           sample.swapChains, sample.commandQueues, sample.missingStates))
+        }
+        if closedWorkspace != nil { retainedWorkspaces += 1 }
+        retainedPanes += closedPanes.filter { $0.pane != nil }.count
+        retainedFrameLayers += closedPanes.filter { $0.layer?.contents != nil }.count
     }
+    let flat = openClose.count == 6 && openClose[5] - openClose[1] < 8
+    r.check("all six temporary workspaces drew three panes before closing", drawnRounds == 6, "\(drawnRounds)/6")
+    r.check("closing clears the temporary frame layers", closedDrawnFrames == 0 && retainedFrameLayers == 0,
+            "\(closedDrawnFrames) frame layers still populated at close, \(retainedFrameLayers) after idle; \(retainedWorkspaces) workspaces and \(retainedPanes) panes still alive after idle")
     r.check("a workspace of 3 drawing panes opened and closed 6 times: memory flat after the 2nd (within 8MB)",
-            (openClose.last ?? 0) - openClose[1] < 8, openClose.map { String(format: "%.0f", $0) }.joined(separator: " ") + " MB")
+            flat, openClose.map { String(format: "%.1f", $0) }.joined(separator: " ") + " MiB")
+    if !flat || closedDrawnFrames != 0 || retainedFrameLayers != 0 || env["LMUX_GPU_IDLE_DEBUG"] != nil {
+        for line in closeDiagnostics { print(line) }
+    }
 
     // ------------------------------------------------------------ hundreds of cycles: no leak
-    r.section = "gpu idle: cycles"
+    r.section = control ? "gpu idle: control" : "gpu idle: cycles"
     for p in visible { emit(p, "\u{1b}[2J\u{1b}[H") }  // clear: the bands no longer scroll
     await sleepMs(idleRelease)
-    var samples: [Double] = []
     let rounds = Int(env["LMUX_GPU_IDLE_ROUNDS"] ?? "") ?? 55
+    var samples: [(round: Int, memory: IdleSample)] = []
+    samples.reserveCapacity(rounds)
+    let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
     var wrong = 0
     for i in 0..<rounds {
-        for p in visible { emit(p, "\u{1b}[H" + (i % 2 == 0 ? "\u{1b}[48;2;255;0;0m" : "\u{1b}[48;2;0;0;255m") + String(repeating: " ", count: 400) + "\u{1b}[0m") }
-        let drew = await waitFor(2) { visible.allSatisfy { (stats($0)?.red ?? 0) > 0 ? i % 2 == 0 : i % 2 == 1 } }
-        if !drew || !visible.allSatisfy(frameFits) { wrong += 1 }
+        if !control {
+            for p in visible { emit(p, "\u{1b}[H" + (i % 2 == 0 ? "\u{1b}[48;2;255;0;0m" : "\u{1b}[48;2;0;0;255m") + String(repeating: " ", count: 400) + "\u{1b}[0m") }
+            let drew = await waitFor(2) { visible.allSatisfy { (stats($0)?.red ?? 0) > 0 ? i % 2 == 0 : i % 2 == 1 } }
+            if !drew || !visible.allSatisfy(frameFits) { wrong += 1 }
+        }
         await sleepMs(idleRelease)
-        samples.append(mb(footprint()))
+        if let memory = IdleSample(panes: visible) { samples.append((i + 1, memory)) }
     }
-    if env["LMUX_GPU_IDLE_DEBUG"] != nil { print("      samples: " + samples.map { String(format: "%.0f", $0) }.joined(separator: " ")) }
     let cycles = rounds * visible.count
-    // The idle level steps between a few plateaus (the allocator's, ±15MB): a leak raises the floor.
-    let early = samples.dropFirst(2).prefix(10).min() ?? 0, late = samples.suffix(10).min() ?? 0
-    print(String(format: "      %d release / rebuild cycles: idle footprint floor %.1fMB (rounds 3-12) -> %.1fMB (last 10), min %.1f max %.1f",
-                 cycles, early, late, samples.min() ?? 0, samples.max() ?? 0))
-    r.check("\(cycles) release / rebuild cycles: every frame drawn right (a band of the new color each time)", wrong == 0,
-            "\(wrong) rounds wrong")
-    r.check("…and idle memory flat across them (no leak: the last 10 rounds' floor within 6MB of rounds 3-12)", late - early < 6,
-            String(format: "%.1f -> %.1f MB", early, late))
+    let complete = samples.count == rounds
+    let retained = samples.count {
+        $0.memory.swapChains != 0 || $0.memory.commandQueues != 0 || $0.memory.missingStates != 0
+    }
+    let footprints = samples.map { $0.memory.footprint }
+    let early = footprints.dropFirst(2).prefix(10).min() ?? 0
+    let late = footprints.suffix(10).min() ?? 0
+    let label = control ? "\(rounds) idle control rounds" : "\(cycles) release / rebuild cycles"
+    print(String(format: "      %@: idle footprint floor %.1fMB (rounds 3-12) -> %.1fMB (last 10), min %.1f max %.1f",
+                 label, early, late, footprints.min() ?? 0, footprints.max() ?? 0))
+    if control || env["LMUX_GPU_IDLE_DEBUG"] != nil || !complete || wrong != 0 || retained != 0 || late - early >= 6 {
+        let elapsed = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e9
+        let scales = NSScreen.screens.map { String(Double($0.backingScaleFactor)) }.joined(separator: ",")
+        print(String(format: "      GPU samples (%@, %.1fs, display scales [%@])", label, elapsed, scales))
+        print("      round,footprint_MiB,internal_bytes,compressed_bytes,graphics_footprint_bytes,media_footprint_bytes,attached_frames,attached_frame_bytes,swap_chains,command_queues,missing_resource_states")
+        for (round, sample) in samples {
+            let footprint = String(format: "%.3f", sample.footprint)
+            print("      \(round),\(footprint),\(sample.internalBytes),\(sample.compressedBytes),\(sample.graphicsBytes),\(sample.mediaBytes),\(sample.frameCount),\(sample.frameBytes),\(sample.swapChains),\(sample.commandQueues),\(sample.missingStates)")
+        }
+    }
+    r.check("one memory sample per round", complete, "\(samples.count)/\(rounds)")
+    r.check("every sampled idle pane releases its swap chain and Metal command queue",
+            complete && retained == 0, "\(retained) rounds retained resources or could not be read")
+    if !control {
+        r.check("\(cycles) release / rebuild cycles: every frame drawn right (a band of the new color each time)", wrong == 0,
+                "\(wrong) rounds wrong")
+        r.check("…and idle memory flat across them (no leak: the last 10 rounds' floor within 6MB of rounds 3-12)", complete && late - early < 6,
+                String(format: "%.1f -> %.1f MB", early, late))
+    }
 
     // ------------------------------------------------------------ idle CPU
     r.section = "gpu idle: cpu"

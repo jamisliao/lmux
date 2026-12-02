@@ -157,23 +157,29 @@ func runAgents() async -> Int32 {
     chmod(zlaunch.path, 0o755)
     let zws = c.newWorkspace(select: false, program: zlaunch.path)
     let zp = zws.panes[0]
-    _ = await waitFor(15) { c.foregroundIs(zp, app: "my-agent") }
-    c.programStatus(zp, report(.working))
-    let zGroup = zp.surface!.foregroundPID
-    kill(-zGroup, SIGSTOP)  // (what ⌃Z's SIGTSTP does, and can't be ignored)
-    let stopped = await waitFor(5) { zp.surface!.foregroundPID != zGroup && c.runningProcess(zp) == nil }
-    let n4 = c.notifier.postedCount
-    c.programStatus(zp, report(.blocked, "question"))
-    c.programStatus(zp, report(.clear, app: ""))
-    c.checkClaudeStillRunning(zp)
-    r.check("stopped with Ctrl-Z, the shell in front: its name (a cat-ed file, say) can't block or clear it, and it isn't forgotten",
-            stopped && zp.programApp == "my-agent" && zp.agent.state == .running && c.notifier.postedCount == n4,
-            "stopped \(stopped) fg \(foregroundName(zp) ?? "-") \(zp.display) " + c.actionLog.filter { $0.contains("pane=\(zp.id.prefix(8))") }.joined(separator: " | "))
-    kill(-zGroup, SIGKILL)
-    kill(-zGroup, SIGCONT)
-    _ = await waitFor(3) { !ClaudeProcess.groupAlive(zGroup) }
-    c.checkClaudeStillRunning(zp)
-    r.check("…killed: forgotten at the next title check (a running row goes idle)", zp.programApp == nil && zp.agent.state == .idle)
+    let registered = await waitFor(15) {
+        guard c.foregroundIs(zp, app: "my-agent") else { return false }
+        c.programStatus(zp, report(.working))
+        return zp.programGroup > 1 && zp.programApp == "my-agent" && zp.agent.state == .running
+    }
+    r.check("(setup) the foreground reporter is running before Ctrl-Z", registered, foregroundName(zp) ?? "-")
+    if registered {
+        let zGroup = zp.programGroup
+        kill(-zGroup, SIGSTOP)  // (what ⌃Z's SIGTSTP does, and can't be ignored)
+        let stopped = await waitFor(5) { zp.surface!.foregroundPID != zGroup && c.runningProcess(zp) == nil }
+        let n4 = c.notifier.postedCount
+        c.programStatus(zp, report(.blocked, "question"))
+        c.programStatus(zp, report(.clear, app: ""))
+        c.checkClaudeStillRunning(zp)
+        r.check("stopped with Ctrl-Z, the shell in front: its name (a cat-ed file, say) can't block or clear it, and it isn't forgotten",
+                stopped && zp.programApp == "my-agent" && zp.agent.state == .running && c.notifier.postedCount == n4,
+                "stopped \(stopped) fg \(foregroundName(zp) ?? "-") \(zp.display) " + c.actionLog.filter { $0.contains("pane=\(zp.id.prefix(8))") }.joined(separator: " | "))
+        kill(-zGroup, SIGKILL)
+        kill(-zGroup, SIGCONT)
+        _ = await waitFor(3) { !ClaudeProcess.groupAlive(zGroup) }
+        c.checkClaudeStillRunning(zp)
+        r.check("…killed: forgotten at the next title check (a running row goes idle)", zp.programApp == nil && zp.agent.state == .idle)
+    }
     c.closeWorkspace(zws)
 
     // A reporter killed while working, nothing printed after (no clear, no title change): its exit,
@@ -203,6 +209,41 @@ func runAgents() async -> Int32 {
     c.checkClaudeStillRunning(dp)
     r.check("…and the next title change ends it", dp.lastWords == nil && dp.programApp == nil && dp.agent.state == .done)
     c.closeWorkspace(dws)
+    if let prevWS { c.select(prevWS) }
+
+    // A foreground job can outlive the process watched first. Preserve the report until the
+    // remaining member exits, even after the shell has already taken back the terminal.
+    let childPIDFile = dir.appendingPathComponent("reporter-child.pid")
+    let groupedAgent = script("grouped-agent", "sleep 60 &\necho $! > '\(childPIDFile.path)'\nwait\n")
+    let groupLaunch = dir.appendingPathComponent("launch-group.sh")
+    try? "#!/bin/bash\nset -m\n'\(groupedAgent.path)'\nwhile :; do read -r x; done\n".write(to: groupLaunch, atomically: true, encoding: .utf8)
+    chmod(groupLaunch.path, 0o755)
+    let groupWS = c.newWorkspace(program: groupLaunch.path)
+    let groupPane = groupWS.panes[0]
+    let groupReady = await waitFor(5) {
+        fm.fileExists(atPath: childPIDFile.path) && c.foregroundIs(groupPane, app: "grouped-agent")
+    }
+    let childPID = (try? String(contentsOf: childPIDFile, encoding: .utf8))
+        .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+    let group = groupPane.foregroundPID
+    let isolatedGroup = groupReady && childPID > 0 && group > 0 && group != childPID && getpgid(childPID) == group
+    r.check("(setup) the reporter and its child share a foreground group", isolatedGroup)
+    if isolatedGroup {
+        c.programStatus(groupPane, report(.working, app: "grouped-agent"))
+        c.flushPaneChrome()
+        let originalLabel = groupPane.view.header.label.stringValue
+        let originalWatch = groupPane.programExitWatch
+        kill(group, SIGKILL)
+        let rearmed = await waitFor(3) { groupPane.programExitWatch !== originalWatch }
+        r.check("the leader exited, its child is watched and the report stays running",
+                rearmed && groupPane.programApp == "grouped-agent" && groupPane.agent.state == .running)
+        kill(childPID, SIGKILL)
+        let cleaned = await waitFor(3) { groupPane.programApp == nil && groupPane.agent.state == .idle }
+        c.flushPaneChrome()
+        r.check("the last member's exit clears the report and header",
+                cleaned && originalLabel == "grouped-agent" && groupPane.view.header.label.stringValue != "grouped-agent")
+    }
+    c.closeWorkspace(groupWS)
     if let prevWS { c.select(prevWS) }
 
     // A job's leader that execs in place (same group): its argv is looked at again, from the kernel's

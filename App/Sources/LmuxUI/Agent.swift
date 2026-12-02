@@ -13,7 +13,7 @@ private let hookLog = Logger(subsystem: "dev.lmux.app", category: "hooks")
 extension LmuxController {
     func startHookServer() {
         let server = HookSocketServer(path: paths.hookSocket, onEvent: { [weak self] event in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleSocketHook(event) } }
+            DispatchQueue.main.async { self?.handleSocketHook(event) }
         }, onError: { msg in
             // Sizes and parse errors only (HookSocketServer never puts line content in `msg`).
             hookLog.error("hook socket: \(msg, privacy: .private)")
@@ -32,7 +32,10 @@ extension LmuxController {
     /// which keeps the environment of the codex that started it: its events go by session only.
     func handleSocketHook(_ e: HookEvent) {
         guard let token = e.paneToken else { return dropSocketHook(e) }
-        if pane(token: token)?.id == e.paneID { return handleHook(e) }
+        if let pane = pane(token: token), pane.id == e.paneID {
+            if e.scopedVerification != nil { return receiveClaudeMigrationVerification(e, from: pane) }
+            return handleHook(e)
+        }
         guard e.agent == .codex, retiredPaneTokens.contains(where: { $0.token == token && $0.paneID == e.paneID }),
               runsOnSharedCodexServer(e) else { return dropSocketHook(e) }
         hookTap?(e)
@@ -188,6 +191,7 @@ extension LmuxController {
 
         let focused = isPaneFocused(pane)
         var agent = pane.agent
+        let wasWaitingForUsageLimit = agent.usageLimitResets != nil
         // The restored agent resuming its own session: it still sits on the done turn it ended on.
         let resumed = e.kind == .sessionStart && e.source != "clear" && e.sessionID == pane.restoredDoneSession
         if e.kind == .sessionStart { pane.restoredDoneSession = nil }
@@ -197,6 +201,14 @@ extension LmuxController {
             // A wait that ended or began: its deadline is computed afresh (even within one burst of events).
             if agent.usageLimitResets != pane.agent.usageLimitResets { pane.usageLimitDeadline = nil }
             pane.agent = agent
+        }
+        // Hidden tool activity can move the next quiet deadline later. The armed timer
+        // recalculates it when it fires, and the row already observes any tool text change.
+        if pane.workspace !== model.selected, attentionWork != nil,
+           !wasWaitingForUsageLimit, agent.usageLimitResets == nil,
+           let t, t.from == .running, t.to == .running, t.alert == nil, t.notify == nil,
+           e.kind == .preToolUse || e.kind == .postToolUse || e.kind == .postToolUseFailure {
+            return
         }
         apply(t, to: pane, focused: focused)
     }
@@ -395,7 +407,7 @@ extension LmuxController {
         pane.resumeEnvironment = pane.claudeEnvironment
         if pane.agentKind == .codex { return captureCodexResumeCommand(pane, e, sessionID: sid) }
         let p = e.claudePID ?? ClaudeProcess.representative(ofGroup: pane.foregroundPID)
-        guard let cl = p.flatMap(ClaudeProcess.commandLine), cl.argv.contains(where: {
+        guard let cl = p.flatMap(ClaudeProcess.commandLine), let executable = cl.argv.firstIndex(where: {
             ($0 as NSString).lastPathComponent == "claude" || $0.hasSuffix("/cli.js") || $0.hasSuffix("/cli.mjs")
         }) else {
             // Not readable (or not claude): keep what we had for this session, else plain resume,
@@ -410,8 +422,15 @@ extension LmuxController {
             }
             return
         }
+        var argv = cl.argv
+        let scopedPaths = [paths.claudeHooksSettings.path, paths.claudeVerificationSettings.path]
+        if scopedPaths.contains(where: { argv.dropFirst(executable + 1).starts(with: ["--settings", $0]) }) {
+            // The shell inserted these two arguments. Re-enter through the shell so a restored
+            // or forked pane uses its own settings path, while preserving any following user flags.
+            argv.replaceSubrange(executable...executable + 2, with: ["claude"])
+        }
         // The command only; its env is kept apart and handed to a restored shell, never typed.
-        pane.resumeCommand = ClaudeCommand.resume(argv: cl.argv, sessionID: sid)
+        pane.resumeCommand = ClaudeCommand.resume(argv: argv, sessionID: sid)
     }
 
     /// Whether `e` belongs to the Claude session the pane shows. The pane is bound to the
@@ -421,16 +440,18 @@ extension LmuxController {
     /// A real switch (quit + new claude, `/clear`, `/resume`) arrives as a SessionStart
     /// from the foreground claude and rebinds the pane.
     func acceptHook(_ pane: Pane, _ e: HookEvent) -> Bool {
-        if isNestedClaude(pane, e) == true { return false }
         let sid = e.sessionID ?? ""
+        let bound = pane.claudeSessionID
         // Only the pane's foreground claude may bind or switch it. A claude outside that group
         // (nohup / double fork from Claude's Bash tool reparents to launchd, so no ancestor
         // shows it) only ever reaches the session the pane already shows.
-        if let pgid = e.claudePGID, case let fg = pane.foregroundPID, fg > 0, pgid != fg,
-           sid != pane.claudeSessionID || sid.isEmpty {
-            return false
+        if let pgid = e.claudePGID {
+            let fg = pane.foregroundPID
+            if fg > 0, pgid != fg, e.claudeAncestorGroups.contains(fg) || sid != bound || sid.isEmpty {
+                return false
+            }
         }
-        guard let bound = pane.claudeSessionID else { return e.kind != .sessionEnd || sid.isEmpty }
+        guard let bound else { return e.kind != .sessionEnd || sid.isEmpty }
         if sid.isEmpty || sid == bound { return true }
         // Another session from the pane's own (or a new foreground) claude: a switch.
         return e.kind == .sessionStart
@@ -590,14 +611,16 @@ extension LmuxController {
         let fg = pane.foregroundPID
         let argv = foregroundArgv(pane, fg)
         if let argv, ProgramReporter.namesItself(app, argv: argv) {
-            if pane.programGroup != fg { watchReporterExit(pane, fg) }
-            pane.programGroup = fg
+            if pane.programGroup != fg || pane.programExitWatch == nil {
+                pane.programGroup = fg
+                watchReporterExit(pane, group: fg, pid: ClaudeProcess.liveMember(ofGroup: fg) ?? fg)
+            }
             return true
         }
         let reporter: (app: String, group: pid_t)? = pane.programApp.map { ($0, pane.programGroup) } ?? pane.lastWords
         if let (rApp, rGroup) = reporter, app == rApp, rGroup > 0, fg != rGroup,
            [.done, .error, .idle, .clear].contains(state), argv.map(ProgramReporter.isShell) == true,
-           !ClaudeProcess.groupAlive(rGroup) {
+           ClaudeProcess.liveMember(ofGroup: rGroup) == nil {
             pane.programGroup = -1  // (its last words: nothing after them counts)
             pane.lastWords = nil
             return true
@@ -633,38 +656,49 @@ extension LmuxController {
 
     /// The reporter's exit, from the kernel (no polling): its row doesn't stay running or waiting
     /// until the next title change. A moment later, so its last words (still in the pty) come first.
-    private func watchReporterExit(_ pane: Pane, _ pid: pid_t) {
+    private func watchReporterExit(_ pane: Pane, group: pid_t, pid: pid_t) {
         pane.programExitWatch?.cancel()
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
         let exited: () -> Void = { [weak self, weak pane, weak src] in
             guard let src, !src.isCancelled else { return }  // (once: a dead pid can also get the event)
             src.cancel()
-            DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane, weak src] in
                 MainActor.assumeIsolated {
-                    guard let self, let pane, self.pane(id: pane.id) === pane else { return }  // (closed meanwhile)
-                    self.reporterExited(pane)
+                    guard let self, let pane, let src, self.pane(id: pane.id) === pane,
+                          pane.programGroup == group, pane.programExitWatch === src else { return }
+                    self.reporterExited(pane, group: group, pid: pid)
                 }
             }
         }
         src.setEventHandler(handler: exited)
-        src.resume()
+        // Registration is asynchronous. Check for a process that exited before the kernel watch.
+        src.setRegistrationHandler {
+            if !ClaudeProcess.isLiveMember(pid, ofGroup: group) { exited() }
+        }
         pane.programExitWatch = src
-        if !ClaudeProcess.alive(pid) { exited() }  // (gone before the watch began: no event comes)
+        src.resume()
     }
 
     /// The reporter exited (a moment ago): gone as below, but its last words still count once
     /// until the next title change (a big burst of output can still be in the pty).
-    func reporterExited(_ pane: Pane) {
-        guard let app = pane.programApp, pane.programGroup > 0, !ClaudeProcess.groupAlive(pane.programGroup) else { return }
-        let group = pane.programGroup
-        programMayBeGone(pane)
+    private func reporterExited(_ pane: Pane, group: pid_t, pid: pid_t) {
+        guard let app = pane.programApp else { return }
+        if let next = ClaudeProcess.liveMember(ofGroup: group, excluding: pid) {
+            watchReporterExit(pane, group: group, pid: next)
+            return
+        }
+        clearExitedProgram(pane)
         pane.lastWords = (app, group)
     }
 
     /// The reporter is gone without a clear: a done or failed turn stays (as Claude's does), a
     /// running or waiting one ends.
     func programMayBeGone(_ pane: Pane) {
-        guard pane.programApp != nil, !ClaudeProcess.groupAlive(pane.programGroup) else { return }
+        guard pane.programApp != nil, ClaudeProcess.liveMember(ofGroup: pane.programGroup) == nil else { return }
+        clearExitedProgram(pane)
+    }
+
+    private func clearExitedProgram(_ pane: Pane) {
         log("program gone without a clear: pane=\(pane.id.prefix(8))")
         forgetProgramReport(pane)
         if pane.agent.state != .done { pane.agent = PaneAgent() }
@@ -816,23 +850,13 @@ extension LmuxController {
     /// above it (whose argv `codex resume` replays, whose exit ends the session), never for a
     /// nested agent: those run under the app-server, so their first ancestor group isn't the pane's.
     func codexRunnerAsCodex(_ pane: Pane, _ e: HookEvent) -> HookEvent {
+        guard e.agent == .codex, let pgid = e.claudePGID, let parent = e.claudeAncestorGroups.first else { return e }
         let fg = pane.foregroundPID
-        guard e.agent == .codex, fg > 0, let pgid = e.claudePGID, pgid != fg, e.claudeAncestorGroups.first == fg else { return e }
+        guard fg > 0, pgid != fg, parent == fg else { return e }
         var e = e
         e.claudePGID = fg
         e.claudePID = ClaudeProcess.representative(ofGroup: fg) ?? e.claudePID
         return e
-    }
-
-    /// true: the hook ran in a claude started underneath the pane's foreground claude (its
-    /// own group, the foreground group among its ancestors'). false: the foreground claude.
-    /// nil: can't tell (an older lmux-hook, no pty yet, or a claude from elsewhere).
-    func isNestedClaude(_ pane: Pane, _ e: HookEvent) -> Bool? {
-        guard let pgid = e.claudePGID else { return nil }
-        let fg = pane.foregroundPID
-        guard fg > 0 else { return nil }
-        if pgid == fg { return false }
-        return e.claudeAncestorGroups.contains(fg) ? true : nil
     }
 
     /// `permission_mode` values (Claude Code 2.1; Codex sends default / bypassPermissions / dontAsk).

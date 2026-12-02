@@ -654,7 +654,9 @@ func runRealWindow() async -> Int32 {
         await sleepMs(800)
         // Collapsed: exactly the height of the sheet's content with the diff hidden (shown, it adds up to 200pt).
         // (It used to say "fits in 400pt"; the copy and preview card make it 427-445pt on every Mac, 2x or 1x.)
-        let collapsed = HooksSheet.window(install: true, diff: "", settingsPath: HooksSetup.settingsPath(), cancelTitle: "Not Now") { _ in }
+        let paths = (try? c.planClaudeHooksPreview(install: true).paths) ?? []
+        let collapsed = HooksSheet.window(install: true, diff: "", settingsPath: "", cancelTitle: "Not Now",
+                                          affectedPaths: paths) { _ in }
         let collapsedHeight = collapsed.contentViewController?.view.fittingSize.height ?? 0
         let screenHeight = w.screen?.visibleFrame.height ?? 0
         r.check("polish \(name): the hooks sheet is the custom sheet (no NSAlert), diff collapsed, fits on the screen",
