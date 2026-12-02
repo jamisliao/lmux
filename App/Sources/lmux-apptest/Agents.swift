@@ -21,10 +21,16 @@ func runAgents() async -> Int32 {
     }
     // A program named my-agent, run as the pane's foreground job; once it's gone the launcher's
     // shell is the foreground (a builtin `read`), as at a prompt.
-    let agent = script("my-agent", "while :; do sleep 1; done\n")
+    let agent = script("my-agent", ": > \"$0.$$.up\"\nwhile :; do sleep 1; done\n")
     let launch = dir.appendingPathComponent("launch.sh")
     try? "#!/bin/bash\nset -m\n'\(agent.path)'\nwhile :; do read -r x; done\n".write(to: launch, atomically: true, encoding: .utf8)
     chmod(launch.path, 0o755)
+    // my-agent is up once its script runs (it leads its job, so $$ is the pane's foreground group).
+    // Its name alone comes too early: macOS's /bin/sh is a shim that execs bash in place, and for
+    // those few ms its argv can't be read, so a report then is refused (a nightly flake on CI).
+    func agentUp(_ p: Pane) -> Bool {
+        c.foregroundIs(p, app: "my-agent") && fm.fileExists(atPath: agent.path + ".\(p.surface.foregroundPID).up")
+    }
     func report(_ state: SurfaceView.ProgramStatus.State, _ kind: String? = nil, app: String = "my-agent") -> SurfaceView.ProgramStatus {
         SurfaceView.ProgramStatus(state: state, kind: kind, app: app)
     }
@@ -47,7 +53,7 @@ func runAgents() async -> Int32 {
 
     let ws = c.newWorkspace(select: false, program: launch.path)
     let p = ws.panes[0]
-    let up = await waitFor(5) { c.foregroundIs(p, app: "my-agent") }
+    let up = await waitFor(5) { agentUp(p) }
     r.check("my-agent is the pane's foreground job", up, foregroundName(p) ?? "-")
     c.programStatus(p, report(.working))
     r.check("working: running, the agent is my-agent (its name as the label)", p.agent.state == .running
@@ -104,7 +110,7 @@ func runAgents() async -> Int32 {
     // Hooks win: a pane whose Claude Code session hooks bound ignores its reports.
     let hws = c.newWorkspace(select: false, program: launch.path)
     let hp = hws.panes[0]
-    _ = await waitFor(15) { c.foregroundIs(hp, app: "my-agent") }
+    _ = await waitFor(15) { agentUp(hp) }
     c.programStatus(hp, report(.working))
     c.handleHook(try! HookEvent(paneID: hp.id, payload: ["hook_event_name": "SessionStart", "session_id": "agents-1"]))
     r.check("a Claude Code hook in a pane a program reported in: hooks take it over", hp.runsClaude && hp.programApp == nil)
@@ -121,7 +127,7 @@ func runAgents() async -> Int32 {
     // The reporter's last words: it reported and quit before lmux looked.
     let lws = c.newWorkspace(select: false, program: launch.path)
     let lp = lws.panes[0]
-    _ = await waitFor(15) { c.foregroundIs(lp, app: "my-agent") }
+    _ = await waitFor(15) { agentUp(lp) }
     c.programStatus(lp, report(.working))
     let agentGroup = lp.surface.foregroundPID
     c.reporterExitGrace = 60  // (here its exit isn't acted on: the steps below are the last words)
@@ -157,7 +163,7 @@ func runAgents() async -> Int32 {
     chmod(zlaunch.path, 0o755)
     let zws = c.newWorkspace(select: false, program: zlaunch.path)
     let zp = zws.panes[0]
-    _ = await waitFor(15) { c.foregroundIs(zp, app: "my-agent") }
+    _ = await waitFor(15) { agentUp(zp) }
     c.programStatus(zp, report(.working))
     let zGroup = zp.surface.foregroundPID
     kill(-zGroup, SIGSTOP)  // (what ⌃Z's SIGTSTP does, and can't be ignored)
@@ -181,7 +187,7 @@ func runAgents() async -> Int32 {
     let prevWS = c.model.selected
     let dws = c.newWorkspace(program: launch.path)
     let dp = dws.panes[0]
-    let dUp = await waitFor(15) { c.foregroundIs(dp, app: "my-agent") }
+    let dUp = await waitFor(15) { agentUp(dp) }
     r.check("(setup) the reporter to kill is in front", dUp, foregroundName(dp) ?? "-")
     c.programStatus(dp, report(.working))
     c.flushPaneChrome()
@@ -222,7 +228,7 @@ func runAgents() async -> Int32 {
     r.check("a shell in front reporting my-agent: refused, its argv read once for both", jobUp && xe.programApp == nil
             && c.argvLookups - lookups0 == 1, "\(c.argvLookups - lookups0)")
     kill(xe.surface.foregroundPID, SIGUSR1)
-    let execd = await waitFor(15) { c.foregroundIs(xe, app: "my-agent") }
+    let execd = await waitFor(15) { agentUp(xe) }
     await sleepMs(100)
     c.programStatus(xe, report(.working))
     r.check("…it execs my-agent in place (same group): my-agent's report counts (the cache dropped at the exec)",
@@ -513,7 +519,7 @@ func runAgents() async -> Int32 {
     // --until any: a change undone within one runloop turn (before the coalesced look) still counts.
     let aws = c.newWorkspace(select: false, program: launch.path)
     let ap = aws.panes[0]
-    _ = await waitFor(15) { c.foregroundIs(ap, app: "my-agent") }
+    _ = await waitFor(15) { agentUp(ap) }
     c.programStatus(ap, report(.blocked, "question"))
     async let anyBack = wait([ap.id, "--until", "any", "--json"])
     _ = await waiting(1)
@@ -580,7 +586,7 @@ func runAgents() async -> Int32 {
     // A workspace id: its row's state.
     let gws = c.newWorkspace(select: false, program: launch.path)
     let gp = gws.panes[0]
-    _ = await waitFor(15) { c.foregroundIs(gp, app: "my-agent") }
+    _ = await waitFor(15) { agentUp(gp) }
     c.programStatus(gp, report(.working))
     async let wsWait = wait([gws.id, "--json"])
     _ = await waiting(1)
