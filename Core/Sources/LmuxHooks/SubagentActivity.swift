@@ -23,7 +23,10 @@ struct SubagentActivities: Sendable, Equatable {
     private struct Entry: Sendable, Equatable {
         var activity: SubagentActivity
         var start: UInt64?
-        var finish: UInt64?
+        var observedFinish: UInt64?
+        var correctedFinish: UInt64?
+
+        var completionTime: UInt64? { correctedFinish ?? observedFinish }
     }
 
     private var provider: AgentKind?
@@ -41,7 +44,7 @@ struct SubagentActivities: Sendable, Equatable {
             ($0.start ?? 0, $0.activity.id) < ($1.start ?? 0, $1.activity.id)
         }
         let completed = recent.reversed().compactMap { entries[$0] }.sorted {
-            ($0.finish ?? 0) > ($1.finish ?? 0)
+            ($0.completionTime ?? 0) > ($1.completionTime ?? 0)
         }
         return (running + completed).map(\.activity)
     }
@@ -67,6 +70,8 @@ struct SubagentActivities: Sendable, Equatable {
         guard sid == sessionID, event.agent == provider, !sessionEnded else { return }
 
         switch event.kind {
+        case .sessionStart where !event.isSubagent && event.source != "compact":
+            finishRunning(before: sent)
         case .sessionEnd where !event.isSubagent:
             entries.removeAll()
             recent.removeAll()
@@ -88,9 +93,11 @@ struct SubagentActivities: Sendable, Equatable {
         }
     }
 
-    mutating func finishRunning() {
+    mutating func finishRunning(before boundary: UInt64? = nil) {
         guard let sessionID else { return }
-        for id in Array(entries.keys) where entries[id]?.activity.isRunning == true {
+        for (id, entry) in entries where entry.activity.isRunning {
+            // A same-session startup hook can arrive after a child that began later.
+            if let boundary, let start = entry.start, start > boundary { continue }
             finish(id, sessionID: sessionID, name: nil, sent: nil, exact: false)
         }
     }
@@ -108,7 +115,7 @@ struct SubagentActivities: Sendable, Equatable {
 
     private mutating func start(_ id: String, sessionID: String, name: String?, sent: UInt64?) {
         if var entry = entries[id] {
-            if !entry.activity.isRunning, let sent, let finish = entry.finish, sent > finish {
+            if !entry.activity.isRunning, let sent, let observedFinish = entry.observedFinish, sent > observedFinish {
                 // A replay cannot reopen it. The tracker retains one row for each child ID.
                 return
             }
@@ -134,20 +141,23 @@ struct SubagentActivities: Sendable, Equatable {
         if let sent, let start = entry.start, sent < start { return }
         if !entry.activity.isRunning {
             // The explicit Stop may arrive after a newer parent list already inferred it finished.
-            if exact, entry.activity.endedAt == nil { entry.activity.endedAt = Self.date(sent) }
+            if exact, entry.activity.endedAt == nil, let sent {
+                entry.activity.endedAt = Self.date(sent)
+                entry.correctedFinish = sent
+            }
             entries[id] = entry
             return
         }
         entry.activity.isRunning = false
         entry.activity.endedAt = exact ? Self.date(sent) : nil
-        entry.finish = sent
+        entry.observedFinish = sent
         if let name, !name.isEmpty { entry.activity.name = name }
         entries[id] = entry
         recent.append(id)
         if recent.count > Self.recentLimit,
-           let oldest = recent.min(by: { (entries[$0]?.finish ?? 0) < (entries[$1]?.finish ?? 0) }) {
+           let oldest = recent.min(by: { (entries[$0]?.completionTime ?? 0) < (entries[$1]?.completionTime ?? 0) }) {
             recent.removeAll { $0 == oldest }
-            if let discarded = entries.removeValue(forKey: oldest)?.finish {
+            if let discarded = entries.removeValue(forKey: oldest)?.completionTime {
                 evictedThrough = max(evictedThrough ?? 0, discarded)
             }
         }

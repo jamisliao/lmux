@@ -696,7 +696,7 @@ struct GeneralTab: View {
             }
             return "Installed: streaming official statusLine telemetry."
         case .stale(_, _):
-            return "Points to another copy of lmux-hook. Click Update to refresh path."
+            return "Click Update to refresh the installed bridge command."
         }
     }
 }

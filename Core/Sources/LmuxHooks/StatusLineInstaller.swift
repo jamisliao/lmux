@@ -5,6 +5,7 @@ import Foundation
 /// (`type`, `padding`, `refreshInterval`, ...), and never touches `HookInstaller.Pristine` R17 backups.
 public enum StatusLineInstaller {
     public static let marker = "# lmux-statusline"
+    public static let capabilityToken = "lmux-statusline-v1"
 
     public enum InstallStatus: Sendable, Equatable {
         case notInstalled
@@ -30,8 +31,16 @@ public enum StatusLineInstaller {
     }
 
     private static let guardPrefix = "[ -n \"$LMUX_PANE_ID\" ] && [ -x "
-    private static let guardMid = " ] && exec "
+    private static let executableGuardEnd = " ]"
+    private static let execPrefix = " && exec "
     private static let guardStatusline = " statusline"
+    private static let fallbackExec = "exec /bin/sh -c "
+
+    private static func capabilityGuard(quotedHookPath: String) -> String {
+        // Old helpers exit 0 for unrecognized verbs. Require their replacement to advertise
+        // support explicitly and give the probe its own stdin so the downstream gets every byte.
+        " && [ \"$(LMUX_PANE_ID= \(quotedHookPath) statusline --capability </dev/null 2>/dev/null)\" = \(shellQuote(capabilityToken)) ]"
+    }
 
     private static func shellQuote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
@@ -59,19 +68,25 @@ public enum StatusLineInstaller {
         return nil
     }
 
+    private static func isAbsoluteHookPath(_ path: String) -> Bool {
+        path.utf8.first == UInt8(ascii: "/") && !path.utf8.contains(0)
+    }
+
     public static func command(hookPath: String, downstream: String?) throws -> String {
-        guard !hookPath.isEmpty, !hookPath.contains("\0") else {
-            throw StatusLineError.invalidArgument("hookPath must be non-empty without NUL bytes")
+        guard isAbsoluteHookPath(hookPath) else {
+            throw StatusLineError.invalidArgument("hookPath must be an absolute path without NUL bytes")
         }
         let qHook = shellQuote(hookPath)
+        let guardedExec = guardPrefix + qHook + executableGuardEnd + capabilityGuard(quotedHookPath: qHook)
+            + execPrefix + qHook + guardStatusline
         if let d = downstream, !d.isEmpty {
             guard !d.contains("\0") else {
                 throw StatusLineError.invalidArgument("downstream command contains NUL byte")
             }
-            let sep = (d.contains("\n") || d.hasSuffix("\\")) ? "\n" : " "
-            return "\(guardPrefix)\(qHook)\(guardMid)\(qHook)\(guardStatusline) -- \(shellQuote(d)); \(d)\(sep)\(marker)"
+            let quotedDownstream = shellQuote(d)
+            return "\(guardedExec) -- \(quotedDownstream); \(fallbackExec)\(quotedDownstream) \(marker)"
         }
-        return "\(guardPrefix)\(qHook)\(guardMid)\(qHook)\(guardStatusline); exit 0 \(marker)"
+        return "\(guardedExec); exit 0 \(marker)"
     }
 
     public static func parseCommand(_ command: String) -> (hookPath: String, downstream: String?)? {
@@ -92,8 +107,16 @@ public enum StatusLineInstaller {
         idx = body.index(idx, offsetBy: guardPrefix.count)
 
         guard let hook1 = scanSingleQuoted(body, from: &idx), !hook1.isEmpty, !hook1.contains("\0") else { return nil }
-        guard body[idx...].hasPrefix(guardMid) else { return nil }
-        idx = body.index(idx, offsetBy: guardMid.count)
+        guard body[idx...].hasPrefix(executableGuardEnd) else { return nil }
+        idx = body.index(idx, offsetBy: executableGuardEnd.count)
+
+        let guardText = capabilityGuard(quotedHookPath: shellQuote(hook1))
+        let checksCapability = body[idx...].hasPrefix(guardText)
+        if checksCapability {
+            idx = body.index(idx, offsetBy: guardText.count)
+        }
+        guard body[idx...].hasPrefix(execPrefix) else { return nil }
+        idx = body.index(idx, offsetBy: execPrefix.count)
 
         guard let hook2 = scanSingleQuoted(body, from: &idx), hook2 == hook1 else { return nil }
         guard body[idx...].hasPrefix(guardStatusline) else { return nil }
@@ -111,6 +134,11 @@ public enum StatusLineInstaller {
         guard body[idx...].hasPrefix("; ") else { return nil }
         idx = body.index(idx, offsetBy: 2)
 
+        if checksCapability, !hadNewlineBeforeMarker, body[idx...] == fallbackExec + shellQuote(escapedDownstream) {
+            return (hook1, escapedDownstream)
+        }
+
+        // Older wrappers embedded the unquoted script directly in the guard's shell.
         let rawFallback = String(body[idx...])
         guard rawFallback == escapedDownstream else { return nil }
         let needsNewline = rawFallback.contains("\n") || rawFallback.hasSuffix("\\")
@@ -177,7 +205,8 @@ public enum StatusLineInstaller {
             if cmd.contains(marker) { throw StatusLineError.unrecognizedManagedCommand }
             return .notInstalled
         }
-        if parsed.hookPath == currentHookPath {
+        if isAbsoluteHookPath(parsed.hookPath), parsed.hookPath == currentHookPath,
+           cmd == (try command(hookPath: currentHookPath, downstream: parsed.downstream)) {
             return .installed(hookPath: parsed.hookPath, downstream: parsed.downstream)
         }
         return .stale(installedPath: parsed.hookPath, downstream: parsed.downstream)

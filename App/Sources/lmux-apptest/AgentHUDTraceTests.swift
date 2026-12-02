@@ -132,14 +132,18 @@ func traceTexts(in host: NSView) -> [String] {
 @MainActor
 private func traceTexts(in node: AnyObject, depth: Int) -> [String] {
     guard depth < 20 else { return [] }
+    return traceNodeTexts(node) + (node.accessibilityChildren?() ?? []).flatMap {
+        traceTexts(in: $0 as AnyObject, depth: depth + 1)
+    }
+}
+
+@MainActor
+func traceNodeTexts(_ node: AnyObject) -> [String] {
     let valueSelector = NSSelectorFromString("accessibilityValue")
     let value = (node as? NSObject).flatMap { object -> AnyObject? in
         guard object.responds(to: valueSelector) else { return nil }
         return object.perform(valueSelector)?.takeUnretainedValue()
     }
-    let ownText = [node.accessibilityLabel?(), node.accessibilityTitle?(),
-                   (value as? String) ?? (value as? NSAttributedString)?.string].compactMap { $0 }
-    return ownText + (node.accessibilityChildren?() ?? []).flatMap {
-        traceTexts(in: $0 as AnyObject, depth: depth + 1)
-    }
+    return [node.accessibilityLabel?(), node.accessibilityTitle?(),
+            (value as? String) ?? (value as? NSAttributedString)?.string].compactMap { $0 }
 }

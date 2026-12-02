@@ -47,6 +47,11 @@ func runStatusLineTelemetryTests() async -> Int32 {
 
     c.handleStatusLine(report())
     r.check("statusLine does not establish a Hook session", store.display(for: pane).rateLimits == nil)
+    sibling.codexReport = .working
+    let oscOnly = store.display(for: sibling)
+    r.check("Codex OSC without a hook session displays Codex and its weekly quota period",
+            oscOnly.agentKind == .codex && oscOnly.quotaProduct == .codex && oscOnly.model == "codex")
+    sibling.codexReport = nil
     bind(pane, session: "current")
     bind(sibling, session: "other")
     c.handleStatusLine(report(nil))
@@ -68,6 +73,14 @@ func runStatusLineTelemetryTests() async -> Int32 {
     r.check("quota is visible only in the bound session",
             display.rateLimits?.fiveHour?.usedPercentage == 38 && store.display(for: sibling).rateLimits == nil)
 
+    pane.hookModel = "Claude hook model"
+    pane.codexReport = .working
+    let oscWithPriorClaude = store.display(for: pane)
+    r.check("Codex OSC suppresses cached Claude model and usage while awaiting its own hook session",
+            oscWithPriorClaude.agentKind == .codex && oscWithPriorClaude.model == "codex"
+            && oscWithPriorClaude.rateLimits == nil && oscWithPriorClaude.inputTokens == 0)
+    pane.codexReport = nil
+
     bind(pane, session: "current", source: "compact")
     r.check("compaction retains the current session quota", store.display(for: pane).rateLimits != nil)
     c.clearStatus(pane)
@@ -75,8 +88,34 @@ func runStatusLineTelemetryTests() async -> Int32 {
     r.check("clear rejects in-flight statusLine from the previous binding even with the same ID",
             store.display(for: pane).rateLimits == nil)
 
-    bind(pane, session: "next", source: "clear")
     c.handleStatusLine(report())
+    let generationAfterClear = c.telemetryGeneration[pane.id, default: 0]
+    let boundaryAfterClear = pane.statusLineBoundAtNanos
+    let freshDisplay = store.display(for: pane)
+    bind(pane, session: "current", sentAtNanos: accepted.sentAtNanos)
+    r.check("a delayed same-session startup preserves a fresh post-clear status line",
+            freshDisplay.model == "Official model" && freshDisplay.rateLimits?.fiveHour?.usedPercentage == 38
+            && store.display(for: pane) == freshDisplay && pane.statusLineBoundAtNanos == boundaryAfterClear
+            && c.telemetryGeneration[pane.id, default: 0] == generationAfterClear)
+    bind(pane, session: "current", sentAtNanos: clock_gettime_nsec_np(CLOCK_REALTIME))
+    r.check("a fresh same-session startup invalidates the previous status line",
+            store.display(for: pane).rateLimits == nil
+            && c.telemetryGeneration[pane.id, default: 0] != generationAfterClear)
+
+    bind(pane, session: "next", source: "clear", sentAtNanos: clock_gettime_nsec_np(CLOCK_REALTIME))
+    let nextLine = report("next")
+    c.handleStatusLine(nextLine)
+    let nextDisplay = store.display(for: pane)
+    let nextGeneration = c.telemetryGeneration[pane.id, default: 0]
+    bind(pane, session: "current", sentAtNanos: accepted.sentAtNanos)
+    r.check("a delayed startup for the previous session cannot undo a current binding",
+            pane.claudeSessionID == "next" && nextDisplay.rateLimits?.fiveHour?.usedPercentage == 38
+            && store.display(for: pane) == nextDisplay
+            && c.telemetryGeneration[pane.id, default: 0] == nextGeneration)
+    c.handleStatusLine(report())
+    r.check("old session cannot alter the new session's accepted quota", store.display(for: pane) == nextDisplay)
+    bind(pane, session: "retired", source: "clear")
+    c.handleStatusLine(report("next"))
     r.check("old session cannot repopulate quota after rebind", store.display(for: pane).rateLimits == nil)
     bind(pane, session: "current", source: "resume")
     c.handleStatusLine(accepted)
@@ -132,17 +171,36 @@ func runStatusLineTelemetryTests() async -> Int32 {
         }
         r.check("a negative reported percentage stays missing while its valid deadline is retained",
                 invalidSent && invalidArrived && store.display(for: pane).rateLimits?.fiveHour?.usedPercentage == nil)
+
+        func recordFiveHour(_ used: Double, reset: Date?) {
+            c.handleStatusLine(StatusLineMessage(
+                paneID: pane.id,
+                token: token,
+                sentAtNanos: clock_gettime_nsec_np(CLOCK_REALTIME),
+                payload: .init(sessionID: "next", rateLimits: .init(
+                    fiveHour: .init(usedPercentage: used, resetsAt: reset?.timeIntervalSince1970)
+                ))
+            ))
+        }
+        recordFiveHour(31, reset: nil)
+        let withoutReset = store.display(for: pane).rateLimits?.fiveHour
+        recordFiveHour(99, reset: resetAt)
+        r.check("a partial Claude quota report does not let an older reset return",
+                invalidArrived && withoutReset?.usedPercentage == 31 && withoutReset?.resetsAt == nil
+                && store.display(for: pane).rateLimits?.fiveHour == withoutReset)
     } else {
         r.check("live socket available for statusLine test", false)
     }
 
     checkQuotaBindingScope(r)
+    await checkCodexAuthStateQuotaSwitch(r, controller: c)
     checkAgentHUDClock(r)
     checkAgentHUDFooterLayout(r)
     await checkMountedAgentHUDFooter(r, controller: c)
     await checkAgentHUDTrace(r, controller: c)
     await checkCodexRolloutQuota(r, controller: c)
     await checkHUDChildTranscript(r, controller: c)
+    await checkTurnTimingContinuity(r, controller: c)
     await checkAgentHUDWindow(r, controller: c)
     return finish(r, c)
 }
@@ -200,4 +258,68 @@ private func checkQuotaBindingScope(_ r: Report) {
     let replay = quota.record(windows(48), paneID: "rollout", binding: sessionOnly, reportedAtNanos: 200)
     r.check("ambiguous session quota clears previous display and resists cached replay",
             current && !replay && quota.limits(paneID: "rollout", matching: sessionOnly) == nil)
+}
+
+@MainActor
+private func checkCodexAuthStateQuotaSwitch(_ r: Report, controller c: LmuxController) async {
+    guard let store = c.model.telemetryStore else { return }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-auth-quota-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    do {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fakeCodex = dir.appendingPathComponent("codex")
+        try "#!/bin/sh\nwhile :; do sleep 1; done\n".write(to: fakeCodex, atomically: true, encoding: .utf8)
+        chmod(fakeCodex.path, 0o755)
+        let launch = dir.appendingPathComponent("launch.sh")
+        try "#!/bin/bash\nset -m\n'\(fakeCodex.path)'\n".write(to: launch, atomically: true, encoding: .utf8)
+        chmod(launch.path, 0o755)
+        let rollout = dir.appendingPathComponent("rollout-auth-switch.jsonl")
+
+        let ws = c.newWorkspace(select: false, program: launch.path)
+        defer { c.closeWorkspace(ws) }
+        guard let pane = ws.focusedPane else {
+            r.check("Codex auth-state fixture pane available", false)
+            return
+        }
+        let codexReady = await waitFor(5) { c.foregroundIsCodex(pane) }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func quotaLine(group: String, percent: Int, at time: Date, resetOffset: TimeInterval) -> String {
+            let ts = iso.string(from: time)
+            let reset = Int(Date().timeIntervalSince1970 + resetOffset)
+            return #"{"timestamp":"\#(ts)","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"\#(group)","primary":{"used_percent":\#(percent),"resets_at":\#(reset),"window_minutes":10080}}}}"# + "\n"
+        }
+
+        let initialTime = Date().addingTimeInterval(-1)
+        let meta = #"{"type":"session_meta","payload":{"id":"codex-auth-session"}}"# + "\n"
+        try Data((meta + quotaLine(group: "acct-old", percent: 29, at: initialTime, resetOffset: 7_200)).utf8).write(to: rollout)
+        pane.agentKind = .codex
+        pane.claudeSessionID = "codex-auth-session"
+        pane.hudCodexQuotaSince = initialTime.addingTimeInterval(-5)
+        pane.transcriptPath = rollout.path
+        _ = await c.loadTurns(pane)
+        let beforeAuth = store.display(for: pane).rateLimits?.sevenDay?.usedPercentage == 29
+
+        // Formal Controller Codex auth-state event (account sign-in required)
+        c.programStatus(pane, .init(state: .blocked, kind: "auth", app: "codex"))
+        let hiddenOnAuth = store.display(for: pane).rateLimits == nil
+
+        // Re-reading the same rollout without a post-auth report keeps quota hidden
+        _ = await c.loadTurns(pane)
+        let staysHiddenBeforeFreshReport = store.display(for: pane).rateLimits == nil
+
+        // Appending a fresh post-auth rollout report (with an earlier reset time than the old account) restores quota
+        let handle = try FileHandle(forWritingTo: rollout)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(quotaLine(group: "acct-new", percent: 61, at: Date().addingTimeInterval(2), resetOffset: 1_800).utf8))
+        _ = await c.loadTurns(pane)
+        let restoredAfterFreshReport = store.display(for: pane).rateLimits?.sevenDay?.usedPercentage == 61
+
+        r.check("Codex auth-state event hides old quota until a fresh rollout report arrives",
+                codexReady && beforeAuth && hiddenOnAuth && staysHiddenBeforeFreshReport && restoredAfterFreshReport,
+                "ready=\(codexReady) before=\(beforeAuth) hidden=\(hiddenOnAuth) stays=\(staysHiddenBeforeFreshReport) restored=\(restoredAfterFreshReport)")
+    } catch {
+        r.check("Codex auth-state quota fixture succeeded", false, String(describing: error))
+    }
 }

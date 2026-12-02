@@ -46,6 +46,21 @@ public enum StatusLineBridge {
         var inPipe: [Int32] = [-1, -1]
         guard pipe(&inPipe) == 0 else { return 1 }
 
+        // Arm forwarding before posix_spawn can create a separate group. Any signal received
+        // before the group is published is replayed as soon as we know where to send it.
+        let forwarders = installSignalForwarders ? SignalForwarders() : nil
+        defer { forwarders?.stop() }
+        guard !installSignalForwarders || forwarders != nil else {
+            close(inPipe[0])
+            close(inPipe[1])
+            return 1
+        }
+        if forwarders != nil, fcntl(inPipe[1], F_SETFL, O_NONBLOCK) == -1 {
+            close(inPipe[0])
+            close(inPipe[1])
+            return 1
+        }
+
         var childPID: pid_t = 0
         let spawnErr = spawnDownstream(
             downstream: downstream,
@@ -63,30 +78,14 @@ public enum StatusLineBridge {
             return 1
         }
 
-        let pgidState = PgidBox(pgid: childPID)
-        var sigSources: [DispatchSourceSignal] = []
-        if installSignalForwarders {
-            let q = DispatchQueue(label: "lmux.statusline.sig")
-            for sig in [SIGTERM, SIGINT] {
-                signal(sig, SIG_IGN)
-                let src = DispatchSource.makeSignalSource(signal: sig, queue: q)
-                src.setEventHandler {
-                    terminateProcessGroup(pgidState.get(), signal: sig)
-                }
-                src.resume()
-                sigSources.append(src)
-            }
-        }
-        defer {
-            for src in sigSources { src.cancel() }
-        }
-
+        forwarders?.state.publish(childPID)
         onSpawnedPGID?(childPID)
 
         let (telemetryBuf, oversized) = teeInput(
             stdinFD: stdinFD,
             childStdinFD: inPipe[1],
-            collectTelemetry: paneID != nil
+            collectTelemetry: paneID != nil,
+            cancellationFD: forwarders?.cancellationFD
         )
         close(inPipe[1])
 
@@ -110,7 +109,7 @@ public enum StatusLineBridge {
             rawStatus = 1 << 8
             break
         }
-        pgidState.clear()
+        forwarders?.state.finish()
 
         if let sendSem {
             _ = sendSem.wait(timeout: .now() + .milliseconds(20))
@@ -121,13 +120,110 @@ public enum StatusLineBridge {
 
     // MARK: Internals
 
-    private final class PgidBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value: pid_t
+    final class SignalForwardingState: @unchecked Sendable {
+        private enum Target {
+            case starting
+            case group(pid_t)
+            case finished
+        }
 
-        init(pgid: pid_t) { self.value = pgid }
-        func get() -> pid_t { lock.withLock { value } }
-        func clear() { lock.withLock { value = 0 } }
+        private let lock = NSLock()
+        private let send: @Sendable (pid_t, Int32) -> Void
+        private var cancellationWriter: Int32?
+        private var target = Target.starting
+        private var pending: Set<Int32> = []
+
+        init(send: @escaping @Sendable (pid_t, Int32) -> Void, cancellationWriter: Int32? = nil) {
+            self.send = send
+            self.cancellationWriter = cancellationWriter
+        }
+
+        func receive(_ sig: Int32) {
+            lock.withLock {
+                switch target {
+                case .starting: pending.insert(sig)
+                case .group(let pgid): send(pgid, sig)
+                case .finished: return
+                }
+                closeCancellationWriter()
+            }
+        }
+
+        func publish(_ pgid: pid_t) {
+            lock.withLock {
+                target = .group(pgid)
+                for sig in pending { send(pgid, sig) }
+                pending.removeAll()
+            }
+        }
+
+        func finish() {
+            lock.withLock {
+                target = .finished
+                pending.removeAll()
+                closeCancellationWriter()
+            }
+        }
+
+        private func closeCancellationWriter() {
+            if let cancellationWriter {
+                close(cancellationWriter)
+                self.cancellationWriter = nil
+            }
+        }
+    }
+
+    private final class SignalForwarders {
+        let state: SignalForwardingState
+        let cancellationFD: Int32
+        private var sources: [DispatchSourceSignal] = []
+        private var previousActions: [(signal: Int32, action: sigaction)] = []
+
+        init?() {
+            // The tee polls this read end. Closing the writer wakes it even with no stdin
+            // or when the child pipe has no free space.
+            var cancellationPipe: [Int32] = [-1, -1]
+            guard pipe(&cancellationPipe) == 0 else { return nil }
+            guard cancellationPipe.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) != -1 }) else {
+                for fd in cancellationPipe { close(fd) }
+                return nil
+            }
+            cancellationFD = cancellationPipe[0]
+            state = SignalForwardingState(send: StatusLineBridge.terminateProcessGroup, cancellationWriter: cancellationPipe[1])
+
+            let signals = [SIGTERM, SIGINT]
+            let queue = DispatchQueue(label: "lmux.statusline.sig")
+            let registered = DispatchGroup()
+            for sig in signals {
+                let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+                registered.enter()
+                source.setRegistrationHandler { registered.leave() }
+                source.setEventHandler { [state] in state.receive(sig) }
+                sources.append(source)
+                source.activate()
+            }
+            // Keep the original dispositions until the kernel is monitoring both signals.
+            registered.wait()
+
+            var ignore = sigaction()
+            ignore.__sigaction_u.__sa_handler = SIG_IGN
+            sigemptyset(&ignore.sa_mask)
+            for sig in signals {
+                var previous = sigaction()
+                guard sigaction(sig, &ignore, &previous) == 0 else {
+                    stop()
+                    return nil
+                }
+                previousActions.append((sig, previous))
+            }
+        }
+
+        func stop() {
+            state.finish()
+            close(cancellationFD)
+            for source in sources { source.cancel() }
+            for (sig, var previous) in previousActions { _ = sigaction(sig, &previous, nil) }
+        }
     }
 
     private static func spawnDownstream(
@@ -184,7 +280,8 @@ public enum StatusLineBridge {
     private static func teeInput(
         stdinFD: Int32,
         childStdinFD: Int32,
-        collectTelemetry: Bool
+        collectTelemetry: Bool,
+        cancellationFD: Int32?
     ) -> ([UInt8], Bool) {
         var telemetry: [UInt8] = []
         var oversized = !collectTelemetry
@@ -192,6 +289,7 @@ public enum StatusLineBridge {
         var buf = [UInt8](repeating: 0, count: 64 * 1024)
 
         while true {
+            guard waitForIO(stdinFD, events: Int16(POLLIN), cancellationFD: cancellationFD) else { return ([], true) }
             let n = buf.withUnsafeMutableBytes { read(stdinFD, $0.baseAddress, $0.count) }
             if n > 0 {
                 if !oversized {
@@ -205,9 +303,13 @@ public enum StatusLineBridge {
                 if !childBroken {
                     var written = 0
                     while written < n {
+                        guard waitForIO(childStdinFD, events: Int16(POLLOUT), cancellationFD: cancellationFD) else {
+                            return ([], true)
+                        }
                         let w = buf.withUnsafeBytes { write(childStdinFD, $0.baseAddress! + written, n - written) }
                         if w > 0 { written += w; continue }
                         if w < 0, errno == EINTR { continue }
+                        if w < 0, errno == EAGAIN, cancellationFD != nil { continue }
                         childBroken = true
                         break
                     }
@@ -218,6 +320,20 @@ public enum StatusLineBridge {
             break
         }
         return (telemetry, oversized)
+    }
+
+    private static func waitForIO(_ fd: Int32, events: Int16, cancellationFD: Int32?) -> Bool {
+        guard let cancellationFD else { return true }
+        var descriptors = [
+            pollfd(fd: cancellationFD, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: fd, events: events, revents: 0),
+        ]
+        while true {
+            let result = poll(&descriptors, 2, -1)
+            if result > 0 { return descriptors[0].revents == 0 }
+            if result < 0, errno == EINTR { continue }
+            return false
+        }
     }
 
     private static func readAll(stdinFD: Int32, collectTelemetry: Bool) -> ([UInt8], Bool) {

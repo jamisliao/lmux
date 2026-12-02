@@ -1282,14 +1282,30 @@ func runLiquidGlassTelemetry() async -> Int32 {
     await flushTranscripts()
     let clearDroppedTitleWrite = store.display(for: pane).contextUsedTokens == 0
 
+    let freshTranscript = fm.temporaryDirectory.appendingPathComponent("live-telemetry-new-session-\(UUID().uuidString).jsonl")
+    defer { try? fm.removeItem(at: freshTranscript) }
+    let freshLine = jsonlLine3.replacingOccurrences(of: #""input_tokens":4200"#, with: #""input_tokens":310"#)
+    do {
+        try freshLine.write(to: freshTranscript, atomically: true, encoding: .utf8)
+    } catch {
+        r.check("replacement session transcript fixture is writable", false, String(describing: error))
+    }
     pane.hover.loadedPath = nil
     pane.hover.stamp = nil
-    c.refreshTurns(pane)
-    let freshStart2 = try! HookEvent(paneID: pane.id, payload: ["hook_event_name": "SessionStart", "session_id": "sess-fresh-clear-2", "source": "startup"])
+    var oldRefreshPublished: Bool?
+    c.refreshTurns(pane) {
+        oldRefreshPublished = store.display(for: pane).contextUsedTokens == 4200
+    }
+    let freshStart2 = try! HookEvent(paneID: pane.id, payload: [
+        "hook_event_name": "SessionStart", "session_id": "sess-fresh-clear-2", "source": "startup",
+        "transcript_path": freshTranscript.path
+    ])
     c.handleHook(freshStart2)
-    await flushTranscripts()
-    _ = await waitFor(8) { !pane.hover.loading }
-    let sessionStartDroppedRefresh = store.display(for: pane).contextUsedTokens == 0
+    let replacementLoaded = await waitFor(8) {
+        oldRefreshPublished != nil && !pane.hover.loading && pane.hover.loadedPath == freshTranscript.path
+    }
+    let sessionStartDroppedRefresh = replacementLoaded && oldRefreshPublished == false
+        && store.display(for: pane).contextUsedTokens == 310
 
     pane.transcriptPath = liveTranscript3.path
     pane.hover.loadedPath = nil
@@ -1312,15 +1328,19 @@ func runLiquidGlassTelemetry() async -> Int32 {
     pane.transcriptPath = liveTranscript3.path
     pane.hover.loadedPath = nil
     pane.hover.stamp = nil
-    let inFlightLoadTurns = Task { _ = await c.loadTurns(pane) }
-    await Task.yield()
-    c.clearStatus(pane)
-    releaseQueue.signal()
-    await inFlightLoadTurns.value
+    let clearDuringLoad = Task { @MainActor in
+        c.clearStatus(pane)
+        releaseQueue.signal()
+    }
+    // This task captures the epoch on MainActor before suspending for the blocked read.
+    _ = await c.loadTurns(pane)
+    await clearDuringLoad.value
     let loadTurnsDroppedStaleWrite = store.display(for: pane).contextUsedTokens == 0
 
     r.check("clearStatus, SessionStart, and resetAfterClaude cancel telemetryWork and drop stale in-flight snapshot writes",
-            hadPendingWork && clearedPendingWork && clearDroppedTitleWrite && sessionStartDroppedRefresh && resetDroppedRefresh && loadTurnsDroppedStaleWrite)
+            hadPendingWork && clearedPendingWork && clearDroppedTitleWrite && sessionStartDroppedRefresh && resetDroppedRefresh && loadTurnsDroppedStaleWrite,
+            "scheduled=\(hadPendingWork) cancelled=\(clearedPendingWork) title=\(clearDroppedTitleWrite) "
+                + "start=\(sessionStartDroppedRefresh) reset=\(resetDroppedRefresh) load=\(loadTurnsDroppedStaleWrite)")
 
     // F9: concurrent refreshTurns while pane.hover.loading == true queues non-vacuous needsReload & drains all pendingThens
     let concurrentFile = fm.temporaryDirectory.appendingPathComponent("concurrent-turns-\(UUID().uuidString).jsonl")

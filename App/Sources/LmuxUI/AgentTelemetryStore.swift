@@ -51,6 +51,37 @@ public struct PaneTelemetryDisplay: Equatable {
         self.agentKind = agentKind
         self.rateLimits = rateLimits
     }
+
+    var isTimingActivity: Bool {
+        activityStartedAt != nil && activityEndedAt == nil
+    }
+
+    func activityElapsed(at now: Date) -> TimeInterval? {
+        guard let start = activityStartedAt else { return nil }
+        if let end = activityEndedAt { return max(0, end.timeIntervalSince(start)) }
+        return isTimingActivity ? max(0, now.timeIntervalSince(start)) : nil
+    }
+
+    var quotaProduct: AgentQuotaProduct? {
+        switch agentKind {
+        case .claude: return .claude
+        case .codex: return .codex
+        case .agy: return .agy
+        case nil: return nil
+        }
+    }
+
+    func nextQuotaExpiry(at now: Date) -> Date? {
+        guard let product = quotaProduct, product != .agy, let limits = rateLimits else { return nil }
+        return AgentQuotaRow.rows(for: product, limits: limits, now: now)
+            .compactMap { row in
+                switch row.period {
+                case .fiveHour: return limits.fiveHour?.resetsAt
+                case .sevenDay: return limits.sevenDay?.resetsAt
+                }
+            }
+            .max()
+    }
 }
 
 @MainActor @Observable
@@ -74,26 +105,29 @@ public final class AgentTelemetryStore {
 
     private var snapshotsByPane: [String: AgentTelemetrySnapshot] = [:]
     private var statusLineByPane: [String: StatusLineReport] = [:]
+    @ObservationIgnored private var codexQuotaReadByPane: [String: Int] = [:]
     let quotaStore = AgentQuotaStore()
 
     public init() {}
 
     public func display(for pane: Pane?) -> PaneTelemetryDisplay {
         guard let pane else { return PaneTelemetryDisplay() }
-        let snap = snapshotsByPane[pane.id] ?? AgentTelemetrySnapshot()
-        let report = pane.agentKind == .claude && pane.codexReport == nil
-            ? statusLineByPane[pane.id] : nil
+        let agentKind: AgentKind = pane.codexReport == nil ? pane.agentKind : .codex
+        let matchesHookProvider = agentKind == pane.agentKind
+        let snap = (matchesHookProvider ? snapshotsByPane[pane.id] : nil) ?? AgentTelemetrySnapshot()
+        let report = agentKind == .claude ? statusLineByPane[pane.id] : nil
         let statusLine = report?.telemetry.sessionID == pane.claudeSessionID ? report : nil
         let official = statusLine?.telemetry
-        let toolStream = pane.agent.toolStream
+        let toolStream = matchesHookProvider ? pane.agent.toolStream : ToolCallStream()
         let hasLiveAgent = official != nil || pane.agent.state != .idle || pane.runsClaude || pane.codexReport != nil
         let fallbackLabel: String
-        switch pane.agentKind {
+        switch agentKind {
         case .claude: fallbackLabel = "claude"
         case .codex: fallbackLabel = "codex"
         case .agy: fallbackLabel = "antigravity"
         }
-        let model = official?.modelDisplayName ?? snap.model ?? pane.hookModel ?? (hasLiveAgent ? fallbackLabel : nil)
+        let hookModel = matchesHookProvider ? pane.hookModel : nil
+        let model = official?.modelDisplayName ?? snap.model ?? hookModel ?? (hasLiveAgent ? fallbackLabel : nil)
         let transcriptLimit = snap.model != nil || snap.hasReportedContextLimit
             ? snap.contextLimitTokens : ModelPricing.contextLimit(for: model)
         let contextLimit = official?.contextLimitTokens ?? transcriptLimit
@@ -102,10 +136,10 @@ public final class AgentTelemetryStore {
         let contextPercent = official?.contextPercent ?? derivedPercent
         let turns = max(snap.turnCount, toolStream.turnCount)
         let isActive = hasLiveAgent
-        let cachedLimits = quotaStore.limits(paneID: pane.id, provider: pane.agentKind, sessionID: pane.claudeSessionID)
+        let cachedLimits = quotaStore.limits(paneID: pane.id, provider: agentKind, sessionID: pane.claudeSessionID)
         let rateLimits: AccountRateLimits?
-        switch pane.agentKind {
-        case .claude: rateLimits = pane.codexReport == nil ? cachedLimits : nil
+        switch agentKind {
+        case .claude: rateLimits = cachedLimits
         case .codex: rateLimits = cachedLimits.flatMap { $0.updatedAt > pane.hudCodexQuotaSince ? $0 : nil }
         case .agy: rateLimits = nil
         }
@@ -123,11 +157,13 @@ public final class AgentTelemetryStore {
             toolCalls: toolStream.entries,
             isActiveAgent: isActive,
             agentDisplay: pane.display,
-            agentKind: pane.agentKind,
+            agentKind: agentKind,
             rateLimits: rateLimits
         )
-        display.subagentActivities = pane.agent.subagentActivities
-        display.runningSubagentCount = pane.agent.runningSubagentCountForHUD
+        if matchesHookProvider {
+            display.subagentActivities = pane.agent.subagentActivities
+            display.runningSubagentCount = pane.agent.runningSubagentCountForHUD
+        }
         display.activityStartedAt = pane.hudActivityStartedAt
         display.activityEndedAt = pane.hudActivityEndedAt
         return display
@@ -140,6 +176,7 @@ public final class AgentTelemetryStore {
     public func clear(paneID: String) {
         snapshotsByPane.removeValue(forKey: paneID)
         statusLineByPane.removeValue(forKey: paneID)
+        codexQuotaReadByPane.removeValue(forKey: paneID)
         quotaStore.bind(paneID: paneID, to: nil)
     }
 
@@ -164,22 +201,30 @@ public final class AgentTelemetryStore {
         return true
     }
 
-    func recordCodexQuota(_ report: CodexRollout.WeeklyQuotaReport, ambiguous: Bool, for pane: Pane, generation: UInt64) {
-        guard pane.agentKind == .codex, report.sessionID == pane.claudeSessionID,
-              report.reportedAt > pane.hudCodexQuotaSince else { return }
-        let seconds = report.reportedAt.timeIntervalSince1970
-        guard seconds > 0, seconds < 4_102_444_800 else { return }
-        let reportedAtNanos = UInt64(seconds * 1_000_000_000)
-        let binding = AgentQuotaBinding(provider: .codex, sessionID: report.sessionID, generation: generation)
-        quotaStore.bind(paneID: pane.id, to: binding)
-        guard !ambiguous else {
-            quotaStore.discardSessionReport(paneID: pane.id, binding: binding, through: reportedAtNanos)
+    func recordCodexQuota(_ report: CodexRollout.WeeklyQuotaReport?, sessionID: String, read: Int,
+                          ambiguous: Bool, for pane: Pane, generation: UInt64) {
+        guard pane.agentKind == .codex, sessionID == pane.claudeSessionID,
+              read > codexQuotaReadByPane[pane.id, default: 0] else { return }
+        codexQuotaReadByPane[pane.id] = read
+        let reportedAtNanos = report.flatMap { report -> UInt64? in
+            let seconds = report.reportedAt.timeIntervalSince1970
+            guard report.sessionID == sessionID, report.reportedAt > pane.hudCodexQuotaSince,
+                  seconds > 0, seconds < 4_102_444_800 else { return nil }
+            return UInt64(seconds * 1_000_000_000)
+        }
+        let binding = AgentQuotaBinding(provider: .codex, sessionID: sessionID, generation: generation)
+        if ambiguous {
+            quotaStore.bind(paneID: pane.id, to: binding)
+            quotaStore.discardSessionReport(paneID: pane.id, binding: binding, through: reportedAtNanos ?? 0,
+                                            tieBreaker: report?.byteOffset, fromLatestRead: true)
             return
         }
+        guard let report, let reportedAtNanos else { return }
+        quotaStore.bind(paneID: pane.id, to: binding)
         quotaStore.record(
             AccountRateLimits(sevenDay: .init(usedPercentage: report.usedPercentage, resetsAt: report.resetsAt),
                               updatedAt: report.reportedAt),
-            paneID: pane.id, binding: binding, reportedAtNanos: reportedAtNanos
+            paneID: pane.id, binding: binding, reportedAtNanos: reportedAtNanos, tieBreaker: report.byteOffset
         )
     }
 

@@ -892,21 +892,23 @@ func runMain() async -> Int32 {
                 String(decoding: after, as: UTF8.self).debugDescription)
         r.check("real ~/.claude/settings.json untouched (not the path used)",
                 tmp.path != HookInstaller.defaultSettingsPath(environment: ["HOME": NSHomeDirectory()]))
-        // The sheet was up while settings.json changed: the confirmed install is planned again from
-        // the file as it is now, so the edit made meanwhile is kept.
+        // A confirmed preview authorizes only the displayed settings edit.
         let shown = try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: hookBin)
         let editedMeanwhile = original.replacingOccurrences(of: "\"model\": \"opus\"", with: "\"model\": \"sonnet\"")
         try Data(editedMeanwhile.utf8).write(to: tmp)
-        let applyErr = c.applyHooksChange(shown, install: true)
+        let applyErr = c.applyHooksChange(shown)
         let afterEdit = (try? String(contentsOf: tmp, encoding: .utf8)) ?? ""
-        r.check("settings.json edited while the sheet was up: re-planned, the edit kept, hooks installed",
-                applyErr == nil && afterEdit.contains("\"model\": \"sonnet\"") && HooksSetup.isInstalled(settingsPath: tmp.path)
-                    && c.actionLog.contains { $0.hasPrefix("hooks:") && $0.contains("planned again") }, "\(String(describing: applyErr))")
+        r.check("settings.json edited while the sheet was up: stale preview rejected, file untouched",
+                (applyErr as? HookInstaller.InstallError) == .changedSincePlanned(tmp.path) && afterEdit == editedMeanwhile,
+                "\(String(describing: applyErr))")
+        let fresh = try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: hookBin)
+        r.check("confirming a fresh preview applies the hooks", c.applyHooksChange(fresh) == nil
+                && HooksSetup.isInstalled(settingsPath: tmp.path))
         try HooksSetup.apply(try HooksSetup.planUninstall(settingsPath: tmp.path))
         // …and a failure is reported (the sheet shows it), nothing written.
         let shown2 = try HooksSetup.planInstall(settingsPath: tmp.path, hookBinary: hookBin)
         try Data("[]".utf8).write(to: tmp)
-        let applyErr2 = c.applyHooksChange(shown2, install: true)
+        let applyErr2 = c.applyHooksChange(shown2)
         r.check("…a change that can't be applied returns its error (shown in an alert), file untouched",
                 applyErr2 != nil && (try? String(contentsOf: tmp, encoding: .utf8)) == "[]", "\(String(describing: applyErr2))")
         try Data(original.utf8).write(to: tmp)
@@ -921,6 +923,16 @@ func runMain() async -> Int32 {
                     && HooksSetup.isInstalled(settingsPath: tmp.path))
         try HooksSetup.apply(try HooksSetup.planUninstall(settingsPath: tmp.path))
         r.check("…and settings without lmux hooks are never stale", !HooksSetup.installedHookIsStale(settingsPath: tmp.path, hookBinary: hookBin))
+
+        let originalStatusLine = #"{"statusLine":{"type":"command","command":"echo original"}}"#
+        let editedStatusLine = #"{"statusLine":{"type":"command","command":"echo replacement"}}"#
+        try Data(originalStatusLine.utf8).write(to: tmp)
+        let statusLinePreview = try HooksSetup.planStatusLineInstall(settingsPath: tmp.path, hookBinary: hookBin)
+        try Data(editedStatusLine.utf8).write(to: tmp)
+        let statusLineError = c.applyHooksChange(statusLinePreview, statusLine: true)
+        r.check("changing the statusLine command while the preview is open requires fresh consent",
+                (statusLineError as? HookInstaller.InstallError) == .changedSincePlanned(tmp.path)
+                    && (try? String(contentsOf: tmp, encoding: .utf8)) == editedStatusLine)
     } catch {
         r.check("installer", false, "\(error)")
     }

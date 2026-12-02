@@ -164,6 +164,8 @@ public enum HookClient {
         return out
     }
 
+    private static let maxStatusLineContainerDepth = 32
+
     /// Wraps raw Claude Code `statusLine` JSON stdin into one wire line (`{"type":"statusline",...}\n`).
     /// Strictly validates that `payload` is a single well-formed JSON object to prevent envelope key injection.
     /// Process origin omits `environment` (`penv`) since statusline updates never trigger session replay.
@@ -174,7 +176,7 @@ public enum HookClient {
         while let l = body.last, l == 0x20 || l == 0x0A || l == 0x0D || l == 0x09 { body.removeLast() }
         guard let first = body.firstIndex(where: { !($0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09) }) else { return nil }
         let slice = Array(body[first...])
-        guard let span = try? JSONText.parse(slice), span.kind == .object,
+        guard let span = try? JSONText.parse(slice, maxContainerDepth: maxStatusLineContainerDepth), span.kind == .object,
               (try? JSONSerialization.jsonObject(with: Data(slice))) is [String: Any] else { return nil }
 
         var out: [UInt8] = []

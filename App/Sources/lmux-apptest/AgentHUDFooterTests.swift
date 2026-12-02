@@ -45,6 +45,11 @@ func checkAgentHUDFooterLayout(_ report: Report) {
     report.check("HUD footer freezes elapsed on completion and displays the expired quota explicitly",
                  completed.elapsedText == expired.elapsedText && expired.runningSubagentCount == 1
                  && expired.quotaText?.contains("等待更新") == true && expired.quotaText?.contains("71%") == true)
+
+    telemetry.agentDisplay = .idle
+    let interrupted = WindowFooterView.presentation(telemetry: telemetry, git: nil, now: start.addingTimeInterval(45))
+    report.check("HUD footer and Trace agree on idle after interrupt while a session remains bound",
+                 interrupted.agentState == telemetry.agentDisplay && interrupted.elapsedText == completed.elapsedText)
 }
 
 // @feature: agent-hud.feature

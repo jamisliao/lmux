@@ -39,6 +39,8 @@ public final class CodexRollout: @unchecked Sendable {
     }
 
     public let url: URL
+    /// Quota starts at the pane's binding or invalidation boundary. Earlier records still build turns.
+    public let weeklyQuotaAfter: Date?
     public private(set) var meta = Meta()
     /// Codex's own title for the session (`thread_name_updated`), if this file has one.
     public private(set) var threadName: String?
@@ -50,7 +52,7 @@ public final class CodexRollout: @unchecked Sendable {
     public private(set) var bytesParsed = 0
     public private(set) var fullReads = 0
 
-    private var acc = Accumulator(keepText: false)
+    private var acc: Accumulator
     private var indexedBytes = 0
     private var inode = 0
     private var tailFP = Data()
@@ -60,7 +62,11 @@ public final class CodexRollout: @unchecked Sendable {
     /// The read stopped inside such a line: the next one drops the rest of it, up to its newline.
     private var skippingLine = false
 
-    public init(url: URL) { self.url = url }
+    public init(url: URL, weeklyQuotaAfter: Date? = nil) {
+        self.url = url
+        self.weeklyQuotaAfter = weeklyQuotaAfter
+        acc = Accumulator(keepText: false, weeklyQuotaAfter: weeklyQuotaAfter)
+    }
 
     /// A rollout's path (`…/sessions/YYYY/MM/DD/rollout-….jsonl`), not a Claude transcript.
     public static func isRollout(_ path: String) -> Bool {
@@ -90,7 +96,7 @@ public final class CodexRollout: @unchecked Sendable {
             appendOnly = (try h.read(upToCount: indexedBytes - start) ?? Data()) == tailFP
         }
         if !appendOnly {
-            acc = Accumulator(keepText: false)
+            acc = Accumulator(keepText: false, weeklyQuotaAfter: weeklyQuotaAfter)
             meta = Meta()
             threadName = nil
             indexedBytes = 0
@@ -135,8 +141,9 @@ public final class CodexRollout: @unchecked Sendable {
         threadName = acc.threadName
         turns = acc.indexTurns()
         telemetry = acc.telemetry
-        weeklyQuota = acc.weeklyQuota
         weeklyQuotaAmbiguityAt = acc.weeklyQuotaAmbiguityAt
+        // The App uses the report's sequence to clear the current binding when the group is ambiguous.
+        weeklyQuota = weeklyQuotaAmbiguityAt == nil ? acc.weeklyQuota : acc.latestWeeklyReportByTime
         return true
     }
 
@@ -273,6 +280,9 @@ public final class CodexRollout: @unchecked Sendable {
         var firstTimestamp: Date?
         var lastTimestamp: Date?
         var weeklyQuota: WeeklyQuotaReport?
+        let weeklyQuotaAfter: Date?
+        var latestWeeklyReset: Date?
+        var latestWeeklyReportByTime: WeeklyQuotaReport?
         var otherWeeklyGroupAt: Date?
         var ambiguousWeeklyWindowsAt: Date?
         var weeklyQuotaAmbiguityAt: Date? { [otherWeeklyGroupAt, ambiguousWeeklyWindowsAt].compactMap { $0 }.max() }
@@ -281,8 +291,12 @@ public final class CodexRollout: @unchecked Sendable {
             f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             return f
         }()
+        nonisolated(unsafe) static let isoWholeSeconds = ISO8601DateFormatter()
 
-        init(keepText: Bool) { self.keepText = keepText }
+        init(keepText: Bool, weeklyQuotaAfter: Date? = nil) {
+            self.keepText = keepText
+            self.weeklyQuotaAfter = weeklyQuotaAfter
+        }
 
         mutating func consumeLines(_ data: Data, at base: Int) {
             var start = data.startIndex
@@ -311,7 +325,7 @@ public final class CodexRollout: @unchecked Sendable {
 
         mutating func consume(_ o: [String: Any], _ range: Range<Int>) {
             let ts = o["timestamp"] as? String
-            let eventTime = ts.flatMap { Self.iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
+            let eventTime = ts.flatMap { Self.iso.date(from: $0) ?? Self.isoWholeSeconds.date(from: $0) }
             if let d = eventTime {
                 if firstTimestamp == nil { firstTimestamp = d }
                 lastTimestamp = d
@@ -396,6 +410,7 @@ public final class CodexRollout: @unchecked Sendable {
 
         private mutating func recordWeeklyQuota(_ limits: [String: Any], at time: Date, offset: Int) {
             guard let session = meta.id, !session.isEmpty,
+                  weeklyQuotaAfter.map({ time > $0 }) ?? true,
                   let group = limits["limit_id"] as? String, !group.isEmpty, group.utf8.count <= 256 else { return }
             let windows = ["primary", "secondary"].compactMap { limits[$0] as? [String: Any] }
                 .filter { Self.number($0["window_minutes"]) == 10_080 }
@@ -413,14 +428,23 @@ public final class CodexRollout: @unchecked Sendable {
                 return
             }
             guard let report = windows.first else { return }
+            if latestWeeklyReportByTime.map({ $0.reportedAt <= time }) ?? true {
+                latestWeeklyReportByTime = report
+            }
             if let previous = weeklyQuota {
                 if previous.groupID != group {
                     let other = min(previous.reportedAt, time)
                     otherWeeklyGroupAt = max(otherWeeklyGroupAt ?? other, other)
+                    guard previous.reportedAt <= time else { return }
+                    latestWeeklyReset = nil
+                } else if let reset = report.resetsAt, let latestWeeklyReset, reset != latestWeeklyReset {
+                    guard reset > latestWeeklyReset else { return }
+                } else {
+                    guard previous.reportedAt <= time else { return }
                 }
-                guard previous.reportedAt <= time else { return }
             }
             weeklyQuota = report
+            latestWeeklyReset = report.resetsAt ?? latestWeeklyReset
         }
 
         private static func number(_ value: Any?) -> Double? {

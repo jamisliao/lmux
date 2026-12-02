@@ -330,13 +330,13 @@ public struct InspectorContainerView: View {
             },
             traceContent: {
                 let display = model.telemetryStore?.display(for: model.hudPane) ?? PaneTelemetryDisplay()
+                let now = hudClock?.now ?? Date()
                 let demand = AgentHUDClock.Demand(
-                    isTimingActivity: (display.activityStartedAt != nil && display.activityEndedAt == nil)
+                    isTimingActivity: display.isTimingActivity
                         || display.subagentActivities.contains { $0.isRunning && $0.startedAt != nil },
-                    expiresAt: [display.rateLimits?.fiveHour?.resetsAt, display.rateLimits?.sevenDay?.resetsAt]
-                        .compactMap { $0 }.max()
+                    expiresAt: display.nextQuotaExpiry(at: now)
                 )
-                InspectorTraceView(display: display, now: hudClock?.now ?? Date())
+                InspectorTraceView(display: display, now: now)
                     .onChange(of: demand, initial: true) { _, newDemand in hudClock?.setDemand(newDemand, for: .trace) }
                     .onDisappear { hudClock?.setDemand(.init(), for: .trace) }
             },

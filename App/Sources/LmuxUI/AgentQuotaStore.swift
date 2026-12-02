@@ -23,7 +23,10 @@ final class AgentQuotaStore {
 
     private struct Report {
         var latestNanos: UInt64
+        var latestTieBreaker: Int?
         var limits: AccountRateLimits?
+        var fiveHourReset: Date?
+        var sevenDayReset: Date?
     }
 
     private var bindings: [String: AgentQuotaBinding] = [:]
@@ -51,28 +54,65 @@ final class AgentQuotaStore {
         _ limits: AccountRateLimits,
         paneID: String,
         binding: AgentQuotaBinding,
-        reportedAtNanos: UInt64
+        reportedAtNanos: UInt64,
+        tieBreaker: Int? = nil
     ) -> Bool {
         guard bindings[paneID] == binding,
-              let location = Self.location(for: binding, paneID: paneID),
-              reportedAtNanos > (reports[location]?.latestNanos ?? 0) else { return false }
-        let previous = reports[location]?.limits
-        let fiveHour = Self.accept(limits.fiveHour, after: previous?.fiveHour)
-        let sevenDay = Self.accept(limits.sevenDay, after: previous?.sevenDay)
+              let location = Self.location(for: binding, paneID: paneID) else { return false }
+        let previous = reports[location]
+        // A Codex rollout can append an explicitly newer window out of emission order.
+        let advancesCodexWindow: Bool
+        if binding.provider == .codex, previous?.limits != nil,
+           let reset = limits.sevenDay?.resetsAt, let previousReset = previous?.sevenDayReset {
+            advancesCodexWindow = reset > previousReset
+        } else {
+            advancesCodexWindow = false
+        }
+        guard advancesCodexWindow || Self.isNewer(reportedAtNanos, tieBreaker: tieBreaker, than: previous)
+        else { return false }
+        let fiveHour = Self.accept(limits.fiveHour, after: previous?.fiveHourReset)
+        let sevenDay = Self.accept(limits.sevenDay, after: previous?.sevenDayReset)
         guard fiveHour != nil || sevenDay != nil else { return false }
-        reports[location] = Report(latestNanos: reportedAtNanos, limits: AccountRateLimits(
-            fiveHour: fiveHour ?? previous?.fiveHour,
-            sevenDay: sevenDay ?? previous?.sevenDay,
+        reports[location] = Report(latestNanos: reportedAtNanos, latestTieBreaker: tieBreaker, limits: AccountRateLimits(
+            fiveHour: fiveHour ?? previous?.limits?.fiveHour,
+            sevenDay: sevenDay ?? previous?.limits?.sevenDay,
             updatedAt: limits.updatedAt
-        ))
+        ), fiveHourReset: fiveHour?.resetsAt ?? previous?.fiveHourReset,
+           sevenDayReset: sevenDay?.resetsAt ?? previous?.sevenDayReset)
         return true
     }
 
-    func discardSessionReport(paneID: String, binding: AgentQuotaBinding, through reportedAtNanos: UInt64) {
+    func discardSessionReport(
+        paneID: String,
+        binding: AgentQuotaBinding,
+        through reportedAtNanos: UInt64,
+        tieBreaker: Int? = nil,
+        fromLatestRead: Bool = false
+    ) {
         guard binding.identity == .sessionOnly, bindings[paneID] == binding else { return }
         let location = Location.pane(paneID)
-        guard reportedAtNanos >= (reports[location]?.latestNanos ?? 0) else { return }
-        reports[location] = Report(latestNanos: reportedAtNanos, limits: nil)
+        let previous = reports[location]
+        let atLeastAsRecent = Self.isAtLeast(reportedAtNanos, tieBreaker: tieBreaker, than: previous)
+        guard atLeastAsRecent || fromLatestRead else { return }
+        // A rewritten file may prove ambiguity after removing the report already in the cache.
+        // Clear the display and keep the original record's replay boundary.
+        reports[location] = Report(latestNanos: atLeastAsRecent ? reportedAtNanos : previous?.latestNanos ?? 0,
+                                   latestTieBreaker: atLeastAsRecent ? tieBreaker : previous?.latestTieBreaker,
+                                   limits: nil, fiveHourReset: previous?.fiveHourReset, sevenDayReset: previous?.sevenDayReset)
+    }
+
+    private static func isNewer(_ nanos: UInt64, tieBreaker: Int?, than existing: Report?) -> Bool {
+        guard let existing else { return nanos > 0 }
+        if nanos != existing.latestNanos { return nanos > existing.latestNanos }
+        guard let tieBreaker, let previous = existing.latestTieBreaker else { return false }
+        return tieBreaker > previous
+    }
+
+    private static func isAtLeast(_ nanos: UInt64, tieBreaker: Int?, than existing: Report?) -> Bool {
+        guard let existing else { return true }
+        if nanos != existing.latestNanos { return nanos > existing.latestNanos }
+        guard let tieBreaker, let previous = existing.latestTieBreaker else { return true }
+        return tieBreaker >= previous
     }
 
     func limits(paneID: String, matching binding: AgentQuotaBinding) -> AccountRateLimits? {
@@ -96,9 +136,9 @@ final class AgentQuotaStore {
         }
     }
 
-    private static func accept(_ window: RateLimitWindowSnapshot?, after previous: RateLimitWindowSnapshot?) -> RateLimitWindowSnapshot? {
+    private static func accept(_ window: RateLimitWindowSnapshot?, after previousReset: Date?) -> RateLimitWindowSnapshot? {
         guard let window, window.usedPercentage != nil || window.resetsAt != nil else { return nil }
-        if let resetsAt = window.resetsAt, let previousReset = previous?.resetsAt, resetsAt < previousReset {
+        if let resetsAt = window.resetsAt, let previousReset, resetsAt < previousReset {
             return nil
         }
         return window

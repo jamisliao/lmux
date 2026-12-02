@@ -99,6 +99,26 @@ final class StatusLineInstallerTests: XCTestCase {
         XCTAssertNil(StatusLineInstaller.parseCommand(mismatchedHook))
     }
 
+    func testCommandAndInstallRequireAnAbsoluteHelperPath() {
+        for path in ["", "lmux-hook", "./lmux-hook", "bin/lmux-hook", "~/bin/lmux-hook"] {
+            XCTAssertThrowsError(try StatusLineInstaller.command(hookPath: path, downstream: nil))
+            XCTAssertThrowsError(try StatusLineInstaller.install(into: "{}", hookPath: path))
+        }
+    }
+
+    func testPreviouslyInstalledRelativeHelperIsStaleAndCanBeRemoved() throws {
+        let relativePath = "bin/lmux-hook"
+        let absolutePath = "/Applications/lmux.app/Contents/Resources/bin/lmux-hook"
+        let original = #"{"statusLine":{"type":"command","command":"cat","padding":2}}"#
+        let absolute = try StatusLineInstaller.install(into: original, hookPath: absolutePath)
+        let older = absolute.replacingOccurrences(of: absolutePath, with: relativePath)
+
+        XCTAssertEqual(try StatusLineInstaller.status(of: older, currentHookPath: relativePath),
+                       .stale(installedPath: relativePath, downstream: "cat"))
+        XCTAssertEqual(try StatusLineInstaller.uninstall(from: older), original)
+        XCTAssertEqual(try StatusLineInstaller.install(into: older, hookPath: absolutePath), absolute)
+    }
+
     func testRejectsDuplicateKeysAndNonCommandType() {
         let dupRoot = """
         {
@@ -136,45 +156,188 @@ final class StatusLineInstallerTests: XCTestCase {
         }
     }
 
-    func testShellWrapperFallbacksViaRealBinSh() throws {
+    func testShellWrapperSkipsExecutableHookWithoutPaneID() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-sl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sentinel = dir.appendingPathComponent("sentinel-hook")
+        let invoked = dir.appendingPathComponent("invoked").path
+        try """
+        #!/bin/sh
+        : > "$LMUX_TEST_INVOKED"
+        exit 90
+        """.write(to: sentinel, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sentinel.path)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: sentinel.path))
+
+        let skippedHook = try StatusLineInstaller.command(hookPath: sentinel.path, downstream: "cat")
+        let result = try runSh(skippedHook, stdin: #"{"ok":2}"#, env: ["PATH": "/bin:/usr/bin", "LMUX_TEST_INVOKED": invoked])
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout, #"{"ok":2}"#)
+        XCTAssertEqual(result.stderr, "")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: invoked))
+    }
+
+    func testShellWrapperFallsBackWhenHookIsMissing() throws {
         let missingHook = "/tmp/nonexistent-lmux-hook-\(UUID().uuidString)"
-
-        func runSh(_ script: String, stdin: String, env: [String: String]) throws -> (status: Int32, stdout: String, stderr: String) {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = ["-c", script]
-            p.environment = env
-            let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
-            p.standardInput = inPipe
-            p.standardOutput = outPipe
-            p.standardError = errPipe
-            try p.run()
-            inPipe.fileHandleForWriting.write(Data(stdin.utf8))
-            inPipe.fileHandleForWriting.closeFile()
-            let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            p.waitUntilExit()
-            return (p.terminationStatus, out, err)
-        }
-
+        let env = ["PATH": "/bin:/usr/bin", "LMUX_PANE_ID": "p1"]
         let withDownstream = try StatusLineInstaller.command(hookPath: missingHook, downstream: "cat")
-        // 1. Missing hook binary -> fallback to downstream with full stdin.
-        let r1 = try runSh(withDownstream, stdin: #"{"ok":1}"#, env: ["PATH": "/bin:/usr/bin", "LMUX_PANE_ID": "p1"])
-        XCTAssertEqual(r1.status, 0)
-        XCTAssertEqual(r1.stdout, #"{"ok":1}"#)
-        XCTAssertEqual(r1.stderr, "")
+        let result = try runSh(withDownstream, stdin: #"{"ok":1}"#, env: env)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout, #"{"ok":1}"#)
+        XCTAssertEqual(result.stderr, "")
 
-        // 2. Unset LMUX_PANE_ID -> short-circuit to downstream directly (even if hook executable existed).
-        let r2 = try runSh(withDownstream, stdin: #"{"ok":2}"#, env: ["PATH": "/bin:/usr/bin"])
-        XCTAssertEqual(r2.status, 0)
-        XCTAssertEqual(r2.stdout, #"{"ok":2}"#)
-        XCTAssertEqual(r2.stderr, "")
-
-        // 3. Missing hook binary & no downstream -> exit 0, empty stdout/stderr.
         let noDownstream = try StatusLineInstaller.command(hookPath: missingHook, downstream: nil)
-        let r3 = try runSh(noDownstream, stdin: "{}", env: ["PATH": "/bin:/usr/bin", "LMUX_PANE_ID": "p1"])
-        XCTAssertEqual(r3.status, 0)
-        XCTAssertEqual(r3.stdout, "")
-        XCTAssertEqual(r3.stderr, "")
+        let empty = try runSh(noDownstream, stdin: "{}", env: env)
+        XCTAssertEqual(empty.status, 0)
+        XCTAssertEqual(empty.stdout, "")
+        XCTAssertEqual(empty.stderr, "")
+    }
+
+    func testWrapperPreservesDownstreamAfterSamePathHookRollback() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-sl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let hook = dir.appendingPathComponent("lmux's hook")
+        try FileManager.default.copyItem(at: hookBinary(), to: hook)
+        let socketPath = tempSocketPath()
+        let telemetry = expectation(description: "supported hook sends telemetry")
+        let server = HookSocketServer(path: socketPath, onEvent: { _ in }, onStatusLine: { _ in telemetry.fulfill() })
+        try server.start()
+        defer { server.stop() }
+
+        let command = try StatusLineInstaller.command(hookPath: hook.path, downstream: "cat; exit 7")
+        let env = ["PATH": "/bin:/usr/bin", "LMUX_PANE_ID": "p1", "LMUX_SOCKET": socketPath]
+        let payload = #"{"session_id":"s1"}"#
+        let supported = try runSh(command, stdin: payload, env: env)
+        XCTAssertEqual(supported.status, 7)
+        XCTAssertEqual(supported.stdout, payload)
+        XCTAssertEqual(supported.stderr, "")
+        wait(for: [telemetry], timeout: 2)
+
+        // Older lmux-hook treats an unknown verb as a regular hook invocation and exits 0, silently.
+        try FileManager.default.removeItem(at: hook)
+        try "#!/bin/sh\nif [ -n \"$LMUX_PANE_ID\" ]; then cat >/dev/null; fi\nexit 0\n"
+            .write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        let rolledBack = try runSh(command, stdin: payload, env: env)
+        XCTAssertEqual(rolledBack.status, 7)
+        XCTAssertEqual(rolledBack.stdout, payload)
+        XCTAssertEqual(rolledBack.stderr, "")
+    }
+
+    func testBothPreviousWrapperFormatsCanBeUpgradedAtSamePathAndUninstalled() throws {
+        let path = "/Applications/lmux.app/Contents/Resources/bin/lmux-hook"
+        let original = #"{"statusLine":{"type":"command","command":"cat","padding":2}}"#
+        let legacy = #"[ -n "$LMUX_PANE_ID" ] && [ -x '\#(path)' ] && exec '\#(path)' statusline -- 'cat'; cat # lmux-statusline"#
+        let capabilityGuard = #" && [ "$(LMUX_PANE_ID= '\#(path)' statusline --capability </dev/null 2>/dev/null)" = 'lmux-statusline-v1' ]"#
+        let withCapability = legacy.replacingOccurrences(of: " ] && exec ", with: " ]\(capabilityGuard) && exec ")
+        for oldCommand in [legacy, withCapability] {
+            let settings = JSONValue.object([
+                .init("statusLine", .object([.init("type", .string("command")), .init("command", .string(oldCommand)),
+                                           .init("padding", .number("2"))]))
+            ]).render()
+            XCTAssertEqual(try StatusLineInstaller.status(of: settings, currentHookPath: path),
+                           .stale(installedPath: path, downstream: "cat"))
+            let upgraded = try StatusLineInstaller.install(into: settings, hookPath: path)
+            XCTAssertNotEqual(upgraded, settings)
+            XCTAssertEqual(try StatusLineInstaller.status(of: upgraded, currentHookPath: path),
+                           .installed(hookPath: path, downstream: "cat"))
+            XCTAssertEqual(try JSONValue.parse(StatusLineInstaller.uninstall(from: settings)), try JSONValue.parse(original))
+            XCTAssertEqual(try JSONValue.parse(StatusLineInstaller.uninstall(from: upgraded)), try JSONValue.parse(original))
+        }
+    }
+
+    func testFallbackMatchesFreshShellStateAndPreservesTrailingBackslash() throws {
+        let env = ["PATH": "/bin:/usr/bin"]
+        let path = "/tmp/nonexistent-lmux-hook-\(UUID().uuidString)"
+        for downstream in [
+            #"printf '<%s>\n' "$?" "$_" "$0"; cat; exit 17"#,
+            "printf '<%s>\\n' trailing\\"
+        ] {
+            let direct = try runSh(downstream, stdin: "payload\n", env: env)
+            let wrapper = try StatusLineInstaller.command(hookPath: path, downstream: downstream)
+            for fallbackEnvironment in [env, env.merging(["LMUX_PANE_ID": "p1"]) { _, pane in pane }] {
+                let fallback = try runSh(wrapper, stdin: "payload\n", env: fallbackEnvironment)
+                XCTAssertEqual(fallback.status, direct.status)
+                XCTAssertEqual(fallback.stdout, direct.stdout)
+                XCTAssertEqual(fallback.stderr, direct.stderr)
+            }
+        }
+    }
+
+    func testCLIStatusOmitsDownstreamButExplicitPreviewShowsIt() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-sl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settings = dir.appendingPathComponent("settings.json")
+        let sentinel = "synthetic_statusline_value_7c934"
+        let original = #"{"statusLine":{"type":"command","command":"printf '%s' '\#(sentinel)'"}}"#
+        try Data(original.utf8).write(to: settings)
+        let cli = try hookBinary()
+        let path = dir.appendingPathComponent("lmux-hook").path
+        let env = ["PATH": "/bin:/usr/bin"]
+        let base = ["--settings", settings.path, "--hook-path"]
+        let absent = try runProcess(cli, arguments: ["statusline-status"] + base + [path], env: env)
+        XCTAssertEqual(absent.status, 3)
+        XCTAssertTrue(absent.stdout.contains("status:   not installed"))
+        let preview = try runProcess(cli, arguments: ["statusline-install"] + base + [path, "--dry-run"], env: env)
+        XCTAssertEqual(preview.status, 0)
+        XCTAssertTrue(preview.stdout.contains(sentinel))
+        XCTAssertEqual(try Data(contentsOf: settings), Data(original.utf8))
+
+        let install = try runProcess(cli, arguments: ["statusline-install"] + base + [path], env: env)
+        XCTAssertEqual(install.status, 0)
+        for (statusLabel, currentPath, exitCode): (String, String, Int32) in [
+            ("installed", path, 0), ("stale", path + "-moved", 4)
+        ] {
+            let status = try runProcess(cli, arguments: ["statusline-status"] + base + [currentPath], env: env)
+            XCTAssertEqual(status.status, exitCode)
+            XCTAssertTrue(status.stdout.contains("status:   \(statusLabel)"))
+            XCTAssertTrue(status.stdout.contains("hook:     \(path)"))
+            XCTAssertFalse(status.stdout.contains(sentinel))
+            XCTAssertEqual(status.stderr, "")
+        }
+    }
+
+    func testStatusLineCLIRejectsRelativeHelperPaths() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-sl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settings = dir.appendingPathComponent("settings.json")
+        try Data("{}".utf8).write(to: settings)
+        let cli = try hookBinary()
+
+        for verb in ["statusline-install", "statusline-status"] {
+            let result = try runProcess(cli, arguments: [verb, "--settings", settings.path, "--hook-path", "bin/lmux-hook"],
+                                        env: ["PATH": "/bin:/usr/bin"])
+            XCTAssertEqual(result.status, 1)
+            XCTAssertTrue(result.stderr.contains("--hook-path must be an absolute path"))
+            XCTAssertEqual(try Data(contentsOf: settings), Data("{}".utf8))
+        }
+    }
+
+    private func runSh(_ script: String, stdin: String, env: [String: String]) throws -> (status: Int32, stdout: String, stderr: String) {
+        try runProcess(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], stdin: stdin, env: env)
+    }
+
+    private func runProcess(_ executable: URL, arguments: [String], stdin: String = "",
+                            env: [String: String]) throws -> (status: Int32, stdout: String, stderr: String) {
+        let p = Process()
+        p.executableURL = executable
+        p.arguments = arguments
+        p.environment = env
+        let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        try p.run()
+        signal(SIGPIPE, SIG_IGN)
+        try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
+        try inPipe.fileHandleForWriting.close()
+        let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        return (p.terminationStatus, out, err)
     }
 }

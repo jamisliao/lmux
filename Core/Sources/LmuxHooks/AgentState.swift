@@ -162,7 +162,10 @@ public struct PaneAgent: Sendable, Equatable {
         switch e.kind {
         case .sessionStart:
             // Auto-compact fires SessionStart(source: compact) mid-turn; keep state.
-            if e.source != "compact" { reset() }
+            if e.source != "compact" {
+                // With a session ID, the tracker already checked the child timestamps.
+                reset(finishSubagents: e.sessionID?.isEmpty ?? true)
+            }
         case .sessionEnd:
             reset()
         case .preInvocation:
@@ -380,17 +383,19 @@ public struct PaneAgent: Sendable, Equatable {
     /// Claude Code's turn was stopped with Esc / Ctrl+C: it sends no hook then, the app sees the
     /// interrupt marker in the transcript instead. Same as Codex's Interrupt: idle, no alert.
     @discardableResult
-    public mutating func userInterrupted() -> AgentTransition {
+    public mutating func userInterrupted(confirmedActiveTurn: Bool = false) -> AgentTransition {
         let from = state
         stateBeforeCompaction = nil
         // Paused, Claude sits at its prompt: the key stops none of the background subagents.
         if awaitingBackgroundSubagents { return AgentTransition(from: from, to: state, alert: nil, notify: nil) }
         switch state {
-        case .running, .needsInput:
+        case .idle where !confirmedActiveTurn:
+            break
+        case .done:
+            break
+        case .running, .needsInput, .idle:
             toolStream.finalizeRunning(as: .interrupted)
             clearSessionState()
-        case .idle, .done:
-            break
         }
         return AgentTransition(from: from, to: state, alert: nil, notify: nil)
     }
@@ -414,17 +419,17 @@ public struct PaneAgent: Sendable, Equatable {
         usageLimitZone = nil
     }
 
-    private mutating func reset() {
-        clearSessionState()
+    private mutating func reset(finishSubagents: Bool = true) {
+        clearSessionState(finishSubagents: finishSubagents)
         toolStream = ToolCallStream()
     }
 
-    private mutating func clearSessionState() {
+    private mutating func clearSessionState(finishSubagents: Bool = true) {
         state = .idle
         blockingAgent = nil
         stateBeforeCompaction = nil
         activeSubagents.removeAll()
-        subagentActivity.finishRunning()
+        if finishSubagents { subagentActivity.finishRunning() }
         awaitingBackgroundSubagents = false
         clearUsageLimit()
     }

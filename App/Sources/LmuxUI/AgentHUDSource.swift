@@ -102,8 +102,10 @@ extension LmuxController {
               let parentPath, parentPath == event.transcriptPath,
               let id = event.agentID, let child = event.subagentTranscriptPath,
               pane.agent.subagentActivities.contains(where: { $0.id == id && !$0.isRunning }) else { return }
-        pane.hudChildReads.formIntersection(pane.agent.subagentActivities.lazy.map(\.id))
-        guard pane.hudChildReads.insert(id).inserted else { return }
+        let activeIDs = Set(pane.agent.subagentActivities.lazy.map(\.id))
+        pane.hudChildReads = pane.hudChildReads.filter { activeIDs.contains($0.key) }
+        guard pane.hudChildReads[id] == nil else { return }
+        pane.hudChildReads[id] = .loading
         let generation = telemetryGeneration[pane.id, default: 0]
         let queue = transcripts.queue
         Task { [weak self, weak pane] in
@@ -114,10 +116,15 @@ extension LmuxController {
                     ))
                 }
             }
-            guard let self, let pane, let usage, self.pane(id: pane.id) === pane,
+            guard let self, let pane, self.pane(id: pane.id) === pane,
                   pane.agentKind == .claude, pane.claudeSessionID == session,
                   pane.transcriptPath == parentPath, self.telemetryGeneration[pane.id, default: 0] == generation
             else { return }
+            guard let usage else {
+                if pane.hudChildReads[id] == .loading { pane.hudChildReads.removeValue(forKey: id) }
+                return
+            }
+            pane.hudChildReads[id] = .loaded
             pane.agent.recordSubagentUsage(sessionID: session, id: id, inputTokens: usage.inputTokens,
                                            outputTokens: usage.outputTokens)
         }

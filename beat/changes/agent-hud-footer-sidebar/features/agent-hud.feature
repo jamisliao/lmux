@@ -20,7 +20,8 @@
   場景: 切換終端機 tab 時顯示對應的活動
     假設 兩個 **終端機 tab** 有不同的 agent 活動和工具記錄
     當 使用者切換到另一個 tab
-    那麼 **底部狀態列**與 **右側 Inspector** 顯示該 tab 的活動和記錄
+    那麼 **底部狀態列**顯示該 tab 的活動
+    而且 **右側 Inspector** 顯示該 tab 的活動和工具記錄
 
   @behavior @happy-path
   # @covered-by: App/Sources/lmux-apptest/AgentHUDTraceTests.swift

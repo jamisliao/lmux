@@ -53,6 +53,41 @@ import Testing
         #expect(completed.elapsed(at: Date(timeIntervalSince1970: 10)) == 1)
     }
 
+    @Test func delayedMatchingSessionStartKeepsLiveChildUntilItsStop() throws {
+        var agent = PaneAgent()
+        let childStart = try event("SubagentStart", at: 3, id: "child")
+        var startup = try event("SessionStart", at: 1)
+        startup.source = "startup"
+        agent.handle(childStart, focused: false)
+        agent.handle(startup, focused: false)
+        #expect(agent.runningSubagentCountForHUD == 1)
+
+        agent.handle(childStart, focused: false)
+        let running = try #require(agent.subagentActivities.first)
+        #expect(agent.subagentActivities.count == 1)
+        #expect(running.isRunning && running.elapsed(at: Date(timeIntervalSince1970: 5)) == 2)
+
+        agent.handle(try event("SubagentStop", at: 7, id: "child"), focused: false)
+        let stopped = try #require(agent.subagentActivities.first)
+        #expect(!stopped.isRunning && stopped.elapsed(at: Date(timeIntervalSince1970: 10)) == 4)
+    }
+
+    @Test func matchingSessionStartFinalizesOlderChildrenAndInterruptFinalizesNewerChildren() throws {
+        var agent = PaneAgent()
+        agent.handle(try event("SessionStart", at: 1), focused: false)
+        agent.handle(try event("SubagentStart", at: 2, id: "old"), focused: false)
+        agent.handle(try event("SubagentStart", at: 4, id: "new"), focused: false)
+        var resume = try event("SessionStart", at: 3)
+        resume.source = "resume"
+        agent.handle(resume, focused: false)
+        #expect(agent.subagentActivities.filter(\.isRunning).map(\.id) == ["new"])
+        #expect(agent.subagentActivities.first { $0.id == "old" }?.isRunning == false)
+
+        agent.handle(try event("Interrupt", at: 5), focused: false)
+        #expect(agent.subagentActivities.count == 2)
+        #expect(agent.runningSubagentCountForHUD == 0)
+    }
+
     @Test func stopBeforeStartAndStaleBackgroundListDoNotResurrectChild() throws {
         var agent = PaneAgent()
         agent.handle(try event("SessionStart", at: 1), focused: false)
@@ -114,6 +149,36 @@ import Testing
         agent.handle(try event("Stop", at: 150, running: ["new-child"]), focused: false)
         #expect(agent.subagentActivities.filter(\.isRunning).map(\.id) == ["new-child"])
         #expect(agent.subagentActivities.count == 17)
+    }
+
+    @Test func explicitStopCorrectsCompletionOrderBeforeEviction() throws {
+        var agent = PaneAgent()
+        agent.handle(try event("SessionStart", at: 1), focused: false)
+        agent.handle(try event("SubagentStart", at: 2, id: "a"), focused: false)
+        agent.handle(try event("SubagentStop", at: 20, id: "b"), focused: false)
+        agent.handle(try event("Stop", at: 100, running: []), focused: false)
+        #expect(agent.subagentActivities.map(\.id) == ["a", "b"])
+
+        agent.handle(try event("SubagentStop", at: 10, id: "a"), focused: false)
+        #expect(agent.subagentActivities.map(\.id) == ["b", "a"])
+        #expect(agent.subagentActivities.last?.endedAt == Date(timeIntervalSince1970: 10))
+
+        for index in 0..<15 {
+            agent.handle(try event("SubagentStop", at: UInt64(index) + 101, id: "finished-\(index)"), focused: false)
+        }
+        let retained = agent.subagentActivities.map(\.id)
+        #expect(retained.count == 16)
+        #expect(retained.last == "b")
+        #expect(!retained.contains("a"))
+
+        agent.handle(try event("SubagentStart", at: 2, id: "a"), focused: false)
+        agent.handle(try event("SubagentStop", at: 10, id: "a"), focused: false)
+        agent.handle(try event("Stop", at: 99, running: ["a"]), focused: false)
+        #expect(agent.subagentActivities.map(\.id) == retained)
+
+        agent.handle(try event("SubagentStop", at: 50, id: "delayed"), focused: false)
+        #expect(agent.subagentActivities.count == 16)
+        #expect(agent.subagentActivities.last?.id == "delayed")
     }
 
     @Test func readsDistinctChildTranscriptFieldOnlyOnSubagentStop() throws {

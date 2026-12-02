@@ -52,6 +52,36 @@ import Testing
         #expect(rollout.weeklyQuota == nil)
     }
 
+    @Test func weeklyQuotaCannotRewindAndStartsFreshAtTheBindingBoundary() throws {
+        let meta = #"{"type":"session_meta","payload":{"id":"fixture-session"}}"#
+        func quota(second: Int, used: Int, reset: Int? = nil) -> String {
+            let resetField = reset.map { ",\"resets_at\":\($0)" } ?? ""
+            return #"{"type":"event_msg","timestamp":"2026-02-01T10:00:0\#(second)Z","payload":{"type":"token_count","rate_limits":{"limit_id":"group","primary":{"used_percent":\#(used),"window_minutes":10080\#(resetField)}}}}"#
+        }
+        let url = try write([meta, quota(second: 1, used: 21, reset: 1_771_000_000),
+                             quota(second: 2, used: 32), quota(second: 3, used: 98, reset: 1_770_000_000)]
+            .joined(separator: "\n"))
+        let current = CodexRollout(url: url)
+        try current.update()
+        #expect(current.weeklyQuota?.usedPercentage == 32)
+        #expect(current.weeklyQuota?.resetsAt == nil)
+        #expect(try CodexRollout.parse(url).weeklyQuota == current.weeklyQuota)
+
+        let boundary = try #require(ISO8601DateFormatter().date(from: "2026-02-01T10:00:02Z"))
+        let rebound = CodexRollout(url: url, weeklyQuotaAfter: boundary)
+        try rebound.update()
+        #expect(rebound.weeklyQuota?.usedPercentage == 98)
+        #expect(rebound.weeklyQuota?.resetsAt == Date(timeIntervalSince1970: 1_770_000_000))
+
+        let reordered = try write([meta, quota(second: 3, used: 98, reset: 1_770_000_000),
+                                    quota(second: 1, used: 21, reset: 1_771_000_000),
+                                    quota(second: 2, used: 32)].joined(separator: "\n"))
+        let sameWindow = CodexRollout(url: reordered)
+        try sameWindow.update()
+        #expect(sameWindow.weeklyQuota?.usedPercentage == 32)
+        #expect(sameWindow.weeklyQuota?.resetsAt == nil)
+    }
+
     /// A Codex ≤ 0.12x rollout: `user_message` / `agent_message` events (commentary, then the
     /// final answer), `thread_name_updated`, injected context as `response_item`s, two turns.
     static let older = [

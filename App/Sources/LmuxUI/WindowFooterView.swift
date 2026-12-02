@@ -137,13 +137,7 @@ public struct WindowFooterView: View {
         telemetry: PaneTelemetryDisplay?, git: GitDiffSnapshot?, now: Date = Date()
     ) -> FooterPresentation {
         let model = telemetry?.model ?? "—"
-        let rawState = telemetry?.agentDisplay ?? .idle
-        let agentState: AgentDisplay
-        if case .idle = rawState, telemetry?.isActiveAgent == true, telemetry?.agentKind != .agy {
-            agentState = .running(nil)
-        } else {
-            agentState = rawState
-        }
+        let agentState = telemetry?.agentDisplay ?? .idle
         let statusText: String?
         switch agentState {
         case .needsInput(let detail):
@@ -198,9 +192,7 @@ public struct WindowFooterView: View {
         let addedText = isRepo ? "+\(added)\(git?.hasDeferredAdditions == true ? "…" : "")" : nil
         let deletedText = isRepo ? "-\(deleted)" : nil
         let changes = addedText.map { "\($0) -\(deleted)" } ?? "—"
-        let elapsed = telemetry?.activityStartedAt.map {
-            AgentHUDText.duration((telemetry?.activityEndedAt ?? now).timeIntervalSince($0))
-        } ?? (hasTelemetry ? "無資料" : nil)
+        let elapsed = telemetry?.activityElapsed(at: now).map(AgentHUDText.duration) ?? (hasTelemetry ? "無資料" : nil)
         let quota = quotaSummary(for: telemetry, now: now)
 
         return FooterPresentation(
@@ -221,7 +213,7 @@ public struct WindowFooterView: View {
             elapsedText: elapsed,
             runningSubagentCount: hasTelemetry ? telemetry?.runningSubagentCount : nil,
             quotaText: quota?.text,
-            timesActivity: telemetry?.activityStartedAt != nil && telemetry?.activityEndedAt == nil,
+            timesActivity: telemetry?.isTimingActivity == true,
             quotaExpiry: quota?.expiresAt
         )
     }
@@ -229,13 +221,8 @@ public struct WindowFooterView: View {
     private static func quotaSummary(
         for telemetry: PaneTelemetryDisplay?, now: Date
     ) -> (text: String, expiresAt: Date?)? {
-        guard let telemetry, let limits = telemetry.rateLimits else { return nil }
-        let product: AgentQuotaProduct
-        switch telemetry.agentKind {
-        case .claude: product = .claude
-        case .codex: product = .codex
-        case .agy, nil: return nil
-        }
+        guard let telemetry, let product = telemetry.quotaProduct, product != .agy,
+              let limits = telemetry.rateLimits else { return nil }
         var expiry: Date?
         let summaries = AgentQuotaRow.rows(for: product, limits: limits, now: now).compactMap { row -> String? in
             let name = row.period == .fiveHour ? "5h" : "7d"

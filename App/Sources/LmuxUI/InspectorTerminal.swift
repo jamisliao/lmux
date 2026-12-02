@@ -76,17 +76,23 @@ extension LmuxController {
     func inspectorTerminalRunningProcess(_ terminal: SurfaceView) -> String? {
         let foreground = terminal.foregroundPID
         if foreground > 0, let pid = ClaudeProcess.representative(ofGroup: foreground) {
-            let name = ClaudeProcess.name(pid) ?? "a process"
-            guard ClaudeProcess.shells.contains(name), !terminal.needsConfirmQuit,
-                  isInspectorSessionShell(pid, foreground: foreground) else { return name }
-            // A shell can run a child in its own foreground group when job control is off.
-            switch ClaudeProcess.groupStatus(foreground, childOf: pid) {
-            case .gone: return isInteractiveInspectorShell(pid, name: name) ? nil : name
-            case .live(let child): return ClaudeProcess.name(child) ?? "a process"
-            case .unknown: return "a process"
-            }
+            return inspectorTerminalRunningProcess(foreground: foreground, representative: pid,
+                                                   needsConfirmQuit: terminal.needsConfirmQuit)
         }
         return terminal.needsConfirmQuit ? "a process" : nil
+    }
+
+    func inspectorTerminalRunningProcess(foreground: pid_t, representative pid: pid_t,
+                                         needsConfirmQuit: @autoclosure () -> Bool) -> String? {
+        let name = ClaudeProcess.name(pid) ?? "a process"
+        guard ClaudeProcess.shells.contains(name), !needsConfirmQuit(),
+              isInspectorSessionShell(pid, foreground: foreground) else { return name }
+        // A shell can run a child in its own foreground group when job control is off.
+        switch ClaudeProcess.groupStatus(foreground, childOf: pid) {
+        case .gone: return isInteractiveInspectorShell(pid, name: name) ? nil : name
+        case .live(let child): return ClaudeProcess.name(child) ?? "a process"
+        case .unknown: return "a process"
+        }
     }
 
     private func isInteractiveInspectorShell(_ pid: pid_t, name: String) -> Bool {

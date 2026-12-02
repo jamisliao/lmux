@@ -122,19 +122,14 @@ public struct InspectorTraceView: View {
         switch display.agentDisplay {
         case .idle: return "閒置"
         case .running: return "執行中"
-        case .needsInput: return "等待輸入"
+        case .needsInput: return "等待回應"
         case .done: return "完成"
         case .failed: return "失敗"
         }
     }
 
     private var activityElapsed: TimeInterval? {
-        guard let start = display.activityStartedAt else { return nil }
-        if let end = display.activityEndedAt { return max(0, end.timeIntervalSince(start)) }
-        switch display.agentDisplay {
-        case .running, .needsInput: return max(0, now.timeIntervalSince(start))
-        case .idle, .done, .failed: return nil
-        }
+        display.activityElapsed(at: now)
     }
 
     private var subagentsCard: some View {
@@ -207,13 +202,7 @@ public struct InspectorTraceView: View {
     }
 
     private var quotaRows: [AgentQuotaRow] {
-        let product: AgentQuotaProduct
-        switch display.agentKind {
-        case .claude: product = .claude
-        case .codex: product = .codex
-        case .agy: product = .agy
-        case nil: return []
-        }
+        guard let product = display.quotaProduct else { return [] }
         return AgentQuotaRow.rows(for: product, limits: display.rateLimits, now: now)
     }
 

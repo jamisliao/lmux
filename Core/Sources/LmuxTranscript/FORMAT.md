@@ -48,6 +48,7 @@ Esc (observed with the real CLI, fixtures in `Tests/LmuxTranscriptTests/Fixtures
   running tool gets a "User rejected tool use" `tool_result`) and ends with a `user` entry
   `[Request interrupted by user]` (`… for tool use]`). No Stop hook is sent, so lmux reads
   that marker (`TranscriptIndex.Turn.interrupted`) to know Claude stopped.
+  `interruptOffset` gives its byte position so a consumer can require evidence appended after an input event.
 - before any reply text (also while thinking): Claude puts the prompt back into the input
   box; the prompt entry stays in the chain with no reply and no marker.
 - an image prompt is `[text, image]` in these captures (`[Image #1] …` text); the image block

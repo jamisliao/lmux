@@ -34,7 +34,9 @@ public final class TranscriptIndex: @unchecked Sendable {
         public let createdFiles: [String]
         /// The turn ends with Esc's `[Request interrupted by user…]` record: Claude stopped
         /// working on it, though no Stop hook came (Claude Code sends none on interrupt).
-        public internal(set) var interrupted = false
+        public var interrupted: Bool { interruptOffset != nil }
+        /// Byte offset of the interruption record, when it is the latest message of this turn.
+        public internal(set) var interruptOffset: Int?
         let promptLine: Range<Int>
         let replyLines: [Range<Int>]
         /// Byte offset of the prompt's line in the file (newer turns sit further down).
@@ -381,7 +383,9 @@ public final class TranscriptIndex: @unchecked Sendable {
             var turn = Turn(index: k + 1, uuid: p.uuid ?? "", prompt: p.prompt ?? "", promptIsTruncated: p.promptTruncated,
                             hasReply: !replyLines.isEmpty, replyHead: head, assistantUuid: auuid,
                             beforeCompaction: span.before, editedFiles: files, createdFiles: created, promptLine: p.line, replyLines: replyLines)
-            turn.interrupted = span.members.last(where: { nodes[$0].isMessage }).map { nodes[$0].isInterruptMarker } ?? false
+            if let last = span.members.last(where: { nodes[$0].isMessage }), nodes[last].isInterruptMarker {
+                turn.interruptOffset = nodes[last].line.lowerBound
+            }
             return turn
         }
     }

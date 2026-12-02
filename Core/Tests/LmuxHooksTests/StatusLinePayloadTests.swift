@@ -130,6 +130,18 @@ final class StatusLinePayloadTests: XCTestCase {
         XCTAssertEqual(parsed.payload.model?.displayName, "Opus 5.5")
     }
 
+    func testStatusLineEnvelopeLimitsContainerDepth() {
+        func payload(arrayDepth: Int) -> [UInt8] {
+            let arrays = String(repeating: "[", count: arrayDepth) + #"{"label":"[text]"}"#
+                + String(repeating: "]", count: arrayDepth)
+            return Array((#"{"details":"# + arrays + "}").utf8)
+        }
+
+        // The root object and the nested object count as one container each.
+        XCTAssertNotNil(HookClient.statusLineEnvelope(pane: "p1", payload: payload(arrayDepth: 30), sentNanos: 1))
+        XCTAssertNil(HookClient.statusLineEnvelope(pane: "p1", payload: payload(arrayDepth: 31), sentNanos: 1))
+    }
+
     func testHookSocketServerRoutesEventsAndStatusLinesAndEnforcesSizeCap() throws {
         let dir = URL(fileURLWithPath: "/tmp/lmux-sl-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

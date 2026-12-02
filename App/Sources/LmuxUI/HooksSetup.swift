@@ -213,11 +213,15 @@ extension LmuxController {
                 UserDefaults.standard.set(true, forKey: doneKey)
             }
             guard let self else { return }
-            if resp == .OK, let error = self.applyHooksChange(ch, install: install, agent: agent), !self.headless {
+            if resp == .OK, let error = self.applyHooksChange(ch), !self.headless {
                 let a = NSAlert()
                 a.messageText = install ? "Couldn’t install the \(name) hooks" : "Couldn’t uninstall the \(name) hooks"
-                a.informativeText = "\(error) Check that \(settings) is valid JSON, then try "
-                    + (install ? "Install \(name) Hooks…" : "Uninstall \(name) Hooks…") + " again."
+                let menuItem = install ? "Install \(name) Hooks…" : "Uninstall \(name) Hooks…"
+                if (error as? HookInstaller.InstallError) == .changedSincePlanned(ch.path) {
+                    a.informativeText = "\(error). Choose \(menuItem) to review a new preview."
+                } else {
+                    a.informativeText = "\(error) Check that \(settings) is valid JSON, then try \(menuItem) again."
+                }
                 a.alertStyle = .warning
                 // After this sheet has gone (one sheet at a time).
                 DispatchQueue.main.async { a.beginSheetModal(for: self.window) }
@@ -252,29 +256,14 @@ extension LmuxController {
         }
     }
 
-    /// Apply the change the user confirmed. If settings.json changed while the sheet was up, the
-    /// same install / uninstall is planned again from the file as it is now (never written over
-    /// the edit). Returns the error to show, if any.
-    func applyHooksChange(_ ch: HookInstaller.Change, install: Bool, agent: AgentKind = .claude) -> Error? {
+    /// Apply the exact preview the user confirmed. An edit made while the sheet was open
+    /// requires a new preview and confirmation.
+    func applyHooksChange(_ ch: HookInstaller.Change, statusLine: Bool = false) -> Error? {
         do {
-            do {
+            if statusLine {
+                try HooksSetup.applyStatusLine(ch)
+            } else {
                 try HooksSetup.apply(ch)
-            } catch HookInstaller.InstallError.changedSincePlanned {
-                guard let hook = paths.hookBinary else { throw HookInstaller.InstallError.changedSincePlanned(ch.path) }
-                let again: HookInstaller.Change
-                switch agent {
-                case .claude:
-                    again = install ? try HooksSetup.planInstall(settingsPath: ch.path, hookBinary: hook)
-                                    : try HooksSetup.planUninstall(settingsPath: ch.path)
-                case .codex:
-                    again = install ? try CodexHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
-                                    : try CodexHooksSetup.planUninstall(hooksPath: ch.path)
-                case .agy:
-                    again = install ? try AgyHooksSetup.planInstall(hooksPath: ch.path, hookBinary: hook)
-                                    : try AgyHooksSetup.planUninstall(hooksPath: ch.path)
-                }
-                log("hooks: \(ch.path) changed since shown, planned again")
-                try HooksSetup.apply(again)
             }
             return nil
         } catch {
@@ -323,23 +312,16 @@ extension LmuxController {
         }
         window.beginSheet(sheet) { [weak self] resp in
             guard let self else { return }
-            if resp == .OK {
-                do {
-                    do {
-                        try HooksSetup.applyStatusLine(ch)
-                    } catch HookInstaller.InstallError.changedSincePlanned {
-                        guard let hook = self.paths.hookBinary else { throw HookInstaller.InstallError.changedSincePlanned(ch.path) }
-                        let again = install ? try HooksSetup.planStatusLineInstall(settingsPath: ch.path, hookBinary: hook)
-                                            : try HooksSetup.planStatusLineUninstall(settingsPath: ch.path)
-                        try HooksSetup.applyStatusLine(again)
-                    }
-                } catch {
-                    let a = NSAlert()
-                    a.messageText = install ? "Couldn’t install StatusLine bridge" : "Couldn’t uninstall StatusLine bridge"
+            if resp == .OK, let error = self.applyHooksChange(ch, statusLine: true) {
+                let a = NSAlert()
+                a.messageText = install ? "Couldn’t install StatusLine bridge" : "Couldn’t uninstall StatusLine bridge"
+                if (error as? HookInstaller.InstallError) == .changedSincePlanned(ch.path) {
+                    a.informativeText = "\(error). In Settings, reopen the StatusLine bridge preview to review the new changes."
+                } else {
                     a.informativeText = "\(error)"
-                    a.alertStyle = .warning
-                    DispatchQueue.main.async { a.beginSheetModal(for: self.window) }
                 }
+                a.alertStyle = .warning
+                DispatchQueue.main.async { a.beginSheetModal(for: self.window) }
             }
             self.settingsModel?.refreshHooks()
             self.focusCurrent()

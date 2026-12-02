@@ -211,10 +211,11 @@ struct JSONText {
         var description: String { "JSON parse error at byte \(offset)" }
     }
 
-    static func parse(_ b: [UInt8]) throws -> Span {
+    /// `maxContainerDepth` counts nested objects and arrays, including the root container.
+    static func parse(_ b: [UInt8], maxContainerDepth: Int = .max) throws -> Span {
         var i = 0
         skipWS(b, &i)
-        let v = try value(b, &i)
+        let v = try value(b, &i, remainingDepth: maxContainerDepth)
         skipWS(b, &i)
         guard i == b.count else { throw ParseError(offset: i) }
         return v
@@ -235,11 +236,12 @@ struct JSONText {
         return b.count
     }
 
-    static func value(_ b: [UInt8], _ i: inout Int) throws -> Span {
+    private static func value(_ b: [UInt8], _ i: inout Int, remainingDepth: Int) throws -> Span {
         guard i < b.count else { throw ParseError(offset: i) }
         let start = i
         switch b[i] {
         case UInt8(ascii: "{"):
+            guard remainingDepth > 0 else { throw ParseError(offset: start) }
             i += 1
             var s = Span(kind: .object, start: start, end: start)
             skipWS(b, &i)
@@ -255,7 +257,7 @@ struct JSONText {
                 guard i < b.count, b[i] == UInt8(ascii: ":") else { throw ParseError(offset: i) }
                 i += 1
                 skipWS(b, &i)
-                s.members.append((k, keyStart, try value(b, &i)))
+                s.members.append((k, keyStart, try value(b, &i, remainingDepth: remainingDepth - 1)))
                 skipWS(b, &i)
                 guard i < b.count else { throw ParseError(offset: i) }
                 if b[i] == UInt8(ascii: ",") { i += 1; continue }
@@ -263,13 +265,14 @@ struct JSONText {
                 throw ParseError(offset: i)
             }
         case UInt8(ascii: "["):
+            guard remainingDepth > 0 else { throw ParseError(offset: start) }
             i += 1
             var s = Span(kind: .array, start: start, end: start)
             skipWS(b, &i)
             if i < b.count, b[i] == UInt8(ascii: "]") { i += 1; s.end = i; return s }
             while true {
                 skipWS(b, &i)
-                s.elements.append(try value(b, &i))
+                s.elements.append(try value(b, &i, remainingDepth: remainingDepth - 1))
                 skipWS(b, &i)
                 guard i < b.count else { throw ParseError(offset: i) }
                 if b[i] == UInt8(ascii: ",") { i += 1; continue }

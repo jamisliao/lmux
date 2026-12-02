@@ -19,7 +19,8 @@ public enum ClaudeSubagentTranscript {
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= maximumBytes,
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_size <= maximumBytes,
               let data = try handle.read(upToCount: maximumBytes + 1), data.count <= maximumBytes
         else { return nil }
 
