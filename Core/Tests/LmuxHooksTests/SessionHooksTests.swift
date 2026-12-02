@@ -17,12 +17,9 @@ import Testing
         try SessionHooks.write(to: settings, hookPath: current)
 
         let text = try String(contentsOf: settings, encoding: .utf8)
-        let expected = HookInstaller.group(hookPath: current)
-        let events = HookInstaller.events
-        #expect(events.count == 16)
-        #expect(try JSONValue.parse(text) == .object([
-            .init("hooks", .object(events.map { .init($0, .array([expected])) })),
-        ]))
+        let expected = try HookInstaller.install(into: nil, hookPath: current)
+        #expect(HookInstaller.events.count == 16)
+        #expect(try JSONValue.parse(text) == JSONValue.parse(expected))
         #expect(PrivateFile.mode(of: settings.path) == 0o600)
     }
 }

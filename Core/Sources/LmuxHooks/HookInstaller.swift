@@ -104,11 +104,12 @@ public enum HookInstaller {
     /// Shell command for one hook entry. Outside lmux (`LMUX_PANE_ID` unset) or when the
     /// binary is gone, the shell exits 0 without spawning anything.
     public static func command(hookPath: String, argument: String? = nil, event: String? = nil,
-                               style: Target.GroupStyle = .standard) -> String {
+                               style: Target.GroupStyle = .standard, additionalArguments: [String] = []) -> String {
         let q = shellQuote(hookPath)
         var invocation = q
         if let argument { invocation += " " + shellSafeArg(argument) }
         if style == .agyLifecycle, let event { invocation += " " + shellSafeArg(event) }
+        for argument in additionalArguments { invocation += " " + shellSafeArg(argument) }
         switch style {
         case .standard:
             return "[ -n \"$LMUX_PANE_ID\" ] && [ -x \(q) ] && exec \(invocation); exit 0 \(marker)"
@@ -122,16 +123,17 @@ public enum HookInstaller {
         target.style == .agyLifecycle && event != "PreToolUse" && event != "PostToolUse"
     }
 
-    static func handler(hookPath: String, argument: String?, event: String, style: Target.GroupStyle) -> JSONValue {
+    private static func handler(command: String) -> JSONValue {
         .object([
             .init("type", .string("command")),
-            .init("command", .string(command(hookPath: hookPath, argument: argument, event: event, style: style))),
+            .init("command", .string(command)),
             .init("timeout", .number("5")),
         ])
     }
 
-    static func desired(for event: String, hookPath: String, target: Target) -> JSONValue {
-        let h = handler(hookPath: hookPath, argument: target.argument, event: event, style: target.style)
+    static func desired(for event: String, hookPath: String, target: Target, additionalArguments: [String] = []) -> JSONValue {
+        let h = handler(command: command(hookPath: hookPath, argument: target.argument, event: event,
+                                         style: target.style, additionalArguments: additionalArguments))
         if isFlatEvent(event, target: target) { return h }
         if target.style == .agyLifecycle {
             return .object([.init("matcher", .string("*")), .init("hooks", .array([h]))])

@@ -148,7 +148,7 @@ func measure(_ f: ContrastFixture, name: String, theme: String, mc: String, _ p:
             let lb = lum(bg)
             var cell = (ratio: 1.0, fg: bg)
             seen.removeAll(keepingCapacity: true)
-            p.bytes.withUnsafeBytes { bytes in
+            p.pixels.withUnsafeBytes { bytes in
                 guard let base = bytes.baseAddress else { return }
                 // Read each BGRA pixel as one word. Runs of the same color, usually the
                 // background, need only one set lookup. Distinct colors keep scan order.
@@ -156,7 +156,7 @@ func measure(_ f: ContrastFixture, name: String, theme: String, mc: String, _ p:
                 let firstByte = cx * 4
                 let lastByte = (cx + g.cw) * 4
                 for y in cy..<(cy + g.ch) {
-                    let row = base + y * p.bpr
+                    let row = base + y * p.pixelsPerRow * MemoryLayout<UInt32>.stride
                     var offset = firstByte
                     while offset < lastByte {
                         let pixel = row.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
