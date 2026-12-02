@@ -1620,7 +1620,7 @@ private func runAskFocusAndShortcutTests(_ r: Report, ctrl: LmuxController) asyn
     r.check("toggleInspector returns firstResponder from NSText to pane.surface",
             win.firstResponder === pane1.surface)
 
-    // Shrink the Inspector to its minimum, then cross that boundary to verify focus return.
+    // Shrink past the normal Inspector cutoff while an Ask still owns the text focus.
     ctrl.toggleInspector()
     ctrl.model.inspectorWidth = 400
     ctrl.model.sidebarVisible = true
@@ -1638,11 +1638,12 @@ private func runAskFocusAndShortcutTests(_ r: Report, ctrl: LmuxController) asyn
     win.setFrame(NSRect(x: 0, y: 0, width: 619, height: 800), display: false)
     ctrl.root.layoutSubtreeIfNeeded()
     await sleepMs(30)
-    r.check("narrow window hides inspector below 120pt center budget and returns focus to pane.surface",
+    r.check("narrow window keeps the visible Ask and its text focus past the normal Inspector cutoff",
             visibleWhenFit && abs(widthWhenFit - 400) < 0.5 && minimumFits
-            && ctrl.root.rightInspectorHost.isHidden
-            && win.firstResponder === pane1.surface,
-            "visibleFit=\(visibleWhenFit) widthFit=\(widthWhenFit) hiddenNarrow=\(ctrl.root.rightInspectorHost.isHidden)")
+            && !ctrl.root.rightInspectorHost.isHidden
+            && abs(ctrl.root.rightInspectorHost.frame.width - 240) < 0.5
+            && win.firstResponder === tv,
+            "visibleFit=\(visibleWhenFit) widthFit=\(widthWhenFit) narrowWidth=\(ctrl.root.rightInspectorHost.frame.width)")
     _ = sidKeep
 }
 
