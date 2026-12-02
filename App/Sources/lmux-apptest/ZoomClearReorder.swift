@@ -16,7 +16,9 @@ func dragRow(_ host: NSView, from: NSPoint, to: NSPoint, modifiers: NSEvent.Modi
 
 /// Mouse down on `from`, dragged to `to`, with no mouse up (the cancel test below ends the
 /// sequence with Esc instead): the same event construction as `click()` (Harness.swift), just
-/// without its final `leftMouseUp`.
+/// without its final `leftMouseUp`. Through `SyntheticEvents.roundTrip` like `click()`: the queue
+/// can hand our event back moved (#29: scaled ×1.0204 about the off-screen window's center, so
+/// a 76 pt drag arrived as 77.55), and the press must land where the test put it.
 @MainActor
 func dragBegin(_ view: NSView, from: NSPoint, to: NSPoint) async {
     guard let window = view.window else { return }
@@ -24,13 +26,7 @@ func dragBegin(_ view: NSView, from: NSPoint, to: NSPoint) async {
         let loc = view.convert(p, to: nil)
         let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-        NSApp.postEvent(e, atStart: true)
-        if let ev = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
-                                    until: .distantPast, inMode: .default, dequeue: true), ev.type == type {
-            window.sendEvent(ev)
-        } else {
-            window.sendEvent(e)
-        }
+        window.sendEvent(SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged]) ?? e)
         await sleepMs(30)
     }
     await sleepMs(120)
@@ -44,13 +40,7 @@ func mouseUp(_ view: NSView, at p: NSPoint, type: NSEvent.EventType = .leftMouse
     let loc = view.convert(p, to: nil)
     let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
-    NSApp.postEvent(e, atStart: true)
-    if let ev = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
-                                until: .distantPast, inMode: .default, dequeue: true), ev.type == type {
-        window.sendEvent(ev)
-    } else {
-        window.sendEvent(e)
-    }
+    window.sendEvent(SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged]) ?? e)
     await sleepMs(120)
 }
 
