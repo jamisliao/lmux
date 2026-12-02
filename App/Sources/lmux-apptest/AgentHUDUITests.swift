@@ -248,20 +248,23 @@ func checkAgentHUDWindow(_ report: Report, controller: LmuxController) async {
     }
 
     let clock = root.hudClock
-    // Leave quota as the Footer's only timing demand so the narrow layout can hide it.
+    // Leave quota as the Footer's only timing demand.
     second.finishHUDActivity(second.openHUDActivityID, at: now)
     window.setContentSize(NSSize(width: 600, height: 360))
     root.layoutSubtreeIfNeeded()
     let narrowTraceTicks = await waitFor(2) { clock.isRunning && inspectorHas("72%") }
     c.showInspectorTab(.diff)
-    let lastTimingFieldHidden = await waitFor(2) { !clock.isRunning && !inspectorHas("72%") }
+    let switchedAt = Date()
+    let narrowFooterTicks = await waitFor(2) {
+        clock.isRunning && clock.now >= switchedAt && footerHas("72%") && !inspectorHas("72%")
+    }
     let widenedAt = Date()
     window.setContentSize(NSSize(width: 1260, height: 900))
     root.layoutSubtreeIfNeeded()
     let wideFooterTicks = await waitFor(2) { clock.isRunning && clock.now >= widenedAt && footerHas("72%") }
-    report.check("mounted clock stops when narrow Footer and another Inspector tab hide all timing fields",
-                 narrowTraceTicks && lastTimingFieldHidden && wideFooterTicks,
-                 "trace=\(narrowTraceTicks) hidden=\(lastTimingFieldHidden) widened=\(wideFooterTicks)")
+    report.check("mounted clock keeps the narrow Footer quota ticking after switching Inspector tabs",
+                 narrowTraceTicks && narrowFooterTicks && wideFooterTicks,
+                 "trace=\(narrowTraceTicks) footer=\(narrowFooterTicks) widened=\(wideFooterTicks)")
 
     c.showInspectorTab(.trace)
     _ = await waitFor(2) { inspectorHas("72%") }
