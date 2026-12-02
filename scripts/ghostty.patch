@@ -7,6 +7,10 @@ showing: releasing it would empty its IOSurface) and its Metal command queue. On
 lives as long as the queue that submitted it: with every surface idle it is freed. The next frame
 rebuilds both (~3 ms), the same path a surface takes when it becomes visible again. The focused
 surface keeps everything (the next key pays nothing), and so does a surface whose frames fail.
+A surface that becomes hidden releases all of it, as upstream, but the target on screen the same
+way, without emptying its IOSurface: the layer keeps it, so a window that can't be seen still has
+its last frame in Mission Control and Stage Manager (lmux clears the layer of a pane that left the
+window).
 Files: src/renderer/{Metal,generic,Thread}.zig.
 
 No per-thread alternate signal stack (std_options.signal_stack_size = null, src/main_ghostty.zig):
@@ -489,7 +493,7 @@ index 19d43f5..142dc2b 100644
      // a configuration to introduce a delay to coalesce renders, we can
      // use this.
 diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
-index df70aa3..da9a3b4 100644
+index df70aa3..f7a469e 100644
 --- a/src/renderer/generic.zig
 +++ b/src/renderer/generic.zig
 @@ -191,6 +191,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
@@ -520,7 +524,21 @@ index df70aa3..da9a3b4 100644
                  self.uniforms.deinit();
                  self.cells.deinit();
                  self.cells_bg.deinit();
-@@ -1242,6 +1256,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1225,6 +1239,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             if (!visible) {
+                 self.draw_mutex.lockUncancelable(global.io());
+                 defer self.draw_mutex.unlock(global.io());
++                // lmux: the target on screen is set aside first, so that it is
++                // let go of without being emptied (`releaseIdleTarget`): the
++                // layer keeps it, and a window that can't be seen still has
++                // its last frame in Mission Control and Stage Manager. lmux
++                // clears the layer of a pane that left the window. Not while
++                // frames fail: which one is on screen is unknown.
++                if (self.health.load(.seq_cst) == .healthy) _ = self.releaseSwapChainKeepingTarget();
+                 self.releaseGpuResources();
+             }
+         }
+@@ -1242,6 +1263,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
          /// Caller must lock the draw mutex before calling this function.
          /// Resources that are already released are skipped.
          pub fn releaseGpuResources(self: *Self) void {
@@ -528,7 +546,7 @@ index df70aa3..da9a3b4 100644
              if (self.swap_chain) |*sc| {
                  // Waits for any in-flight frames to complete, then
                  // frees all GPU resources.
-@@ -1255,6 +1270,59 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1255,6 +1277,66 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              }
          }
  
@@ -551,28 +569,35 @@ index df70aa3..da9a3b4 100644
 +            if (self.health.load(.seq_cst) != .healthy) return null;
 +            const elapsed = last.untilNow(global.io(), .awake).toMilliseconds();
 +            if (elapsed < idle_ms) return idle_ms - elapsed;
-+            if (self.swap_chain) |*sc| {
-+                // Every frame completes first (as in `SwapChain.deinit`), then
-+                // the target last presented (the one on screen) is kept.
-+                if (self.idle_target != null) return null;
-+                for (0..SwapChain.buf_count) |_| sc.frame_sema.waitUncancelable(global.io());
-+                const shown = for (&sc.frames, 0..) |*frame, i| {
-+                    if (self.api.isPresented(frame.target)) break i;
-+                } else {
-+                    for (0..SwapChain.buf_count) |_| sc.frame_sema.post(global.io());
-+                    return null;
-+                };
-+                for (&sc.frames, 0..) |*frame, i| {
-+                    if (i == shown) {
-+                        self.idle_target = frame.target;
-+                        frame.deinitExceptTarget();
-+                    } else frame.deinit();
-+                }
-+                self.swap_chain = null;
-+            }
++            if (!self.releaseSwapChainKeepingTarget()) return null;
 +            self.api.releaseIdle();
 +            self.last_gpu_frame = null;
 +            return null;
++        }
++
++        /// lmux: release the swap chain but the target last presented (the one
++        /// on screen), which becomes `idle_target`. False when it can't tell
++        /// which one that is: the swap chain stays.
++        fn releaseSwapChainKeepingTarget(self: *Self) bool {
++            if (comptime !@hasDecl(GraphicsAPI, "releaseIdle")) return false;
++            const sc = if (self.swap_chain) |*sc| sc else return true;
++            if (self.idle_target != null) return false;
++            // Every frame completes first (as in `SwapChain.deinit`).
++            for (0..SwapChain.buf_count) |_| sc.frame_sema.waitUncancelable(global.io());
++            const shown = for (&sc.frames, 0..) |*frame, i| {
++                if (self.api.isPresented(frame.target)) break i;
++            } else {
++                for (0..SwapChain.buf_count) |_| sc.frame_sema.post(global.io());
++                return false;
++            };
++            for (&sc.frames, 0..) |*frame, i| {
++                if (i == shown) {
++                    self.idle_target = frame.target;
++                    frame.deinitExceptTarget();
++                } else frame.deinit();
++            }
++            self.swap_chain = null;
++            return true;
 +        }
 +
 +        /// lmux: let go of `idle_target` without emptying its IOSurface: the
@@ -588,7 +613,7 @@ index df70aa3..da9a3b4 100644
          /// Create the display link if needed, then ask it to match the
          /// current surface state: bound to `display_id` if one is given,
          /// and running only while the surface is visible and has
-@@ -1779,6 +1847,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1779,6 +1861,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                          self.api,
                          self.has_custom_shaders,
                      );
@@ -596,7 +621,7 @@ index df70aa3..da9a3b4 100644
                      break :rebuild .{ &self.swap_chain.?, true };
                  };
  
-@@ -1807,6 +1876,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1807,6 +1890,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              }
              self.cells_rebuilt = false;
              self.images_rebuilt = false;
@@ -604,7 +629,7 @@ index df70aa3..da9a3b4 100644
  
              // Wait for a frame to be available.
              const frame = swap_chain.nextFrame();
-@@ -2780,7 +2850,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -2780,7 +2864,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                  };
  
                  // If we have preedit text, we don't setup a cursor

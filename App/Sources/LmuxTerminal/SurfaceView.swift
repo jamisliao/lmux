@@ -182,8 +182,14 @@ open class SurfaceView: NSView, NSTextInputClient {
         }
         self.surface = surface
         // The renderer sets the layer's contents (on the main queue) once per frame it draws.
-        frameObservation = layer?.observe(\.contents) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.onFrame?() }
+        frameObservation = layer?.observe(\.contents) { [weak self] layer, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // lmux: a frame that was in flight when the pane left the window lands after
+                // `setOcclusion` cleared the layer: let go of it too (that calls back here).
+                if !self.occlusionVisible, !self.keepsHiddenFrame, layer.contents != nil { layer.contents = nil; return }
+                self.onFrame?()
+            }
         }
         terminalBackground = GhosttyRuntime.from(app)?.background
         updateTrackingAreas()
@@ -326,18 +332,19 @@ open class SurfaceView: NSView, NSTextInputClient {
     }
 
     /// lmux: tell libghostty whether the surface is visible (hidden workspaces
-    /// stop rendering).
-    public func setOcclusion(visible: Bool) {
+    /// stop rendering). `inWindow`: the pane is still laid out in its window, and hidden only
+    /// because the window can't be seen (minimized, covered, another Stage Manager stage).
+    public func setOcclusion(visible: Bool, inWindow: Bool = false) {
         guard let surface else { return }
         occlusionVisible = visible
+        keepsHiddenFrame = inWindow
         ghostty_surface_set_occlusion(surface, visible)
         // lmux: hidden, libghostty frees its swap chain but the layer keeps showing (and holding)
         // the last frame's IOSurface. Let go of it; becoming visible draws a new frame right away.
-        // Again on the next turn: a frame that was already in flight lands on the main queue.
-        if !visible {
-            layer?.contents = nil
-            DispatchQueue.main.async { [weak self] in if self?.occlusionVisible == false { self?.layer?.contents = nil } }
-        }
+        // (A frame already in flight lands later: `frameObservation` lets go of that one.)
+        // Not in a window that is only out of sight: Mission Control and Stage Manager draw its
+        // thumbnail from the layers, and the terminal would be empty there.
+        if !visible && !inWindow { layer?.contents = nil }
     }
 
     /// lmux: the cursor's bottom edge in view points from the top (one read under the terminal lock).
@@ -349,6 +356,8 @@ open class SurfaceView: NSView, NSTextInputClient {
 
     /// lmux: the last value given to `setOcclusion` (surfaces start visible).
     public private(set) var occlusionVisible = true
+    /// lmux: the last `inWindow` given to `setOcclusion`.
+    private var keepsHiddenFrame = false
 
     /// lmux: type `text` into the terminal as key input (not a paste);
     /// "\n" presses Return. Used by `lmux send`.
