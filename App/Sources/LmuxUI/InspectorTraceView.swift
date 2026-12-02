@@ -144,7 +144,9 @@ public struct InspectorTraceView: View {
                 }
             } else {
                 ForEach(display.subagentActivities) { child in
-                    let duration = child.elapsed(at: now).map(AgentHUDText.duration) ?? Self.noData
+                    let duration = child.elapsed(at: now).map {
+                        (child.timingFromTranscript ? "≈" : "") + AgentHUDText.duration($0)
+                    } ?? Self.noData
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(child.name)

@@ -64,6 +64,7 @@ for f in "$APP_DIR/Resources/Fonts/"*; do
 done
 xcrun swift "$APP_DIR/scripts/check-fonts.swift" "$OUT/Contents/Resources/Fonts"
 cp "$APP_DIR/../LICENSE" "$APP_DIR/THIRD_PARTY_NOTICES.md" "$OUT/Contents/Resources/"
+cp -R "$APP_DIR/Resources/Mermaid" "$OUT/Contents/Resources/"
 
 cat > "$OUT/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

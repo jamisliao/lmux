@@ -16,8 +16,8 @@ enum MarkdownHTML {
     }
 
     /// 整頁：`<head>` 放樣式表，`<body>` 放轉好的 Markdown。
-    static func page(_ markdown: String, title: String) -> String {
-        shellPage(title: title, bodyHTML: body(markdown))
+    static func page(_ markdown: String, title: String, mermaidImage: ((String) -> URL?)? = nil) -> String {
+        shellPage(title: title, bodyHTML: body(markdown, mermaidImage: mermaidImage))
     }
 
     /// 純文字檔的整頁（beat: plain-text-preview.feature）：內容全部跳脫，放進等寬字型、會自動換行的 `<pre>`。
@@ -50,7 +50,7 @@ enum MarkdownHTML {
     static let textCSP = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
 
     /// 轉好的 Markdown（HTML 片段）。
-    static func body(_ markdown: String) -> String {
+    static func body(_ markdown: String, mermaidImage: ((String) -> URL?)? = nil) -> String {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible)
@@ -59,6 +59,15 @@ enum MarkdownHTML {
             return "<pre><code>\(escape(markdown))</code></pre>"
         }
         var r = Renderer()
+        if let mermaidImage {
+            r.mermaidImage = { source in
+                var restored = source
+                for (index, image) in linkedImages.enumerated() {
+                    restored = restored.replacingOccurrences(of: linkedImageToken(index), with: image.raw)
+                }
+                return mermaidImage(restored)
+            }
+        }
         for run in doc.runs {
             let text = String(doc[run.range].characters)
             r.add(text: text, blocks: Array((run.presentationIntent?.components ?? []).reversed()),
@@ -237,6 +246,8 @@ enum MarkdownHTML {
     /// 不在的區塊就關掉，新的區塊就打開。
     private struct Renderer {
         var out = ""
+        var mermaidImage: ((String) -> URL?)?
+        private var mermaidSource: String?
         /// 開著的區塊（由外到內）與關掉它要寫的標籤。
         var open: [(intent: PresentationIntent.IntentType, close: String)] = []
         /// 目前表格的欄位，與這一列下一格的欄號。
@@ -262,6 +273,10 @@ enum MarkdownHTML {
                 out += "<p>" + MarkdownHTML.escape(text) + "</p>"
                 return
             }
+            if mermaidSource != nil {
+                mermaidSource?.append(text)
+                return
+            }
             if headingLevel != nil { headingPlain += MarkdownHTML.removingLinkedImageTokens(text) }
             let inCode = blocks.contains { if case .codeBlock = $0.kind { return true }; return false }
             out += inCode ? MarkdownHTML.escape(text) : Self.inlineHTML(text, inline, link: link, image: image)
@@ -271,6 +286,17 @@ enum MarkdownHTML {
 
         private mutating func closeLast() {
             let last = open.removeLast()
+            if case .codeBlock = last.intent.kind, let source = mermaidSource {
+                mermaidSource = nil
+                let image = mermaidImage?(source)
+                if let image {
+                    out += #"<figure><img loading="lazy" src=""# + MarkdownHTML.escape(image.absoluteString)
+                        + #"" alt="Mermaid 圖表"><details><summary>Mermaid 語法</summary>"#
+                }
+                out += #"<pre><code class="language-mermaid">"# + MarkdownHTML.escape(source) + "</code></pre>"
+                if image != nil { out += "</details></figure>" }
+                return
+            }
             if case .header = last.intent.kind, let level = headingLevel, var before = headingSavedOut {
                 headingSavedOut = nil  // 先放掉另一份參考，下面的附加才能就地進行（否則每個標題都複製整份 HTML）
                 let idAttr = nextHeadingID(for: headingPlain).map { " id=\"\(MarkdownHTML.escape($0))\"" } ?? ""
@@ -341,6 +367,11 @@ enum MarkdownHTML {
             case .unorderedList: out += "<ul>"; open.append((b, "</ul>"))
             case .listItem: out += "<li>"; open.append((b, "</li>"))
             case .codeBlock(let lang):
+                if lang?.lowercased() == "mermaid", mermaidImage != nil {
+                    mermaidSource = ""
+                    open.append((b, ""))
+                    return
+                }
                 let cls = lang.map { " class=\"language-\(MarkdownHTML.escape($0))\"" } ?? ""
                 out += "<pre><code\(cls)>"; open.append((b, "</code></pre>"))
             case .blockQuote: out += "<blockquote>"; open.append((b, "</blockquote>"))

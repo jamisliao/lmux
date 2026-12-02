@@ -79,7 +79,7 @@ public struct InspectorAskView: View {
             GeometryReader { geo in
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 12) {
+                        LazyVStack(alignment: .leading, spacing: 12) {
                             headerSection(pres)
                             AskContextCardView(
                                 context: session.context,

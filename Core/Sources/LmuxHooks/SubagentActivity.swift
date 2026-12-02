@@ -10,6 +10,7 @@ public struct SubagentActivity: Sendable, Equatable, Identifiable {
     public internal(set) var isRunning = true
     public internal(set) var inputTokens: Int?
     public internal(set) var outputTokens: Int?
+    public internal(set) var timingFromTranscript = false
 
     public func elapsed(at now: Date) -> TimeInterval? {
         guard let startedAt, let end = isRunning ? now : endedAt else { return nil }
@@ -25,6 +26,7 @@ struct SubagentActivities: Sendable, Equatable {
         var start: UInt64?
         var observedFinish: UInt64?
         var correctedFinish: UInt64?
+        var hasExactFinish = false
 
         var completionTime: UInt64? { correctedFinish ?? observedFinish }
     }
@@ -102,10 +104,19 @@ struct SubagentActivities: Sendable, Equatable {
         }
     }
 
-    mutating func recordUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?) {
+    mutating func recordUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?,
+                              observedStart: Date?, observedEnd: Date?, agentType: String?) {
         guard sessionID == self.sessionID, var entry = entries[id], !entry.activity.isRunning else { return }
         if let inputTokens, inputTokens >= 0 { entry.activity.inputTokens = inputTokens }
         if let outputTokens, outputTokens >= 0 { entry.activity.outputTokens = outputTokens }
+        if entry.activity.name == id, let agentType { entry.activity.name = agentType }
+        let start = entry.activity.startedAt ?? observedStart
+        let end = entry.activity.endedAt ?? observedEnd
+        if let start, let end, end >= start {
+            entry.activity.startedAt = start
+            entry.activity.endedAt = end
+            entry.activity.timingFromTranscript = entry.start == nil || !entry.hasExactFinish
+        }
         entries[id] = entry
     }
 
@@ -122,6 +133,7 @@ struct SubagentActivities: Sendable, Equatable {
             guard entry.start == nil, let sent else { return }
             entry.start = sent
             entry.activity.startedAt = Self.date(sent)
+            if entry.hasExactFinish { entry.activity.timingFromTranscript = false }
             if let name, !name.isEmpty { entry.activity.name = name }
             entries[id] = entry
             return
@@ -141,9 +153,11 @@ struct SubagentActivities: Sendable, Equatable {
         if let sent, let start = entry.start, sent < start { return }
         if !entry.activity.isRunning {
             // The explicit Stop may arrive after a newer parent list already inferred it finished.
-            if exact, entry.activity.endedAt == nil, let sent {
+            if exact, !entry.hasExactFinish, let sent {
                 entry.activity.endedAt = Self.date(sent)
                 entry.correctedFinish = sent
+                entry.hasExactFinish = true
+                if entry.start != nil { entry.activity.timingFromTranscript = false }
             }
             entries[id] = entry
             return
@@ -151,6 +165,7 @@ struct SubagentActivities: Sendable, Equatable {
         entry.activity.isRunning = false
         entry.activity.endedAt = exact ? Self.date(sent) : nil
         entry.observedFinish = sent
+        entry.hasExactFinish = exact && sent != nil
         if let name, !name.isEmpty { entry.activity.name = name }
         entries[id] = entry
         recent.append(id)

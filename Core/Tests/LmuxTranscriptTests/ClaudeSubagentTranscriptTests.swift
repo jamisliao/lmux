@@ -44,6 +44,25 @@ import Testing
         #expect(usage.outputTokens == nil)
     }
 
+    @Test func recoversNameAndObservedIntervalWithoutAChildStopPath() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try fixture([
+            #"{"type":"user","agentId":"child","sessionId":"parent","timestamp":"2026-12-02T00:00:00.000Z"}"#,
+            #"{"type":"assistant","agentId":"child","sessionId":"parent","timestamp":"2026-12-02T00:00:07Z","message":{"id":"one","usage":{"input_tokens":4,"output_tokens":9}}}"#,
+            #"{"type":"assistant","agentId":"other","sessionId":"parent","timestamp":"2026-12-02T00:02:00Z","message":{"id":"foreign","usage":{"input_tokens":999}}}"#
+        ])
+        try #"{"agentType":"research","finished":true}"#
+            .write(to: paths.child.deletingPathExtension().appendingPathExtension("meta.json"), atomically: true, encoding: .utf8)
+        let result = try ClaudeSubagentTranscript.usage(
+            parentPath: paths.parent.path, sessionID: "parent", agentID: "child"
+        )
+        let usage = try #require(result)
+        let start = try #require(usage.observedStart)
+        #expect(usage.observedEnd?.timeIntervalSince(start) == 7)
+        #expect(usage.inputTokens == 4 && usage.outputTokens == 9)
+        #expect(usage.agentType == "research")
+    }
+
     @Test func rejectsMismatchedParentAndSymlink() throws {
         defer { try? FileManager.default.removeItem(at: dir) }
         let paths = try fixture([

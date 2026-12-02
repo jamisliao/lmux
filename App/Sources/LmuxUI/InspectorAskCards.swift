@@ -237,6 +237,8 @@ public struct AskMarkdownBlocksView: View {
             }
         case .horizontalRule:
             Divider().overlay(T.Colors.glassBorder.color)
+        case .codeBlock(let lang, let code) where lang?.lowercased() == "mermaid":
+            AskMermaidCardView(code: code)
         case .codeBlock(let lang, let code):
             VStack(alignment: .leading, spacing: 4) {
                 if let lang { Text(lang).font(.system(size: fs(15.5), design: .monospaced)).foregroundColor(T.Colors.textTertiary.color) }
@@ -431,11 +433,14 @@ public struct AskRefCardView: View {
     }
 }
 
-/// Collapsible monospace Mermaid source with clipboard copy.
+/// Renders a diagram on demand and retains its copyable source.
 public struct AskMermaidCardView: View {
     public let code: String
     @State private var showSource = false
     @State private var copied = false
+    @State private var diagram: NSImage?
+    @State private var failed = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.askFontDelta) private var fontDelta
 
     private func fs(_ base: CGFloat) -> CGFloat { max(10, base + fontDelta) }
@@ -473,6 +478,17 @@ public struct AskMermaidCardView: View {
                 .buttonStyle(.plain)
             }
 
+            if let diagram {
+                Image(nsImage: diagram)
+                    .resizable()
+                    .scaledToFit()
+                    .accessibilityLabel("Mermaid 圖表")
+            } else if failed {
+                Text("無法渲染 Mermaid 圖表")
+                    .font(.system(size: fs(12)))
+                    .foregroundStyle(T.Colors.textSecondary.color)
+            }
+
             if showSource {
                 ScrollView(.horizontal, showsIndicators: true) {
                     Text(code)
@@ -486,5 +502,13 @@ public struct AskMermaidCardView: View {
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6).fill(T.Colors.glassSurfaceRecessed.color.opacity(0.6)))
+        .task(id: [code, colorScheme == .dark ? "dark" : "light"]) {
+            diagram = nil
+            failed = false
+            let data = await MermaidPreviewRenderer.shared.png(for: code, dark: colorScheme == .dark)
+            guard !Task.isCancelled else { return }
+            diagram = data.flatMap(NSImage.init(data:))
+            failed = diagram == nil
+        }
     }
 }

@@ -25,12 +25,76 @@ func runInspectorAsk() async -> Int32 {
     runAskMarkdownParserTests(r)
     await runInspectorTabAndSyncTests(r, ctrl: ctrl)
     runInspectorAskCardsTests(r, ctrl: ctrl)
+    await runMermaidPreviewTests(r)
     await runInspectorAskViewTests(r, ctrl: ctrl)
     await runAskFocusAndShortcutTests(r, ctrl: ctrl)
     await runFullInspectorAskE2ETests(r, ctrl: ctrl)
 
     print("inspector-ask summary: \(r.passed) passed, \(r.failed) failed")
     return r.failed == 0 ? 0 : 1
+}
+
+@MainActor
+private func runMermaidPreviewTests(_ report: Report) async {
+    let resource = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../Resources/Mermaid/mermaid.min.js").standardizedFileURL
+    let renderer = MermaidPreviewRenderer(scriptURL: resource)
+    let source = "flowchart LR\nA[Start] --> B[Done]"
+    let flow = await renderer.png(for: source, dark: false)
+    let cached = await renderer.png(for: source, dark: false)
+    let sequence = await renderer.png(for: "sequenceDiagram\nAlice->>Bob: Hello", dark: true)
+    let bad = await renderer.png(for: "not a diagram", dark: false)
+    report.check("offline Mermaid renders flowcharts and sequence diagrams as PNG, caches and rejects invalid input",
+                 flow.flatMap(NSImage.init(data:))?.isValid == true
+                    && flow == cached && sequence.flatMap(NSImage.init(data:))?.isValid == true && bad == nil,
+                 "flow=\(flow?.count ?? 0) sequence=\(sequence?.count ?? 0)")
+
+    var captured: [String] = []
+    let page = MarkdownHTML.page("```mermaid\n" + source + "\n```", title: "mermaid") {
+        captured.append($0)
+        return URL(string: "lmux-preview:///test.md?lmux-mermaid=diagram")
+    }
+    report.check("Markdown Mermaid requests a lazy raster and preserves CSP and copyable source",
+                 captured.count == 1 && captured.first?.contains(source) == true
+                    && page.contains("loading=\"lazy\"") && page.contains("lmux-mermaid=diagram")
+                    && page.contains("default-src 'none'") && page.contains("<details>")
+                    && page.contains("A[Start] --&gt; B[Done]"))
+
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("mermaid-preview-\(UUID().uuidString)")
+    let file = directory.appendingPathComponent("flow.md")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ("```mermaid\n" + source + "\n```").write(to: file, atomically: true, encoding: .utf8)
+    } catch {
+        report.check("Mermaid Markdown fixture is available", false, error.localizedDescription)
+        return
+    }
+    let preview = PreviewView(fileURL: file)
+    defer { preview.close() }
+    preview.schemeHandler?.mermaidRenderer = renderer
+    preview.frame = NSRect(x: 0, y: 0, width: 460, height: 480)
+    preview.layoutSubtreeIfNeeded()
+    preview.show(file)
+    var rasterWidth = 0
+    var rasterState = ""
+    for _ in 0..<120 {
+        let probe = try? await preview.webView.evaluateJavaScript("""
+            (() => {
+                const image = document.querySelector('figure img');
+                if (!image) return { width: 0, state: document.readyState + ': no diagram' };
+                // A detached test view has no visible viewport for native lazy loading.
+                image.loading = 'eager';
+                return { width: image.naturalWidth, state: image.complete ? 'complete' : 'loading' };
+            })()
+            """) as? [String: Any]
+        rasterWidth = probe?["width"] as? Int ?? 0
+        rasterState = probe?["state"] as? String ?? ""
+        if rasterWidth > 0 { break }
+        await sleepMs(35)
+    }
+    report.check("Markdown preview displays the Mermaid PNG through its document-scoped scheme", rasterWidth > 0,
+                 "width=\(rasterWidth) state=\(rasterState)")
 }
 
 @MainActor

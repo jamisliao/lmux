@@ -99,12 +99,21 @@ extension LmuxController {
     func loadHUDChildUsage(_ pane: Pane, event: HookEvent, parentPath: String?) {
         guard event.agent == .claude, pane.agentKind == .claude,
               let session = event.sessionID, session == pane.claudeSessionID,
-              let parentPath, parentPath == event.transcriptPath,
-              let id = event.agentID, let child = event.subagentTranscriptPath,
-              pane.agent.subagentActivities.contains(where: { $0.id == id && !$0.isRunning }) else { return }
-        let activeIDs = Set(pane.agent.subagentActivities.lazy.map(\.id))
+              let parentPath, pane.transcriptPath == parentPath,
+              event.transcriptPath == nil || event.transcriptPath == parentPath else { return }
+        let activities = pane.agent.subagentActivities
+        let activeIDs = Set(activities.map(\.id))
         pane.hudChildReads = pane.hudChildReads.filter { activeIDs.contains($0.key) }
-        guard pane.hudChildReads[id] == nil else { return }
+        for activity in activities where !activity.isRunning {
+            let isChildStop = event.kind == .subagentStop && event.agentID == activity.id
+            let isParentStop = event.kind == .stop && !event.isSubagent
+            guard pane.hudChildReads[activity.id] == nil, isChildStop || isParentStop else { continue }
+            readHUDChildUsage(pane, parentPath: parentPath, session: session, id: activity.id,
+                              child: isChildStop ? event.subagentTranscriptPath : nil)
+        }
+    }
+
+    private func readHUDChildUsage(_ pane: Pane, parentPath: String, session: String, id: String, child: String?) {
         pane.hudChildReads[id] = .loading
         let generation = telemetryGeneration[pane.id, default: 0]
         let queue = transcripts.queue
@@ -126,7 +135,8 @@ extension LmuxController {
             }
             pane.hudChildReads[id] = .loaded
             pane.agent.recordSubagentUsage(sessionID: session, id: id, inputTokens: usage.inputTokens,
-                                           outputTokens: usage.outputTokens)
+                                           outputTokens: usage.outputTokens, observedStart: usage.observedStart,
+                                           observedEnd: usage.observedEnd, agentType: usage.agentType)
         }
     }
 }

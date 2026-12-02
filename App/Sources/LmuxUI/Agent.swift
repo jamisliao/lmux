@@ -362,7 +362,9 @@ extension LmuxController {
             if agent.usageLimitResets != pane.agent.usageLimitResets { pane.usageLimitDeadline = nil }
             pane.agent = agent
         }
-        if e.kind == .subagentStop { loadHUDChildUsage(pane, event: e, parentPath: parentTranscript) }
+        if e.kind == .subagentStop || (e.kind == .stop && !e.isSubagent) {
+            loadHUDChildUsage(pane, event: e, parentPath: parentTranscript)
+        }
         // Background tool activity updates the sidebar through observed fields. The existing
         // attention timer can recalculate the later quiet deadline when it next fires.
         if pane.workspace !== model.selected, attentionWork != nil,

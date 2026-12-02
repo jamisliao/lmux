@@ -352,6 +352,21 @@ func checkHUDChildTranscript(_ report: Report, controller c: LmuxController) asy
         report.check("a subsequent SubagentStop retries a child transcript that was unavailable on first read",
                      missingBeforeRetry && retryArrived && retried?.inputTokens == 31 && retried?.outputTokens == 11,
                      "missing=\(missingBeforeRetry) arrived=\(retryArrived)")
+
+        let missedStop = folder.appendingPathComponent("agent-running.jsonl")
+        let attributed = [
+            #"{"type":"user","sessionId":"hud-parent","agentId":"running","timestamp":"2026-12-02T00:00:00.000Z"}"#,
+            #"{"type":"assistant","sessionId":"hud-parent","agentId":"running","timestamp":"2026-12-02T00:00:09.000Z","message":{"id":"run","usage":{"input_tokens":8,"output_tokens":5}}}"#
+        ]
+        try Data(attributed.joined(separator: "\n").utf8).write(to: missedStop)
+        try Data(#"{"agentType":"Explore"}"#.utf8).write(to: folder.appendingPathComponent("agent-running.meta.json"))
+        try hook("Stop")
+        let recovered = await waitFor(2) {
+            let row = store.display(for: pane).subagentActivities.first { $0.id == "running" }
+            return row?.name == "Explore" && row?.isRunning == false && row?.elapsed(at: Date()) == 9
+                && row?.inputTokens == 8 && row?.outputTokens == 5
+        }
+        report.check("parent Stop fills a completed child's name, observed timing, and usage from its transcript", recovered)
         let beforeClear = Date().addingTimeInterval(-1)
         c.clearStatus(pane)
         try hook("SubagentStart", childID: "sent-before-clear", sentAt: beforeClear)

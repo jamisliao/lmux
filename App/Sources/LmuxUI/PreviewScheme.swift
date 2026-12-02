@@ -20,6 +20,11 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     static let maxMarkdownBytes = 2 * 1024 * 1024
     var approvedRoot: PreviewRoot?
     private var htmlRoots: [URL: URL] = [:]
+    private var diagramDocument: URL?
+    private var diagrams: [UUID: String] = [:]
+    private var diagramTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    var mermaidRenderer: MermaidPreviewRenderer?
+    private static let diagramQuery = "lmux-mermaid"
 
     /// 檔案對應的 `lmux-preview:///<路徑>`。
     static func url(for file: URL, html: Bool = false) -> URL {
@@ -111,7 +116,10 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     /// 這個 scheme 對 `file` 的回應：內容與 MIME type；不給的檔案回傳 nil。
     /// `mainDocument`：這個請求是整頁（主框架）本身。純文字檔只當整頁回應；Markdown 頁面用 `<img>` 之類
     /// 引用純文字檔時拒絕，和加入純文字預覽前一樣（beat: plain-text-preview）。
-    static func response(for file: URL, mainDocument: Bool = false, approvedRoot: PreviewRoot? = nil) -> (data: Data, mime: String)? {
+    static func response(
+        for file: URL, mainDocument: Bool = false, approvedRoot: PreviewRoot? = nil,
+        mermaidImage: ((String) -> URL?)? = nil
+    ) -> (data: Data, mime: String)? {
         guard !PreviewTarget.hasUnsafeScalar(file.path) else { return nil }
         let real: URL
         if let approvedRoot {
@@ -130,7 +138,7 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
                 let page: String
                 switch fileKind {
                 case .markdown:
-                    page = MarkdownHTML.page(text, title: file.lastPathComponent)
+                    page = MarkdownHTML.page(text, title: file.lastPathComponent, mermaidImage: mermaidImage)
                 case .text:
                     page = MarkdownHTML.textPage(text, title: file.lastPathComponent)
                 case .html:
@@ -160,11 +168,31 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
         }
         let document = task.request.mainDocumentURL
         let response: (data: Data, mime: String)?
+        if url.scheme == Self.scheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let entry = parts.queryItems?.first(where: { $0.name == Self.diagramQuery }) {
+            var main = parts
+            main.query = nil
+            guard document == diagramDocument, main.url == diagramDocument,
+                  let id = entry.value.flatMap(UUID.init(uuidString:)), let source = diagrams[id] else {
+                task.didFailWithError(URLError(.noPermissionsToReadFile))
+                return
+            }
+            drawDiagram(source, in: webView, task: task, url: url)
+            return
+        }
         if url.scheme == Self.htmlScheme {
             // WebKit never receives a file URL or a pathname-based read grant for approved HTML.
             response = htmlResource(file, document: document)
         } else if document?.scheme?.lowercased() == Self.scheme {
-            response = Self.response(for: file, mainDocument: document == url, approvedRoot: approvedRoot)
+            if document == url {
+                diagramDocument = url
+                diagrams.removeAll(keepingCapacity: true)
+                response = Self.response(for: file, mainDocument: true, approvedRoot: approvedRoot) { source in
+                    self.diagramURL(for: source, document: url)
+                }
+            } else {
+                response = Self.response(for: file, approvedRoot: approvedRoot)
+            }
         } else {
             response = nil
         }
@@ -194,5 +222,36 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
         return (data, mime)
     }
 
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    private func diagramURL(for source: String, document: URL) -> URL? {
+        guard diagrams.count < 24, source.utf8.count <= 32 * 1024,
+              var parts = URLComponents(url: document, resolvingAgainstBaseURL: false) else { return nil }
+        let id = UUID()
+        diagrams[id] = source
+        parts.queryItems = [URLQueryItem(name: Self.diagramQuery, value: id.uuidString)]
+        return parts.url
+    }
+
+    private func drawDiagram(_ source: String, in webView: WKWebView, task: WKURLSchemeTask, url: URL) {
+        let key = ObjectIdentifier(task as AnyObject)
+        let dark = webView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        diagramTasks[key] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let renderer = mermaidRenderer ?? MermaidPreviewRenderer.shared
+            let data = await renderer.png(for: source, dark: dark)
+            guard !Task.isCancelled else { return }
+            self.diagramTasks[key] = nil
+            guard let data else {
+                task.didFailWithError(URLError(.cannotDecodeContentData))
+                return
+            }
+            task.didReceive(URLResponse(url: url, mimeType: "image/png", expectedContentLength: data.count,
+                                        textEncodingName: nil))
+            task.didReceive(data)
+            task.didFinish()
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        diagramTasks.removeValue(forKey: ObjectIdentifier(task as AnyObject))?.cancel()
+    }
 }

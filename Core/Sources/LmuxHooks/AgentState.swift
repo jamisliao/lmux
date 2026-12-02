@@ -104,8 +104,10 @@ public struct PaneAgent: Sendable, Equatable {
         subagentActivity.record(event)
     }
 
-    public mutating func recordSubagentUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?) {
-        subagentActivity.recordUsage(sessionID: sessionID, id: id, inputTokens: inputTokens, outputTokens: outputTokens)
+    public mutating func recordSubagentUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?,
+                                              observedStart: Date? = nil, observedEnd: Date? = nil, agentType: String? = nil) {
+        subagentActivity.recordUsage(sessionID: sessionID, id: id, inputTokens: inputTokens, outputTokens: outputTokens,
+                                     observedStart: observedStart, observedEnd: observedEnd, agentType: agentType)
     }
 
     public mutating func resetToolStream() {
