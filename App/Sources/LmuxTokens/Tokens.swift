@@ -392,7 +392,7 @@ public enum LmuxTokens {
         public static let dragHandlePillHeight: CGFloat = 2.5
 
         // Liquid Glass Layout Dimensions
-        public static let footerHeight: CGFloat = 32
+        public static let footerHeight: CGFloat = 46
         public static let rightInspectorWidthDefault: CGFloat = 320
         public static let rightInspectorWidthMin: CGFloat = 240
         public static let rightInspectorWidthMax: CGFloat = 1600

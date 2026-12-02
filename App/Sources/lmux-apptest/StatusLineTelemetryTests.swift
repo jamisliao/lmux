@@ -39,6 +39,7 @@ func runStatusLineTelemetryTests() async -> Int32 {
             payload: .init(
                 sessionID: session,
                 sessionName: "  StatusLine title  ",
+                effort: .init(level: "xhigh"),
                 model: .init(displayName: "Official model"),
                 contextWindow: .init(contextWindowSize: 200_000, usedPercentage: 25),
                 rateLimits: .init(fiveHour: .init(usedPercentage: 38))
@@ -73,6 +74,8 @@ func runStatusLineTelemetryTests() async -> Int32 {
             && display.outputTokens == 44 && display.cacheReadTokens == 900 && display.estimatedCostUSD == 0.42)
     r.check("footer uses a cleaned StatusLine session name for the bound pane only",
             footer.sessionName == "StatusLine title" && store.display(for: sibling).sessionName == nil)
+    r.check("footer uses reported reasoning effort only for the bound pane",
+            footer.effortText == "Xhigh" && store.display(for: sibling).effortLevel == nil)
     let previousTitle = pane.titleState
     pane.titleState.setManualTitle("My pane title")
     r.check("footer honors a locally chosen title over the StatusLine name",

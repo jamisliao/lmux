@@ -179,8 +179,17 @@ public struct StatusLinePayload: Sendable, Equatable, Decodable {
         }
     }
 
+    public struct EffortInfo: Sendable, Equatable, Decodable {
+        public var level: String?
+
+        public init(level: String? = nil) {
+            self.level = level
+        }
+    }
+
     public var sessionID: String?
     public var sessionName: String?
+    public var effort: EffortInfo?
     public var transcriptPath: String?
     public var cwd: String?
     public var model: ModelInfo?
@@ -194,6 +203,7 @@ public struct StatusLinePayload: Sendable, Equatable, Decodable {
     enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
         case sessionName = "session_name"
+        case effort
         case transcriptPath = "transcript_path"
         case cwd
         case model
@@ -205,13 +215,15 @@ public struct StatusLinePayload: Sendable, Equatable, Decodable {
         case promptCache = "prompt_cache"
     }
 
-    public init(sessionID: String? = nil, sessionName: String? = nil, transcriptPath: String? = nil, cwd: String? = nil,
+    public init(sessionID: String? = nil, sessionName: String? = nil, effort: EffortInfo? = nil,
+                transcriptPath: String? = nil, cwd: String? = nil,
                 model: ModelInfo? = nil, contextWindow: ContextWindowInfo? = nil,
                 cost: CostInfo? = nil, rateLimits: RateLimitsInfo? = nil,
                 workspace: WorkspaceInfo? = nil, worktree: WorktreeInfo? = nil,
                 promptCache: PromptCacheInfo? = nil) {
         self.sessionID = sessionID
         self.sessionName = sessionName
+        self.effort = effort
         self.transcriptPath = transcriptPath
         self.cwd = cwd
         self.model = model

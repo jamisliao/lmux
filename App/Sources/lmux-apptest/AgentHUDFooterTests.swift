@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import LmuxTokens
 import LmuxTranscript
 @testable import LmuxUI
 
@@ -17,17 +18,8 @@ func checkAgentHUDFooterLayout(_ report: Report) {
     telemetry.runningSubagentCount = 2
     let git = GitDiffSnapshot(cwd: "/tmp", isGitRepo: true, branch: "main", totalAdded: 4, totalDeleted: 2)
     let wide = WindowFooterView.presentation(telemetry: telemetry, git: git, now: start.addingTimeInterval(5))
-    let widths: [CGFloat] = [1_240, 930, 735, 575, 440]
-    let expected: [[WindowFooterView.Field]] = [
-        [.session, .status, .quota, .model, .context, .elapsed, .subagents, .git],
-        [.session, .status, .quota, .model, .context, .elapsed, .subagents],
-        [.session, .status, .quota, .model, .elapsed],
-        [.session, .status, .quota],
-        [.session, .status, .quota]
-    ]
-    let layouts = widths.map { WindowFooterView.visibleFields(at: $0, presentation: wide) }
-    report.check("HUD footer retains session name, status, and quota across widths", layouts == expected,
-                 String(describing: layouts))
+    report.check("HUD footer switches model and quota capsule from inline to stacked at its compact width",
+                 !WindowFooterView.usesStackedMetrics(at: 790) && WindowFooterView.usesStackedMetrics(at: 600))
 
     let later = WindowFooterView.presentation(telemetry: telemetry, git: git, now: start.addingTimeInterval(12))
     report.check("HUD footer shows active children, genuine zero quota, and a shared-time countdown",
@@ -56,7 +48,7 @@ func checkMountedAgentHUDFooter(_ report: Report, controller: LmuxController) as
     let sessionName = "修正付款流程 · Reconcile card transactions"
     let now = Date()
     var telemetry = PaneTelemetryDisplay(
-        model: modelName, sessionName: sessionName, contextUsedTokens: 50_000, contextLimitTokens: 200_000, contextPercent: 0.25,
+        model: modelName, sessionName: sessionName, effortLevel: "high", contextUsedTokens: 50_000, contextLimitTokens: 200_000, contextPercent: 0.25,
         isActiveAgent: true, agentDisplay: .running(nil), agentKind: .claude,
         rateLimits: .init(fiveHour: .init(usedPercentage: 31, resetsAt: now.addingTimeInterval(1800)),
                           sevenDay: .init(usedPercentage: 62, resetsAt: now.addingTimeInterval(86_400)))
@@ -66,26 +58,25 @@ func checkMountedAgentHUDFooter(_ report: Report, controller: LmuxController) as
     let git = GitDiffSnapshot(cwd: "/tmp", isGitRepo: true, branch: "footer-fixture", totalAdded: 4, totalDeleted: 2)
     let host = NSHostingView(rootView: WindowFooterView(model: controller.model, telemetry: telemetry, git: git))
     host.sizingOptions = []
-    host.frame = NSRect(x: 0, y: 0, width: 1_240, height: 32)
+    host.frame = NSRect(x: 0, y: 0, width: 1_240, height: LmuxTokens.Layout.footerHeight)
     controller.root.addSubview(host, positioned: .above, relativeTo: nil)
     defer { host.removeFromSuperview() }
 
     func showsBothQuotas(_ labels: [String]) -> Bool {
-        labels.contains { $0.contains("5h 31% ") && $0.contains("7d 62% ") }
+        labels.contains { $0.contains(modelName) && $0.contains("思考程度 High") && $0.contains("5h 31% ") && $0.contains("7d 62% ") }
     }
 
     _ = await waitFor(1) { showsBothQuotas(footerLabels(host)) }
     let wide = footerLabels(host)
     host.frame.size.width = 600
     _ = await waitFor(1) {
-        let labels = footerLabels(host)
-        return showsBothQuotas(labels) && !labels.contains { $0.contains(modelName) }
+        showsBothQuotas(footerLabels(host))
     }
     let narrow = footerLabels(host)
-    report.check("Mounted HUD Footer keeps both usage windows, their countdowns, and the session name at minimum width",
+    report.check("Mounted HUD Footer groups model, effort and both countdowns at minimum width",
                  showsBothQuotas(wide) && showsBothQuotas(narrow)
                      && narrow.contains { $0.contains(sessionName) && $0.contains("執行中") }
-                     && narrow.contains { $0.contains("切換右側欄") },
+                     && narrow.contains("Context") && narrow.contains { $0.contains("切換右側欄") },
                  "wide: \(wide) narrow: \(narrow)")
 }
 

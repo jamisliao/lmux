@@ -26,6 +26,7 @@ public final class FooterBackdrop: GlassBackdropView {
 public struct FooterPresentation: Equatable {
     public let modelText: String
     public let sessionName: String?
+    public let effortText: String?
     public let agentState: AgentDisplay
     public let statusText: String?
     public let latestToolText: String?
@@ -41,13 +42,15 @@ public struct FooterPresentation: Equatable {
     public let gitDeletedText: String?
     public let elapsedText: String?
     public let runningSubagentCount: Int?
-    public let quotaText: String?
+    fileprivate let quotaPeriods: [String]
+    public var quotaText: String? { quotaPeriods.isEmpty ? nil : quotaPeriods.joined(separator: " · ") }
     fileprivate let timesActivity: Bool
     fileprivate let quotaExpiry: Date?
 
     public init(
         modelText: String,
         sessionName: String? = nil,
+        effortText: String? = nil,
         agentState: AgentDisplay = .idle,
         statusText: String? = nil,
         latestToolText: String? = nil,
@@ -63,12 +66,13 @@ public struct FooterPresentation: Equatable {
         gitDeletedText: String? = nil,
         elapsedText: String? = nil,
         runningSubagentCount: Int? = nil,
-        quotaText: String? = nil,
+        quotaPeriods: [String] = [],
         timesActivity: Bool = false,
         quotaExpiry: Date? = nil
     ) {
         self.modelText = modelText
         self.sessionName = sessionName
+        self.effortText = effortText
         self.agentState = agentState
         self.statusText = statusText
         self.latestToolText = latestToolText
@@ -84,7 +88,7 @@ public struct FooterPresentation: Equatable {
         self.gitDeletedText = gitDeletedText
         self.elapsedText = elapsedText
         self.runningSubagentCount = runningSubagentCount
-        self.quotaText = quotaText
+        self.quotaPeriods = quotaPeriods
         self.timesActivity = timesActivity
         self.quotaExpiry = quotaExpiry
     }
@@ -102,7 +106,7 @@ private struct FooterHoverButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    Capsule()
                         .fill(hovered || configuration.isPressed ? T.Colors.glassCardHover.color : Color.clear)
                 )
                 .onHover { hovered = $0 }
@@ -114,6 +118,9 @@ private struct FooterHoverButtonStyle: ButtonStyle {
 
 public struct WindowFooterView: View {
     @Bindable var model: AppModel
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private static let pillHeight: CGFloat = 34
     var telemetry: PaneTelemetryDisplay?
     var git: GitDiffSnapshot?
     var onInspectTab: ((InspectorTab) -> Void)?
@@ -201,6 +208,7 @@ public struct WindowFooterView: View {
         return FooterPresentation(
             modelText: model,
             sessionName: telemetry?.sessionName,
+            effortText: telemetry?.effortLevel?.capitalized,
             agentState: agentState,
             statusText: statusText,
             latestToolText: latestToolText,
@@ -216,7 +224,7 @@ public struct WindowFooterView: View {
             gitDeletedText: deletedText,
             elapsedText: elapsed,
             runningSubagentCount: hasTelemetry ? telemetry?.runningSubagentCount : nil,
-            quotaText: quota?.text,
+            quotaPeriods: quota?.periods ?? [],
             timesActivity: telemetry?.isTimingActivity == true,
             quotaExpiry: quota?.expiresAt
         )
@@ -224,7 +232,7 @@ public struct WindowFooterView: View {
 
     private static func quotaSummary(
         for telemetry: PaneTelemetryDisplay?, now: Date
-    ) -> (text: String, expiresAt: Date?)? {
+    ) -> (periods: [String], expiresAt: Date?)? {
         guard let telemetry, let product = telemetry.quotaProduct, product != .agy,
               let limits = telemetry.rateLimits else { return nil }
         var expiry: Date?
@@ -239,33 +247,11 @@ public struct WindowFooterView: View {
             }
             return fields.isEmpty ? nil : "\(name) \(fields.joined(separator: " "))"
         }
-        return summaries.isEmpty ? nil : (summaries.joined(separator: " · "), expiry)
+        return summaries.isEmpty ? nil : (summaries, expiry)
     }
 
-    enum Field: Equatable {
-        case session, status, elapsed, model, subagents, context, quota, git
-    }
-
-    static func visibleFields(at width: CGFloat, presentation: FooterPresentation) -> [Field] {
-        // Keep the session, status and reported quotas visible before fitting secondary details.
-        var remaining = width - (presentation.sessionName == nil ? 148 : 318)
-        var fields: [Field] = presentation.sessionName == nil ? [.status] : [.session, .status]
-        if presentation.quotaText != nil {
-            fields.append(.quota)
-            remaining -= 226
-        }
-        let optionalFields: [(Field, Bool, CGFloat)] = [
-            (.model, presentation.modelText != "—", 124),
-            (.context, presentation.contextRatio != nil, 86),
-            (.elapsed, presentation.elapsedText != nil, 58),
-            (.subagents, (presentation.runningSubagentCount ?? 0) > 0, 38),
-            (.git, presentation.gitAddedText != nil, 108)
-        ]
-        for (field, available, space) in optionalFields where available && remaining >= space {
-            fields.append(field)
-            remaining -= space
-        }
-        return fields
+    static func usesStackedMetrics(at width: CGFloat) -> Bool {
+        width < 790
     }
 
     public var body: some View {
@@ -274,23 +260,25 @@ public struct WindowFooterView: View {
         let presentation = Self.presentation(telemetry: telem, git: git, now: hudClock?.now ?? Date())
 
         GeometryReader { geometry in
-            let fields = Self.visibleFields(at: geometry.size.width, presentation: presentation)
+            let compact = Self.usesStackedMetrics(at: geometry.size.width)
+            let countdown = presentation.quotaExpiry
             let demand = AgentHUDClock.Demand(
-                isTimingActivity: fields.contains(.elapsed) && presentation.timesActivity,
-                expiresAt: fields.contains(.quota) ? presentation.quotaExpiry : nil
+                isTimingActivity: !compact && presentation.timesActivity,
+                expiresAt: countdown
             )
-            HStack(spacing: 6) {
-                traceButton(presentation, fields: fields)
-                Spacer(minLength: 0)
-                if fields.contains(.git) { gitButton(presentation) }
-                separator
-                HStack(spacing: 2) {
-                    iconButton("eye", label: "即時預覽") { onInspectTab?(.preview) }
-                    iconButton("sidebar.right", label: "切換右側欄 (⌥⌘B)", active: model.inspectorVisible) {
-                        if let onToggleInspector { onToggleInspector() } else { model.inspectorVisible.toggle() }
-                    }
+            HStack(spacing: compact ? 6 : 9) {
+                sessionButton(presentation, compact: compact)
+                if let ratio = presentation.contextRatio {
+                    FooterContextMeter(ratio: ratio, percent: presentation.contextPercentText)
+                        .frame(width: min(160, max(116, geometry.size.width * 0.2)), height: Self.pillHeight)
+                        .modifier(pill)
+                        .fixedSize()
                 }
-                .fixedSize()
+                Spacer(minLength: 0)
+                if presentation.modelText != "—" || presentation.quotaText != nil {
+                    metricsButton(presentation, compact: compact)
+                }
+                tools(presentation, compact: compact)
             }
             .frame(height: geometry.size.height)
             .onChange(of: demand, initial: true) { _, demand in
@@ -302,112 +290,196 @@ public struct WindowFooterView: View {
         .onDisappear { hudClock?.setDemand(.init(), for: .footer) }
     }
 
-    private func traceButton(_ presentation: FooterPresentation, fields: [Field]) -> some View {
-        let style = switch presentation.agentState {
+    private var pill: FooterPill {
+        FooterPill(reduceTransparency: reduceTransparency)
+    }
+
+    private func sessionButton(_ presentation: FooterPresentation, compact: Bool) -> some View {
+        let (phase, tint) = switch presentation.agentState {
         case .running: ("執行中", T.Colors.statusRunningText.color)
         case .needsInput: ("等待回應", T.Colors.statusNeedsInputText.color)
         case .done: ("已完成", T.Colors.statusDoneText.color)
         case .failed: ("失敗", T.Colors.diffRemovedFg.color)
         case .idle: ("閒置", T.Colors.textSecondary.color)
         }
-        let elapsed = fields.contains(.elapsed) ? presentation.elapsedText : nil
-        let modelName = fields.contains(.model) ? presentation.modelText : nil
-        let context = fields.contains(.context) ? "Context \(presentation.contextPercentText)" : nil
-        let quota = fields.contains(.quota) ? presentation.quotaText : nil
-        let subagents = fields.contains(.subagents) ? presentation.runningSubagentCount : nil
-        let labels = [presentation.sessionName, style.0, elapsed, modelName, context, quota,
-                      subagents.map { "\($0) 個子 agent" }].compactMap { $0 }
-
+        let elapsed = compact ? nil : presentation.elapsedText
+        let count = presentation.runningSubagentCount ?? 0
+        let children = !compact && count > 0 ? "\(count) 個子 agent" : nil
+        let labels = [presentation.sessionName, phase, elapsed, children].compactMap { $0 }
         let help = [presentation.sessionName, presentation.statusText].compactMap { $0 }.joined(separator: " · ")
-
         return Button {
             onInspectTab?(.trace)
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Circle().fill(tint).frame(width: 6, height: 6)
                 if let name = presentation.sessionName {
                     Text(name)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(T.Colors.textPrimary.color)
                         .frame(maxWidth: 160, alignment: .leading)
-                        .layoutPriority(1)
                 }
-                HStack(spacing: 5) {
-                    Circle().fill(style.1).frame(width: 6, height: 6)
-                    Text(style.0).foregroundStyle(style.1)
-                    if let elapsed { Text(elapsed).monospacedDigit() }
+                if !compact || presentation.sessionName == nil {
+                    Text(phase).foregroundStyle(tint).fixedSize()
                 }
-                .fixedSize()
-                if modelName != nil || context != nil || quota != nil || subagents != nil {
-                    separator
-                    if let modelName {
-                        Text(modelName)
-                            .frame(maxWidth: 112, alignment: .leading)
-                    }
-                    if let context { Text(context).monospacedDigit().fixedSize() }
-                    if let quota { Text(quota).monospacedDigit().fixedSize() }
-                    if let subagents {
-                        Label("\(subagents)", systemImage: "person.2")
-                            .monospacedDigit()
-                            .fixedSize()
-                    }
+                if let elapsed { Text(elapsed).monospacedDigit().fixedSize() }
+                if children != nil {
+                    Label("\(count)", systemImage: "person.2").monospacedDigit().fixedSize()
                 }
             }
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 11, weight: .medium))
             .lineLimit(1)
             .foregroundStyle(T.Colors.textSecondary.color)
-            .padding(.horizontal, 6)
-            .frame(minHeight: 26)
-            .contentShape(Rectangle())
+            .padding(.horizontal, compact ? 8 : 11)
+            .frame(height: Self.pillHeight)
+            .contentShape(Capsule())
         }
         .buttonStyle(FooterHoverButtonStyle())
+        .modifier(pill)
         .accessibilityLabel("執行記錄 · \(labels.joined(separator: " · "))")
         .help(help.isEmpty ? "執行記錄" : help)
     }
 
+    private func metricsButton(_ presentation: FooterPresentation, compact: Bool) -> some View {
+        let hasModel = presentation.modelText != "—"
+        let periods = presentation.quotaPeriods
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+            : AnyLayout(HStackLayout(spacing: 9))
+        let labels = [hasModel ? presentation.modelText : nil, presentation.effortText.map { "思考程度 \($0)" },
+                      presentation.quotaText].compactMap { $0 }
+
+        return Button {
+            onInspectTab?(.trace)
+        } label: {
+            layout {
+                if hasModel {
+                    HStack(spacing: 5) {
+                        Text(presentation.modelText)
+                            .foregroundStyle(T.Colors.textSecondary.color)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 138, alignment: .leading)
+                        if let effort = presentation.effortText {
+                            Text(effort)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(T.Colors.statusRunningText.color)
+                        }
+                    }
+                    .font(.system(size: compact && !periods.isEmpty ? 10 : 12))
+                }
+                if !periods.isEmpty {
+                    if hasModel && !compact { separator }
+                    HStack(spacing: compact ? 6 : 9) {
+                        ForEach(periods.indices, id: \.self) { index in
+                            if index > 0 { separator }
+                            Text(periods[index])
+                        }
+                    }
+                    .font(.system(size: compact ? 11 : 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(T.Colors.textPrimary.color)
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, compact ? 8 : 11)
+            .frame(height: Self.pillHeight)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(FooterHoverButtonStyle())
+        .modifier(pill)
+        .fixedSize()
+        .accessibilityLabel(labels.joined(separator: " · "))
+        .help(labels.joined(separator: " · "))
+    }
+
     private var separator: some View {
         Rectangle()
-            .fill(T.Colors.separator.color)
-            .frame(width: 1, height: 12)
+            .fill(T.Colors.glassBorder.color)
+            .frame(width: 1, height: 11)
             .accessibilityHidden(true)
     }
 
-    private func gitButton(_ presentation: FooterPresentation) -> some View {
-        Button {
-            onInspectTab?(.diff)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.triangle.branch")
-                    .foregroundStyle(T.Colors.textSecondary.color)
-                if let added = presentation.gitAddedText, let deleted = presentation.gitDeletedText {
-                    Text(added).foregroundStyle(T.Colors.diffAddedFg.color)
-                    Text(deleted).foregroundStyle(T.Colors.diffRemovedFg.color)
-                }
+    private func tools(_ presentation: FooterPresentation, compact: Bool) -> some View {
+        let size: CGFloat = compact ? 25 : 28
+        return HStack(spacing: 2) {
+            if presentation.gitAddedText != nil {
+                iconButton("arrow.triangle.branch",
+                           label: "Git 變更：\(presentation.gitBranchText)，\(presentation.gitChangesText)",
+                           width: size) { onInspectTab?(.diff) }
             }
-            .font(.system(size: 12, weight: .medium))
-            .monospacedDigit()
-            .lineLimit(1)
-            .padding(.horizontal, 6)
-            .frame(maxWidth: 102, minHeight: 26)
-            .contentShape(Rectangle())
+            iconButton("eye", label: "即時預覽", width: size) { onInspectTab?(.preview) }
+            iconButton("sidebar.right", label: "切換右側欄 (⌥⌘B)", width: size, active: model.inspectorVisible) {
+                if let onToggleInspector { onToggleInspector() } else { model.inspectorVisible.toggle() }
+            }
         }
+        .padding(.horizontal, 3)
+        .frame(height: Self.pillHeight)
+        .modifier(pill)
         .fixedSize()
-        .buttonStyle(FooterHoverButtonStyle())
-        .accessibilityLabel("Git 變更：\(presentation.gitBranchText)，\(presentation.gitChangesText)")
-        .help("\(presentation.gitBranchText) · \(presentation.gitChangesText)")
     }
 
     private func iconButton(
-        _ symbol: String, label: String, active: Bool = false, action: @escaping () -> Void
+        _ symbol: String, label: String, width: CGFloat, active: Bool = false, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(active ? T.Colors.statusRunningText.color : T.Colors.textSecondary.color)
-                .frame(width: 28, height: 26)
-                .contentShape(Rectangle())
+                .frame(width: width, height: 26)
+                .contentShape(Capsule())
         }
         .buttonStyle(FooterHoverButtonStyle())
         .accessibilityLabel(label)
         .help(label)
+    }
+}
+
+private struct FooterPill: ViewModifier {
+    let reduceTransparency: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background(reduceTransparency ? T.Colors.sidebarBackground.color : T.Colors.glassCard.color, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(
+                    LinearGradient(colors: [T.Colors.glassHighlightBorder.color, T.Colors.glassBorder.color],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+            }
+    }
+}
+
+private struct FooterContextMeter: View {
+    let ratio: Double
+    let percent: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fill = 0.0
+
+    var body: some View {
+        HStack {
+            Text("Context").font(.system(size: 11, weight: .medium))
+            Spacer(minLength: 6)
+            Text(percent).font(.system(size: 12, weight: .semibold)).monospacedDigit()
+        }
+        .foregroundStyle(T.Colors.textPrimary.color)
+        .padding(.horizontal, 10)
+        .frame(maxHeight: .infinity)
+        .background {
+            GeometryReader { geometry in
+                Rectangle()
+                    .fill(T.Colors.activePaneRing.color.opacity(0.32))
+                    .overlay(alignment: .trailing) {
+                        if fill > 0 { Rectangle().fill(T.Colors.statusRunningText.color.opacity(0.48)).frame(width: 1) }
+                    }
+                    .frame(width: geometry.size.width * fill)
+            }
+            .clipShape(Capsule())
+        }
+        .onChange(of: ratio, initial: true) { _, value in
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.65)) { fill = value }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Context")
+        .accessibilityValue(percent)
     }
 }

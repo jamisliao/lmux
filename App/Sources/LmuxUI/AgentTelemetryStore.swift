@@ -9,6 +9,7 @@ public struct PaneTelemetryDisplay: Equatable {
     public var activityEndedAt: Date?
     public var model: String?
     public var sessionName: String?
+    public var effortLevel: String?
     public var turnCount: Int
     public var contextUsedTokens: Int
     public var contextLimitTokens: Int
@@ -25,6 +26,7 @@ public struct PaneTelemetryDisplay: Equatable {
 
     public init(model: String? = nil,
                 sessionName: String? = nil,
+                effortLevel: String? = nil,
                 turnCount: Int = 0,
                 contextUsedTokens: Int = 0,
                 contextLimitTokens: Int = 0,
@@ -40,6 +42,7 @@ public struct PaneTelemetryDisplay: Equatable {
                 rateLimits: AccountRateLimits? = nil) {
         self.model = model
         self.sessionName = sessionName
+        self.effortLevel = effortLevel
         self.turnCount = turnCount
         self.contextUsedTokens = contextUsedTokens
         self.contextLimitTokens = contextLimitTokens
@@ -92,6 +95,7 @@ public final class AgentTelemetryStore {
     private struct StatusLineTelemetry {
         let sessionID: String?
         let sessionName: String?
+        let effortLevel: String?
         let modelDisplayName: String?
         let contextUsedTokens: Int?
         let contextLimitTokens: Int?
@@ -151,6 +155,7 @@ public final class AgentTelemetryStore {
         var display = PaneTelemetryDisplay(
             model: model,
             sessionName: pane.sessionTitle ?? official?.sessionName,
+            effortLevel: official?.effortLevel,
             turnCount: turns,
             contextUsedTokens: contextUsed,
             contextLimitTokens: contextLimit,
@@ -253,6 +258,7 @@ public final class AgentTelemetryStore {
         let snapshot = StatusLineTelemetry(
             sessionID: payload.sessionID,
             sessionName: sessionName.flatMap { $0.isEmpty ? nil : $0 },
+            effortLevel: displayText(payload.effort?.level),
             modelDisplayName: displayText(payload.model?.displayName) ?? displayText(payload.model?.id),
             contextUsedTokens: contextUsed,
             contextLimitTokens: contextLimit,
