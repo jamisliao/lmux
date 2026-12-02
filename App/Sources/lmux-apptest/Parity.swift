@@ -65,12 +65,23 @@ func runParity() async -> Int32 {
             "\(String(describing: hit(edge)))")
     // The wheel over the scroller scrolls the terminal (never the scroller's empty document).
     let before = s.scrollbar!.offset
-    if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 5, wheel2: 0, wheel3: 0),
-       let wheel = NSEvent(cgEvent: cg), let target = hit(edge) ?? sc.scroller {
+    // Hit testing is covered above. Deliver to the actual native control here so fade timing
+    // cannot change the target between that assertion and the wheel check.
+    let target = sc.scroller
+    let eventSource = CGEventSource(stateID: .privateState)
+    let event = eventSource.flatMap {
+        CGEvent(scrollWheelEvent2Source: $0, units: .line, wheelCount: 1, wheel1: 5, wheel2: 0, wheel3: 0)
+    }.flatMap { NSEvent(cgEvent: $0) }
+    let wheelMoved: Bool
+    if let target, let wheel = event, wheel.scrollingDeltaY == 5 {
         target.scrollWheel(with: wheel)
+        wheelMoved = await waitFor(2) { s.scrollbar!.offset < before }
+    } else {
+        wheelMoved = false
     }
-    _ = await waitFor(2) { s.scrollbar!.offset < before }
-    r.check("the wheel over the scroller scrolls the terminal", s.scrollbar!.offset < before, "\(before) -> \(s.scrollbar!.offset)")
+    let delta = event?.scrollingDeltaY.description ?? "missing"
+    r.check("the wheel over the scroller scrolls the terminal", wheelMoved,
+            "\(before) -> \(s.scrollbar!.offset), deltaY=\(delta), target=\(String(describing: target))")
     // Dragging the knob scrolls the terminal (scroll_to_row).
     sc.liveScroll(toPosition: 0)
     _ = await waitFor(2) { s.scrollbar?.offset == 0 }

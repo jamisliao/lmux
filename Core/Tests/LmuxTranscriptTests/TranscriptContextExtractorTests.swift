@@ -52,4 +52,26 @@ final class TranscriptContextExtractorTests: XCTestCase {
         XCTAssertEqual(summary.touchedFiles, ["/repo/Router.swift", "/repo/Helper.swift", "/repo/Config.swift"])
         XCTAssertEqual(TranscriptContextExtractor.extract(title: nil, turns: []).recentTurns, [])
     }
+
+    func testClaudeCommandTagsAndNoiseBlocksAreCleanedAndHousekeepingSkipped() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jsonl")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let lines = [
+            #"{"type":"custom-title","customTitle":"cs-header"}"#,
+            #"{"type":"user","uuid":"u1","parentUuid":null,"turnOrigin":"human","message":{"role":"user","content":"<command-name>/clear</command-name> <command-message>clear</command-message> <command-args></command-args>"}}"#,
+            #"{"type":"user","uuid":"u2","parentUuid":"u1","turnOrigin":"human","message":{"role":"user","content":"<system-reminder>internal note</system-reminder>修補 Slack 測試範圍"}}"#,
+            #"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"id":"m2","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"好的，先確認範圍。"}]}}"#,
+            #"{"type":"user","uuid":"u3","parentUuid":"a2","turnOrigin":"human","message":{"role":"user","content":"<command-name>/compact</command-name> <command-message>compact</command-message> <command-args></command-args>"}}"#,
+            #"{"type":"user","uuid":"u4","parentUuid":"u3","turnOrigin":"human","message":{"role":"user","content":"<command-name>/plan</command-name> <command-message>plan</command-message> <command-args>加入驗證腳本</command-args>"}}"#,
+            #"{"type":"user","uuid":"u5","parentUuid":"u4","turnOrigin":"human","message":{"role":"user","content":"<bash-input>git status -s</bash-input>"}}"#
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: tmp, atomically: true, encoding: .utf8)
+
+        let idx = TranscriptIndex(url: tmp)
+        _ = try idx.update()
+        let summary = TranscriptContextExtractor.extract(title: idx.customTitle, turns: idx.turns)
+
+        XCTAssertEqual(summary.initialGoal, "修補 Slack 測試範圍")
+        XCTAssertEqual(summary.recentTurns.map(\.promptSummary), ["/plan 加入驗證腳本", "! git status -s"])
+    }
 }

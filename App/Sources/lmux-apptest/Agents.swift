@@ -118,76 +118,94 @@ func runAgents() async -> Int32 {
                                                          "last_assistant_message": "All set."]))
     r.check("…the hooks' turn notifies once", hp.agent.state == .done && c.notifier.postedCount == n1 + 1)
 
-    // Keep an exited child in the reporter's group until after the assertions. Bash reaps
-    // its foreground job before taking the terminal back, so a separate parent holds the child.
-    let groupFile = dir.appendingPathComponent("last-reporter-group")
-    let zombieFile = dir.appendingPathComponent("last-reporter-zombie")
-    let reapFile = dir.appendingPathComponent("reap-last-reporter")
-    let reaper = dir.appendingPathComponent("last-reporter-reaper.py")
-    try? """
-    import os, pathlib, subprocess, time
+    func reporterExitFixture(_ name: String, holdMember: Bool = false) ->
+        (launcher: URL, ready: URL, release: URL, zombie: URL, reap: URL) {
+        let fixtureDir = dir.appendingPathComponent(name)
+        try? fm.createDirectory(at: fixtureDir, withIntermediateDirectories: true)
+        let groupFile = fixtureDir.appendingPathComponent("reporter-group")
+        let readyFile = fixtureDir.appendingPathComponent("member-ready")
+        let releaseFile = fixtureDir.appendingPathComponent("release-member")
+        let zombieFile = fixtureDir.appendingPathComponent("zombie")
+        let reapFile = fixtureDir.appendingPathComponent("reap")
+        let reaper = fixtureDir.appendingPathComponent("hold-zombie.py")
+        let reporter = fixtureDir.appendingPathComponent("my-agent")
+        let launcher = fixtureDir.appendingPathComponent("launch.sh")
+        // Bash reaps its own reporter before taking the terminal back. A separate parent lets
+        // the fixture control when another member of the job exits and when it gets reaped.
+        try? """
+        import os, pathlib, subprocess, time
 
-    root = pathlib.Path(__file__).parent
-    group_file = root / "last-reporter-group"
-    deadline = time.monotonic() + 15
-    while not group_file.is_file() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    group = int(group_file.read_text())
-    gate_read, gate_write = os.pipe()
-    child = os.fork()
-    if child == 0:
-        os.close(gate_write)
-        os.read(gate_read, 1)
-        os._exit(0)
-    os.close(gate_read)
-    try:
-        try:
-            os.setpgid(child, group)
-        finally:
-            os.close(gate_write)
+        root = pathlib.Path(__file__).parent
+        group_file = root / "reporter-group"
         deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            state = subprocess.check_output(["/bin/ps", "-o", "state=", "-p", str(child)], text=True)
-            if state.strip().startswith("Z"):
-                (root / "last-reporter-zombie").touch()
-                break
+        while not group_file.is_file() and time.monotonic() < deadline:
             time.sleep(0.01)
-        while not (root / "reap-last-reporter").is_file() and time.monotonic() < deadline:
-            time.sleep(0.01)
-    finally:
-        os.waitpid(child, 0)
-    """.write(to: reaper, atomically: true, encoding: .utf8)
-    let lastAgent = dir.appendingPathComponent("last/my-agent")
-    try? fm.createDirectory(at: lastAgent.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try? """
-    #!/bin/sh
-    printf '%s\\n' "$$" > '\(groupFile.path).tmp'
-    mv '\(groupFile.path).tmp' '\(groupFile.path)'
-    while :; do read -r x; done
-    """.write(to: lastAgent, atomically: true, encoding: .utf8)
-    chmod(lastAgent.path, 0o755)
-    let lastLaunch = dir.appendingPathComponent("launch-last.sh")
-    try? """
-    #!/bin/bash
-    set -m
-    python3 '\(reaper.path)' &
-    '\(lastAgent.path)'
-    while :; do read -r x; done
-    """.write(to: lastLaunch, atomically: true, encoding: .utf8)
-    chmod(lastLaunch.path, 0o755)
-    let lws = c.newWorkspace(select: false, program: lastLaunch.path)
+        group = int(group_file.read_text())
+        gate_read, gate_write = os.pipe()
+        child = os.fork()
+        if child == 0:
+            os.close(gate_write)
+            os.read(gate_read, 1)
+            os._exit(0)
+        os.close(gate_read)
+        try:
+            try:
+                os.setpgid(child, group)
+                if \(holdMember ? "True" : "False"):
+                    (root / "member-ready").touch()
+                    while not (root / "release-member").is_file() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+            finally:
+                os.close(gate_write)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                state = subprocess.check_output(["/bin/ps", "-o", "state=", "-p", str(child)], text=True)
+                if state.strip().startswith("Z"):
+                    (root / "zombie").touch()
+                    (root / "member-ready").touch()
+                    break
+                time.sleep(0.01)
+            while not (root / "reap").is_file() and time.monotonic() < deadline:
+                time.sleep(0.01)
+        finally:
+            os.waitpid(child, 0)
+        """.write(to: reaper, atomically: true, encoding: .utf8)
+        try? """
+        #!/bin/sh
+        printf '%s\\n' "$$" > "\(groupFile.path).tmp"
+        mv "\(groupFile.path).tmp" "\(groupFile.path)"
+        while :; do read -r x; done
+        """.write(to: reporter, atomically: true, encoding: .utf8)
+        try? """
+        #!/bin/bash
+        set -m
+        python3 "\(reaper.path)" &
+        "\(reporter.path)"
+        while :; do read -r x; done
+        """.write(to: launcher, atomically: true, encoding: .utf8)
+        chmod(reporter.path, 0o755)
+        chmod(launcher.path, 0o755)
+        return (launcher, readyFile, releaseFile, zombieFile, reapFile)
+    }
+
+    // The reporter's last words: it reported and quit before lmux looked.
+    let lastWords = reporterExitFixture("last-words")
+    let lws = c.newWorkspace(select: false, program: lastWords.launcher.path)
     let lp = lws.panes[0]
     let lastReporterReady = await waitFor(15) {
-        c.foregroundIs(lp, app: "my-agent") && fm.fileExists(atPath: zombieFile.path)
+        c.foregroundIs(lp, app: "my-agent") && fm.fileExists(atPath: lastWords.ready.path)
     }
     c.programStatus(lp, report(.working))
     let agentGroup = lp.surface!.foregroundPID
     c.reporterExitGrace = 60  // (here its exit isn't acted on: the steps below are the last words)
-    let killed = lastReporterReady && agentGroup > 0 && kill(agentGroup, SIGKILL) == 0
-    let back = killed ? await waitFor(5) { lp.surface!.foregroundPID != agentGroup && c.runningProcess(lp) == nil } : false
-    let unreaped = killed && (kill(-agentGroup, 0) == 0 || errno == EPERM)
-    r.check("my-agent quit and the shell has the terminal while an exited member is unreaped",
-            back && unreaped, "ready \(lastReporterReady), killed \(killed), shell \(foregroundName(lp) ?? "-"), group present \(unreaped)")
+    let killedReporter = lastReporterReady && agentGroup > 0 && kill(agentGroup, SIGKILL) == 0
+    let back = killedReporter ? await waitFor(5) {
+        lp.surface!.foregroundPID != agentGroup && c.runningProcess(lp) == nil
+    } : false
+    let zombieGroupVisible = killedReporter && (kill(-agentGroup, 0) == 0 || errno == EPERM)
+    r.check("my-agent quit, the shell has the terminal, and an exited job member is unreaped",
+            lastReporterReady && back && zombieGroupVisible,
+            "ready \(lastReporterReady), shell \(foregroundName(lp) ?? "-"), group still visible \(zombieGroupVisible)")
     _ = c.foregroundArgv(lp, lp.surface!.foregroundPID)
     r.check("…a shell in front is remembered with a watch for its exec (it may be one that forked the next job)",
             lp.programArgv?.group == lp.surface!.foregroundPID && lp.programArgvWatch?.isCancelled == false)
@@ -209,7 +227,7 @@ func runAgents() async -> Int32 {
     r.check("gone without a clear (next prompt title): forgotten, the done stays", lp.programApp == nil && lp.agent.state == .done)
     c.programStatus(lp, report(.blocked, "question"))
     r.check("…and from then on its name from the shell counts for nothing", !lp.needsInput && c.notifier.postedCount == n2 + 1)
-    try? Data().write(to: reapFile)
+    try? Data().write(to: lastWords.reap)
 
     // Ctrl-Z: the reporter is stopped, not gone. The shell's foreground is no reason to believe its name.
     // (An interactive bash takes the terminal back from a stopped job, as a prompt does; no rc, no history.)
@@ -238,46 +256,40 @@ func runAgents() async -> Int32 {
     r.check("…killed: forgotten at the next title check (a running row goes idle)", zp.programApp == nil && zp.agent.state == .idle)
     c.closeWorkspace(zws)
 
-    // The foreground leader exits first. The remaining member keeps the reporter live until
-    // its own kernel exit event, with no clear, title change, or poll.
+    // The reporter is killed without a title change or clear. Another job member outlives
+    // the leader; only its exit ends the row and clears the header.
     let prevWS = c.model.selected
-    let watchDir = dir.appendingPathComponent("watch", isDirectory: true)
-    try? fm.createDirectory(at: watchDir, withIntermediateDirectories: true)
-    let memberFile = watchDir.appendingPathComponent("member")
-    let watchedAgent = script("watch/my-agent", """
-    /bin/sleep 30 &
-    printf '%s\\n' "$!" > '\(memberFile.path).tmp' && mv '\(memberFile.path).tmp' '\(memberFile.path)'
-    wait
-    """)
-    let watchedLaunch = watchDir.appendingPathComponent("launch.sh")
-    try? "#!/bin/bash\nset -m\n'\(watchedAgent.path)'\nwhile :; do read -r x; done\n"
-        .write(to: watchedLaunch, atomically: true, encoding: .utf8)
-    chmod(watchedLaunch.path, 0o755)
-    let dws = c.newWorkspace(program: watchedLaunch.path)
+    let exitWatch = reporterExitFixture("reporter-exit", holdMember: true)
+    let dws = c.newWorkspace(program: exitWatch.launcher.path)
     let dp = dws.panes[0]
-    let dUp = await waitFor(15) { fm.fileExists(atPath: memberFile.path) && c.foregroundIs(dp, app: "my-agent") }
-    let member = (try? String(contentsOf: memberFile, encoding: .utf8))
-        .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
-    let dGroup = dp.foregroundPID
-    let sameGroup = dUp && dGroup > 0 && member > 0 && member != dGroup && getpgid(member) == dGroup
-    r.check("(setup) the reporter is in front and its child shares the group", sameGroup, foregroundName(dp) ?? "-")
+    let dUp = await waitFor(15) {
+        c.foregroundIs(dp, app: "my-agent") && fm.fileExists(atPath: exitWatch.ready.path)
+    }
+    r.check("(setup) the reporter is in front and its job contains another live member",
+            dUp, foregroundName(dp) ?? "-")
     c.programStatus(dp, report(.working))
     c.flushPaneChrome()
     let named = dp.view.header.label.stringValue
     let dTitle = dp.title
+    let dGroup = dp.surface!.foregroundPID
     let leaderWatch = dp.programExitWatch
-    let killedLeader = sameGroup && kill(dGroup, SIGKILL) == 0
-    let watchingMember = killedLeader ? await waitFor(3) {
-        guard let watch = dp.programExitWatch else { return false }
-        return watch !== leaderWatch && !watch.isCancelled
+    let killedLeader = dUp && dGroup > 0 && kill(dGroup, SIGKILL) == 0
+    let leaderEnded = killedLeader ? await waitFor(3) {
+        leaderWatch?.isCancelled == true && dp.foregroundPID != dGroup
     } : false
-    r.check("the reporter stays running while its remaining group member is watched",
-            watchingMember && dp.programApp == "my-agent" && dp.agent.state == .running, "\(dp.display)")
-    let memberKilled = sameGroup && getpgid(member) == dGroup && kill(member, SIGKILL) == 0
-    r.check("(setup) the remaining reporter group member is terminated", memberKilled)
-    let ended = await waitFor(3) { dp.programApp == nil && dp.agent.state == .idle }
+    let watchingMember = leaderEnded ? await waitFor(3) {
+        guard let memberWatch = dp.programExitWatch else { return false }
+        return memberWatch !== leaderWatch && !memberWatch.isCancelled
+    } : false
+    r.check("the reporter stays running after its leader exits while another member is alive",
+            watchingMember && ClaudeProcess.groupAlive(dGroup) && dp.programApp == "my-agent" && dp.agent.state == .running,
+            "leader ended \(leaderEnded), watching member \(watchingMember), \(dp.display)")
+    try? Data().write(to: exitWatch.release)
+    let ended = leaderEnded ? await waitFor(3) {
+        dp.programApp == nil && dp.agent.state == .idle && fm.fileExists(atPath: exitWatch.zombie.path)
+    } : false
     c.flushPaneChrome()
-    r.check("the reporter goes idle after its last member exits, with no title change and no poll",
+    r.check("the reporter goes idle after the remaining member exits, with no title change or poll",
             ended && dp.title == dTitle && dp.programExitWatch == nil
             && c.actionLog.contains { $0.contains("program gone without a clear: pane=\(dp.id.prefix(8))") }, "\(dp.display)")
     r.check("…the header named it while it ran, and doesn't after", named == "my-agent"
@@ -288,6 +300,7 @@ func runAgents() async -> Int32 {
     r.check("…once", dp.agent.state == .done && !dp.failed)
     c.checkClaudeStillRunning(dp)
     r.check("…and the next title change ends it", dp.lastWords == nil && dp.programApp == nil && dp.agent.state == .done)
+    try? Data().write(to: exitWatch.reap)
     c.closeWorkspace(dws)
     if let prevWS { c.select(prevWS) }
 
@@ -360,20 +373,37 @@ func runAgents() async -> Int32 {
     let catLaunch = dir.appendingPathComponent("cat.sh")
     try? "#!/bin/bash\nset -m\nsleep 0.5\ncat '\(spoof.path)'\nwhile :; do read -r x; done\n".write(to: catLaunch, atomically: true, encoding: .utf8)
     chmod(catLaunch.path, 0o755)
+    // Count completed callbacks on the fixture's own surface before sampling the shared totals.
+    // Ghostty dispatches these callbacks to main, so each observer is installed before the first await.
+    func observeProgramReports(in pane: Pane) -> () -> Int {
+        var received = 0
+        if let surface = pane.surface, let handle = surface.onProgramStatus {
+            surface.onProgramStatus = { status in
+                handle(status)
+                received += 1
+            }
+        }
+        return { received }
+    }
+
     let n3 = c.notifier.postedCount
     let ignored0 = c.ignoredProgramReports, lookupsCat = c.argvLookups
     let cws = c.newWorkspace(select: false, program: catLaunch.path)
     let cp = cws.panes[0]
-    await sleepMs(1500)
+    let catReportCount = observeProgramReports(in: cp)
+    let catBatchComplete = await waitFor(5 * ciSlow) { catReportCount() >= 3 }
     r.check("a file with OSC 7501 reports shown with cat: no state, no notification",
             cp.programApp == nil && cp.agent.state == .idle && c.notifier.postedCount == n3, "\(cp.display)")
     let joined = c.actionLog.filter { $0.contains("pane=\(cp.id.prefix(8))") }.joined(separator: " | ")
     // (One log line per foreground group: cat's, and the shell's for any looked at after cat quit.)
     // (A lookup per job and per exec: cat's group as the shell forked it, as cat, then the shell's after.)
     r.check("…all three seen and refused; a lookup per job and exec, one log line per job",
-            c.ignoredProgramReports - ignored0 == 3 && c.argvLookups - lookupsCat <= 3
+            catBatchComplete && c.ignoredProgramReports - ignored0 == 3 && c.argvLookups - lookupsCat <= 3
             && (1...2).contains(joined.components(separatedBy: "ignored").count - 1),
-            "\(c.ignoredProgramReports - ignored0) refused, \(c.argvLookups - lookupsCat) lookups " + joined)
+            "\(catReportCount()) received, \(c.ignoredProgramReports - ignored0) refused, \(c.argvLookups - lookupsCat) lookups " + joined)
+    // Disarm queued callbacks even if the batch timed out, before the next batch takes its baseline.
+    cp.surface?.onProgramStatus = nil
+    c.closeWorkspace(cws)
     // A file full of them: one process lookup and one log line for the job, not one per report.
     let flood = dir.appendingPathComponent("flood.txt")
     try? String(repeating: "\u{1b}]7501;state=blocked:app=e2e-agent\u{1b}\\\u{1b}]7501;state=working:app=flood-x\u{1b}\\", count: 300)
@@ -384,11 +414,14 @@ func runAgents() async -> Int32 {
     let ignored1 = c.ignoredProgramReports, lookups1 = c.argvLookups
     let fws = c.newWorkspace(select: false, program: floodLaunch.path)
     let fp = fws.panes[0]
-    let allSeen = await waitFor(5) { c.ignoredProgramReports - ignored1 == 600 }
+    let floodReportCount = observeProgramReports(in: fp)
+    let floodBatchComplete = await waitFor(5) { floodReportCount() >= 600 }
     let floodLog = c.actionLog.filter { $0.contains("pane=\(fp.id.prefix(8))") && $0.contains("ignored") }
     r.check("…600 reports from tail (two names, alternating): all refused, 1 log line, no state",
-            allSeen && floodLog.count == 1 && c.argvLookups - lookups1 == 1 && fp.programApp == nil && c.notifier.postedCount == n3,
-            "\(c.ignoredProgramReports - ignored1) refused, \(floodLog.count) lines, \(c.argvLookups - lookups1) lookups")
+            floodBatchComplete && c.ignoredProgramReports - ignored1 == 600 && floodLog.count == 1
+            && c.argvLookups - lookups1 == 1 && fp.programApp == nil && c.notifier.postedCount == n3,
+            "\(floodReportCount()) received, \(c.ignoredProgramReports - ignored1) refused, \(floodLog.count) lines, \(c.argvLookups - lookups1) lookups")
+    fp.surface?.onProgramStatus = nil
     c.closeWorkspace(fws)
     // A file named like the app it claims, shown by a program that takes it as an argument, and a
     // wrapper running a printer under its own name: `sort notes`, `xargs cat`.

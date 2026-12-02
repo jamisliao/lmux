@@ -8,12 +8,18 @@ import AppKit
 import LmuxHooks
 import LmuxTokens
 import LmuxTranscript
+import Observation
 @testable import LmuxUI
 
 @MainActor
 func runLiquidGlassTelemetry() async -> Int32 {
     let r = Report()
     r.section = "liquid-glass-telemetry"
+    let missingGit = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    let spawnFailure = await GitDiffService.runGitHardened(["status"], cwd: "/tmp", gitPath: missingGit)
+    r.check("Git spawn failure returns an error without crashing", spawnFailure.status == -1)
+    let trace = InspectorTraceView.presentation(for: .init(contextUsedTokens: 12_000, cacheReadTokens: 8_000))
+    r.check("Trace presents cache count and share of context input", trace.cacheTokensText == "8.0k · 66.7%")
 
     // 1. parseNumstat & parseUnifiedDiff
     let sampleNumstat = """
@@ -554,24 +560,20 @@ func runLiquidGlassTelemetry() async -> Int32 {
 
     let slowConfigGit = fm.temporaryDirectory.appendingPathComponent("slowcfg-git-\(UUID().uuidString)")
     let slowStarted = fm.temporaryDirectory.appendingPathComponent("slowcfg-start-\(UUID().uuidString)")
-    let slowRelease = fm.temporaryDirectory.appendingPathComponent("slowcfg-rel-\(UUID().uuidString)")
     let slowPidFile = fm.temporaryDirectory.appendingPathComponent("slowcfg-pid-\(UUID().uuidString)")
     defer {
-        try? Data().write(to: slowRelease)
         try? fm.removeItem(at: slowConfigGit)
         try? fm.removeItem(at: slowStarted)
-        try? fm.removeItem(at: slowRelease)
         try? fm.removeItem(at: slowPidFile)
     }
     try? """
     #!/bin/sh
     for a in "$@"; do
       case "$a" in
-        rev-parse)
+        config)
           echo $$ > "\(slowPidFile.path)"
           touch "\(slowStarted.path)"
-          while [ ! -f "\(slowRelease.path)" ]; do sleep 0.01; done
-          exit 1
+          exec /bin/sleep 30
           ;;
       esac
     done
@@ -587,12 +589,14 @@ func runLiquidGlassTelemetry() async -> Int32 {
     supersedeSvc.refresh(cwd: nil, immediate: true)
     var slowPidExited = false
     if let slowPid {
-        slowPidExited = await waitFor(8) { Darwin.kill(slowPid, 0) != 0 }
+        slowPidExited = await waitFor(1.5) { Darwin.kill(slowPid, 0) != 0 }
+        if !slowPidExited { _ = Darwin.kill(slowPid, SIGTERM) }
     }
     await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { cont.resume() } }
     await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { cont.resume() } }
-    r.check("superseded git config termination does not overwrite newer refresh(cwd: nil) snapshot",
-            startedConfig && slowPidExited && !supersedeSvc.isLoading && supersedeSvc.snapshot.cwd == nil && !supersedeSvc.snapshot.isGitRepo)
+    r.check("superseded Git config exits before its timeout and leaves the new workspace snapshot intact",
+            startedConfig && slowPidExited && !supersedeSvc.isLoading && supersedeSvc.snapshot.cwd == nil && !supersedeSvc.snapshot.isGitRepo,
+            "started=\(startedConfig) exitedBeforeTimeout=\(slowPidExited)")
 
     // F18 / F27: inherited GIT_* and protocol/ssh/lazy-fetch env vars are stripped/disabled in child git processes
     func checkInheritedGitEnvStripping() async {
@@ -1073,6 +1077,38 @@ func runLiquidGlassTelemetry() async -> Int32 {
     r.check("sessionEnd clears telemetry snapshot in AgentTelemetryStore",
             d.contextUsedTokens == 0)
 
+    // Finishing a tool updates the trace while the workspace and tab still show the same status.
+    let background = c.newWorkspace(select: false)
+    let backgroundPane = background.panes[0]
+    let callID = "background-telemetry-tool"
+    let toolPayload: [String: Any] = [
+        "session_id": "background-telemetry-session",
+        "tool_name": "Bash",
+        "tool_use_id": callID,
+    ]
+    c.handleHook(try! HookEvent(paneID: backgroundPane.id, payload:
+        toolPayload.merging(["hook_event_name": "PreToolUse"]) { _, name in name }))
+
+    final class ChangeFlag: @unchecked Sendable { var fired = false }
+    let sidebarChange = ChangeFlag()
+    let traceChange = ChangeFlag()
+    withObservationTracking {
+        _ = background.rowDetail(now: c.model.clock)
+        _ = background.waitsForUsageLimit
+        _ = background.tabItems(selected: false)
+    } onChange: { sidebarChange.fired = true }
+    withObservationTracking { _ = store.display(for: backgroundPane) }
+        onChange: { traceChange.fired = true }
+
+    c.handleHook(try! HookEvent(paneID: backgroundPane.id, payload:
+        toolPayload.merging(["hook_event_name": "PostToolUse"]) { _, name in name }))
+    r.check("background tool completion updates the trace without invalidating sidebar rows",
+            backgroundPane.agent.state == .running
+            && !sidebarChange.fired && traceChange.fired
+            && store.display(for: backgroundPane).toolCalls.contains { $0.id == callID && $0.status == .succeeded },
+            "sidebar=\(sidebarChange.fired) trace=\(traceChange.fired)")
+    c.closeWorkspace(background)
+
     // Real JSONL transcript -> Controller.scheduleTelemetryRefresh -> TranscriptCache -> AgentTelemetryStore end-to-end
     let liveTranscript = fm.temporaryDirectory.appendingPathComponent("live-telemetry-\(UUID().uuidString).jsonl")
     defer { try? fm.removeItem(at: liveTranscript) }
@@ -1518,28 +1554,75 @@ func runLiquidGlassTelemetry() async -> Int32 {
             && optSvc.snapshotHasHunks && (optSvc.snapshot.files.first?.lines.isEmpty == false),
             "added=\(summaryAdded) hasHunks=\(summaryHasHunks) lines=\(summaryLines) diffs=\(summaryDiffCount)")
 
-    // Untracked files during includeHunks=false must NOT read file bodies; includeHunks=true loads them
+    // Untracked files during includeHunks=false count bounded additions for footer totals without loading hunks
     let deferredUntrackedFile = cleanOptRepo.appendingPathComponent("big_untracked.txt")
     try? (String(repeating: "untracked line\n", count: 50)).write(to: deferredUntrackedFile, atomically: true, encoding: .utf8)
     optSvc.refresh(cwd: cleanOptRepo.path, immediate: true, includeHunks: false)
     _ = await waitFor(8) { !optSvc.isLoading }
     let untrackedSummaryFile = optSvc.snapshot.files.first(where: { $0.path == "big_untracked.txt" })
-    let incompleteFooter = WindowFooterView.presentation(telemetry: nil, git: optSvc.snapshot)
+    let summaryFooter = WindowFooterView.presentation(telemetry: nil, git: optSvc.snapshot)
     optSvc.refresh(cwd: cleanOptRepo.path, immediate: true, includeHunks: true)
     _ = await waitFor(8) { !optSvc.isLoading }
     let untrackedFullFile = optSvc.snapshot.files.first(where: { $0.path == "big_untracked.txt" })
     let completeFooter = WindowFooterView.presentation(telemetry: nil, git: optSvc.snapshot)
-    r.check("footer distinguishes partial additions from exact additions",
-            incompleteFooter.gitAddedText == "+1…"
-            && incompleteFooter.gitChangesText == "+1… -0"
+    r.check("footer shows exact additions for normal untracked files in summary mode",
+            summaryFooter.gitAddedText == "+51"
+            && summaryFooter.gitChangesText == "+51 -0"
+            && !optSvc.snapshot.hasDeferredAdditions
             && completeFooter.gitAddedText == "+51")
-    r.check("includeHunks=false skips reading untracked file bodies until includeHunks=true",
+    r.check("includeHunks=false counts untracked additions via bounded read without storing hunks until includeHunks=true",
             untrackedSummaryFile != nil
             && untrackedSummaryFile?.lines.isEmpty == true
-            && untrackedSummaryFile?.added == 0
+            && untrackedSummaryFile?.added == 50
             && (untrackedFullFile?.lines.count ?? 0) == 50
             && untrackedFullFile?.added == 50,
-            "summaryLines=\(untrackedSummaryFile?.lines.count ?? -1) fullLines=\(untrackedFullFile?.lines.count ?? -1)")
+            "summaryLines=\(untrackedSummaryFile?.lines.count ?? -1) summaryAdded=\(untrackedSummaryFile?.added ?? -1) fullLines=\(untrackedFullFile?.lines.count ?? -1)")
+
+    let hugeUntrackedFile = cleanOptRepo.appendingPathComponent("huge_untracked.txt")
+    try? (String(repeating: "0123456789abcdef\n", count: 4500)).write(to: hugeUntrackedFile, atomically: true, encoding: .utf8)
+    optSvc.refresh(cwd: cleanOptRepo.path, immediate: true, includeHunks: false)
+    _ = await waitFor(8) { !optSvc.isLoading }
+    let hugeSummaryFooter = WindowFooterView.presentation(telemetry: nil, git: optSvc.snapshot)
+    r.check("oversized untracked file (>64KB) marks deferred additions in summary footer",
+            optSvc.snapshot.hasDeferredAdditions
+            && hugeSummaryFooter.gitAddedText?.hasSuffix("…") == true,
+            "deferred=\(optSvc.snapshot.hasDeferredAdditions) added=\(hugeSummaryFooter.gitAddedText ?? "nil")")
+    try? fm.removeItem(at: hugeUntrackedFile)
+
+    // Default Preview tab and collapsed Inspector both show exact untracked 3-line footer totals (F23)
+    let previewSummaryRepo = fm.temporaryDirectory.appendingPathComponent("git-preview-summary-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: previewSummaryRepo) }
+    try? fm.createDirectory(at: previewSummaryRepo, withIntermediateDirectories: true)
+    _ = await runProcess("/usr/bin/git", ["init", "-q", "-b", "main", previewSummaryRepo.path])
+    try? "base\n".write(to: previewSummaryRepo.appendingPathComponent("base.txt"), atomically: true, encoding: .utf8)
+    _ = await runProcess("/usr/bin/git", ["-C", previewSummaryRepo.path, "add", "base.txt"])
+    _ = await runProcess("/usr/bin/git", ["-C", previewSummaryRepo.path, "-c", "user.name=test", "-c", "user.email=t@e.com", "commit", "-m", "init"])
+    try? "one\ntwo\nthree\n".write(to: previewSummaryRepo.appendingPathComponent("three.txt"), atomically: true, encoding: .utf8)
+    let prevInspectorVisible = c.model.inspectorVisible
+    let prevInspectorTab = c.model.inspectorTab
+    defer {
+        c.model.inspectorVisible = prevInspectorVisible
+        c.model.inspectorTab = prevInspectorTab
+    }
+    c.showInspectorTab(.preview)
+    let summaryWs = c.newWorkspace(cwd: previewSummaryRepo.path, select: true)
+    defer { c.closeWorkspace(summaryWs) }
+    let previewSummaryReady = await waitFor(8) {
+        !c.model.gitDiffService.isLoading
+            && GitDiffService.sameDirectory(c.model.gitDiffService.snapshot.cwd, previewSummaryRepo.path)
+    }
+    let previewFooter = WindowFooterView.presentation(telemetry: nil, git: c.model.gitDiffService.snapshot)
+    c.model.inspectorVisible = false
+    c.model.gitDiffService.refresh(cwd: previewSummaryRepo.path, immediate: true, includeHunks: false)
+    let collapsedSummaryReady = await waitFor(8) { !c.model.gitDiffService.isLoading }
+    let collapsedFooter = WindowFooterView.presentation(telemetry: nil, git: c.model.gitDiffService.snapshot)
+    r.check("default Preview and collapsed Inspector show exact +3 -0 footer totals for 3-line untracked file",
+            previewSummaryReady && collapsedSummaryReady
+            && previewFooter.gitChangesText == "+3 -0"
+            && collapsedFooter.gitChangesText == "+3 -0",
+            "preview=\(previewFooter.gitChangesText) collapsed=\(collapsedFooter.gitChangesText)")
+
+    await checkIsolatedGitBooleans(r, controller: c)
 
     r.check("shouldRefreshGitAfterTool skips read-only tools and allows mutating tools",
             !LmuxController.shouldRefreshGitAfterTool("Read")
@@ -1564,6 +1647,38 @@ func runLiquidGlassTelemetry() async -> Int32 {
         let added = await runProcess("/usr/bin/git", ["-C", liveRepo.path, "add", "nested/tracked.txt"])
         let committed = await runProcess("/usr/bin/git", ["-C", liveRepo.path, "-c", "user.name=Test",
             "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"])
+        let linked = liveState.appendingPathComponent("linked")
+        let linkedResult = await runProcess("/usr/bin/git", ["-C", liveRepo.path, "worktree", "add", "--detach", linked.path])
+        let stagedLater = linked.appendingPathComponent("boundary.txt")
+        try (String(repeating: "a", count: 65_535) + "文\n").write(to: stagedLater, atomically: true, encoding: .utf8)
+        let linkedService = GitDiffService()
+        linkedService.observeActiveWorktree { true }
+        linkedService.refresh(cwd: linked.path, immediate: true)
+        let seenUntracked = await waitFor(5) {
+            linkedService.snapshot.files.contains { $0.path == "boundary.txt" && $0.added == 1 && $0.truncated }
+        }
+        let beforeStaging = linkedService.snapshot.files.first { $0.path == "boundary.txt" }?.status
+        let staged = await runProcess("/usr/bin/git", ["-C", linked.path, "add", "boundary.txt"])
+        let sawStaged = await waitFor(5) {
+            linkedService.snapshot.files.contains { $0.path == "boundary.txt" && $0.status == "A" }
+        }
+        r.check("linked Git index changes refresh truncated UTF-8 additions",
+                linkedResult.status == 0 && seenUntracked && beforeStaging != "A" && staged.status == 0 && sawStaged)
+        linkedService.refresh(cwd: nil)
+        let splitScalar = liveRepo.appendingPathComponent("split-scalar.txt")
+        try (String(repeating: "a", count: 65_534) + "\n文\n").write(to: splitScalar, atomically: true, encoding: .utf8)
+        let summaryService = GitDiffService()
+        summaryService.refresh(cwd: liveRepo.path, immediate: true, includeHunks: false)
+        let summaryReady = await waitFor(5) { !summaryService.isLoading && summaryService.snapshot.isGitRepo }
+        let summaryCount = summaryService.snapshot.files.first { $0.path == "split-scalar.txt" }?.added
+        let (splitLines, splitCount, truncated) = GitDiffService.readUntrackedLines(at: splitScalar, cwd: liveRepo.path)
+        r.check("untracked UTF-8 summary and hunks agree when the byte cap splits a scalar on a new line",
+                summaryReady && summaryCount == 2 && splitCount == summaryCount && splitLines.last?.text == "+文"
+                && truncated)
+        try fm.removeItem(at: splitScalar)
+        r.check("Git scope matches the checkout marker from a nested directory",
+                GitDiffService.sameDirectory(GitDiffService.validatedCheckoutRoot(reported: liveRepo.path, cwd: nested.path), liveRepo.path)
+                && GitDiffService.validatedCheckoutRoot(reported: otherDirectory.path, cwd: nested.path) == nil)
         let liveWorkspace = c.newWorkspace(cwd: liveRepo.path, select: true)
         c.showInspectorTab(.diff)
         let liveService = c.model.gitDiffService
@@ -1584,6 +1699,24 @@ func runLiquidGlassTelemetry() async -> Int32 {
                 && liveService.snapshot.totalAdded == 0 && liveService.snapshot.files.isEmpty
                 && c.model.inspectorPreviewURLByWorkspace[nextWorkspace.id] == nil
                 && c.model.inspectorPreviewURLByWorkspace[liveWorkspace.id] == nil)
+        let nonGitReady = await waitFor(5) { !liveService.isLoading && liveService.snapshot.cwd == otherDirectory.path }
+        final class PreviewLoadingChange: @unchecked Sendable { var fired = false }
+        let previewLoadingChange = PreviewLoadingChange()
+        withObservationTracking { _ = liveService.isLoading } onChange: { previewLoadingChange.fired = true }
+        let localNote = otherDirectory.appendingPathComponent("Local.md")
+        try "# Local".write(to: localNote, atomically: true, encoding: .utf8)
+        let localAdded = await waitFor(5) {
+            liveService.snapshot.previewCandidates.contains { $0.lastPathComponent == "Local.md" }
+        }
+        try fm.removeItem(at: localNote)
+        let localRemoved = await waitFor(5) {
+            !liveService.snapshot.previewCandidates.contains { $0.lastPathComponent == "Local.md" }
+        }
+        r.check("non-Git preview candidates update on creation and removal", nonGitReady && localAdded && localRemoved)
+        r.check("non-Git preview changes do not restart the Git loading cycle", !previewLoadingChange.fired)
+        let initLocal = await runProcess("/usr/bin/git", ["-C", otherDirectory.path, "init", "-q"])
+        let repoDetected = await waitFor(5) { liveService.snapshot.isGitRepo && !liveService.isLoading }
+        r.check("the active directory is detected as a Git checkout after git init", initLocal.status == 0 && repoDetected)
     } catch {
         r.check("live Git worktree fixtures", false, String(describing: error))
     }
@@ -1602,4 +1735,91 @@ func runLiquidGlassTelemetry() async -> Int32 {
     }
 
     return finish(r, c)
+}
+
+@MainActor
+private func checkIsolatedGitBooleans(_ r: Report, controller c: LmuxController) async {
+    let fm = FileManager.default
+    // F24: Isolated git config preserves validated core.filemode and core.ignorecase booleans for Diff and Ask
+    let cfgRepo = fm.temporaryDirectory.appendingPathComponent("git-core-cfg-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: cfgRepo) }
+    try? fm.createDirectory(at: cfgRepo, withIntermediateDirectories: true)
+    _ = await runProcess("/usr/bin/git", ["init", "-q", "-b", "main", cfgRepo.path])
+    let modeFile = cfgRepo.appendingPathComponent("script.sh")
+    try? "#!/bin/sh\necho ok\n".write(to: modeFile, atomically: true, encoding: .utf8)
+    _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "add", "script.sh"])
+    _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "-c", "user.name=test", "-c", "user.email=t@e.com", "commit", "-m", "init"])
+    _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "config", "core.filemode", "false"])
+    _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "config", "core.ignorecase", "true"])
+    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: modeFile.path)
+    let cfgSvc = GitDiffService()
+    cfgSvc.refresh(cwd: cfgRepo.path, immediate: true)
+    _ = await waitFor(8) { !cfgSvc.isLoading }
+    let cfgWs = c.newWorkspace(cwd: cfgRepo.path, select: false)
+    defer { c.closeWorkspace(cfgWs) }
+    let cfgPane = cfgWs.panes[0]
+    cfgPane.cwd = cfgRepo.path
+    let askSummaryClean = await AskContextBuilder.build(for: cfgPane, transcripts: c.transcripts, activeGitSnapshot: nil)
+    _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "config", "core.filemode", "true"])
+    cfgSvc.refresh(cwd: cfgRepo.path, immediate: true)
+    _ = await waitFor(8) { !cfgSvc.isLoading }
+    let modeChanged = cfgSvc.snapshot.files.contains { $0.path == "script.sh" }
+    for (value, expectedModeChange) in [("", false), ("-2", true), ("0x0", false)] {
+        _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "config", "core.filemode", value])
+        cfgSvc.refresh(cwd: cfgRepo.path, immediate: true)
+        let refreshed = await waitFor(8) { !cfgSvc.isLoading }
+        let hasModeChange = cfgSvc.snapshot.files.contains { $0.path == "script.sh" }
+        r.check("isolated Git honors core.filemode = \(value.debugDescription)",
+                refreshed && cfgSvc.snapshot.isGitRepo && hasModeChange == expectedModeChange)
+    }
+    _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "config", "core.filemode", "false"])
+    let repoConfig = cfgRepo.appendingPathComponent(".git/config")
+    do {
+        let originalConfig = try String(contentsOf: repoConfig, encoding: .utf8)
+        let includedConfig = repoConfig.deletingLastPathComponent().appendingPathComponent("included-config")
+        try "[core]\nfilemode = true\n".write(to: includedConfig, atomically: true, encoding: .utf8)
+        let configCases: [(String, String, Bool)] = [
+            ("quoted fragment", #"[core] filemode = 0"x0""#, false),
+            ("continued value", "[core]\n\tfilemode = fa\\\nlse", false),
+            ("continued quoted value", "[core]\n\tfilemode = \"o\\\nn\"", true),
+            ("escaped whitespace before zero", #"[core] filemode = "\t0""#, false),
+            ("direct setting with includes disabled", "[core] filemode = false\n[include]\npath = included-config", false),
+        ]
+        for (label, entry, expectedModeChange) in configCases {
+            let priorValue = expectedModeChange ? "false" : "true"
+            try (originalConfig + "\n[core]\n\tfilemode = \(priorValue)\n\(entry)\n")
+                .write(to: repoConfig, atomically: true, encoding: .utf8)
+            let native = await runProcess("/usr/bin/git", ["-C", cfgRepo.path,
+                "config", "--local", "--no-includes", "--type=bool", "--get", "core.filemode"])
+            cfgSvc.refresh(cwd: cfgRepo.path, immediate: true)
+            let refreshed = await waitFor(8) { !cfgSvc.isLoading }
+            let expected = expectedModeChange ? "true" : "false"
+            let nativeMatches = native.status == 0 && native.out.trimmingCharacters(in: .newlines) == expected
+            let actualModeChange = cfgSvc.snapshot.files.contains { $0.path == "script.sh" }
+            r.check("isolated Git honors \(label) for core.filemode",
+                    nativeMatches && refreshed && cfgSvc.snapshot.isGitRepo && actualModeChange == expectedModeChange)
+        }
+        try originalConfig.write(to: repoConfig, atomically: true, encoding: .utf8)
+    } catch {
+        r.check("write Git configuration syntax fixtures", false, "\(error)")
+    }
+    let tmpCase = cfgRepo.appendingPathComponent("script.tmp")
+    let upperCase = cfgRepo.appendingPathComponent("Script.sh")
+    try? fm.moveItem(at: modeFile, to: tmpCase)
+    try? fm.moveItem(at: tmpCase, to: upperCase)
+    _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "config", "core.ignorecase", "1k"])
+    cfgSvc.refresh(cwd: cfgRepo.path, immediate: true)
+    _ = await waitFor(8) { !cfgSvc.isLoading }
+    let ignoreCaseClean = cfgSvc.snapshot.files.isEmpty
+    _ = await runProcess("/usr/bin/git", ["-C", cfgRepo.path, "config", "core.ignorecase", "false"])
+    cfgSvc.refresh(cwd: cfgRepo.path, immediate: true)
+    _ = await waitFor(8) { !cfgSvc.isLoading }
+    let caseSensitiveDirty = !cfgSvc.snapshot.files.isEmpty
+    r.check("isolated git config preserves core.filemode and core.ignorecase for Diff and Ask",
+            cfgSvc.snapshot.isGitRepo
+            && askSummaryClean.gitChangedCount == 0
+            && modeChanged
+            && ignoreCaseClean
+            && caseSensitiveDirty,
+            "askChanged=\(askSummaryClean.gitChangedCount) modeChanged=\(modeChanged) ignoreCaseClean=\(ignoreCaseClean) caseSensitiveDirty=\(caseSensitiveDirty)")
 }

@@ -39,6 +39,32 @@ public enum TranscriptContextExtractor {
     private static let maxTurnTextCharacters = 220
     private static let maxTouchedFiles = 12
 
+    private static let housekeepingCommands: Set<String> = [
+        "/clear", "/compact", "/exit", "/help", "/status", "/cost", "/context",
+        "/model", "/resume", "/rewind", "/rename", "/config", "/login", "/logout",
+        "/mcp", "/doctor", "/permissions", "/memory"
+    ]
+
+    private static let strippedBlockTagNames: [String] = [
+        "system-reminder",
+        "local-command-caveat",
+        "local-command-stdout",
+        "local-command-stderr",
+        "bash-stdout",
+        "bash-stderr",
+        "task-notification",
+        "ide_opened_file",
+        "ide_selection",
+        "command-message",
+        "command-args"
+    ]
+
+    private struct CleanedPrompt {
+        let text: String
+        let isHousekeeping: Bool
+        let isClear: Bool
+    }
+
     public static func extract(
         title: String?,
         turns: [TranscriptIndex.Turn],
@@ -47,25 +73,37 @@ public enum TranscriptContextExtractor {
     ) -> TranscriptContextSummary {
         let cleanTitle = sanitizeSingleLine(title)
 
-        let goalTurn = turns.first { !(sanitizeSingleLine($0.prompt) ?? "").isEmpty }
-        let initialGoal = goalTurn.flatMap { sanitizeSingleLine($0.prompt) }.map {
-            String($0.prefix(maxGoalCharacters))
+        let parsed: [(turn: TranscriptIndex.Turn, prompt: CleanedPrompt)] = turns.compactMap { turn in
+            guard let cleaned = cleanPrompt(turn.prompt) else { return nil }
+            return (turn, cleaned)
         }
 
-        let remainingTurns: ArraySlice<TranscriptIndex.Turn>
-        if let goalTurn {
-            remainingTurns = turns.drop { $0.index <= goalTurn.index }
+        // If the session contains `/clear`, prefer the first meaningful turn after the last `/clear`.
+        let postClearSlice: ArraySlice<(turn: TranscriptIndex.Turn, prompt: CleanedPrompt)>
+        if let lastClearIdx = parsed.lastIndex(where: { $0.prompt.isClear }) {
+            let afterClear = parsed[(lastClearIdx + 1)...]
+            postClearSlice = afterClear.contains(where: { !$0.prompt.isHousekeeping }) ? afterClear : parsed[...]
         } else {
-            remainingTurns = turns[...]
+            postClearSlice = parsed[...]
         }
 
-        let recentSlice = maxRecentTurns > 0 ? remainingTurns.suffix(maxRecentTurns) : remainingTurns.prefix(0)
-        let recentTurns: [TranscriptTurnDigest] = recentSlice.compactMap { turn in
-            guard let prompt = sanitizeSingleLine(turn.prompt) else { return nil }
-            let reply = sanitizeSingleLine(turn.replyHead).map { String($0.prefix(maxTurnTextCharacters)) }
+        let meaningful = postClearSlice.filter { !$0.prompt.isHousekeeping }
+        let goalEntry = meaningful.first ?? postClearSlice.first
+        let initialGoal = goalEntry.map { String($0.prompt.text.prefix(maxGoalCharacters)) }
+
+        let remaining: [(turn: TranscriptIndex.Turn, prompt: CleanedPrompt)]
+        if let goalEntry {
+            remaining = meaningful.filter { $0.turn.index > goalEntry.turn.index }
+        } else {
+            remaining = Array(meaningful)
+        }
+
+        let recentSlice = maxRecentTurns > 0 ? remaining.suffix(maxRecentTurns) : remaining.prefix(0)
+        let recentTurns: [TranscriptTurnDigest] = recentSlice.map { entry in
+            let reply = cleanReply(entry.turn.replyHead).map { String($0.prefix(maxTurnTextCharacters)) }
             return TranscriptTurnDigest(
-                index: turn.index,
-                promptSummary: String(prompt.prefix(maxTurnTextCharacters)),
+                index: entry.turn.index,
+                promptSummary: String(entry.prompt.text.prefix(maxTurnTextCharacters)),
                 replySummary: reply
             )
         }
@@ -94,6 +132,66 @@ public enum TranscriptContextExtractor {
             recentTurns: recentTurns,
             touchedFiles: touchedFiles
         )
+    }
+
+    private static func cleanPrompt(_ raw: String) -> CleanedPrompt? {
+        // 1. Claude Code slash command wrapper:
+        //    <command-name>/compact</command-name> <command-message>compact</command-message> <command-args>...</command-args>
+        if let cmdNameRaw = extractTagContent(named: "command-name", in: raw),
+           let cmdName = sanitizeSingleLine(cmdNameRaw) {
+            let cmdArgs = extractTagContent(named: "command-args", in: raw).flatMap { sanitizeSingleLine($0) }
+            let normalizedName = cmdName.hasPrefix("/") ? cmdName : "/\(cmdName)"
+            let lower = normalizedName.lowercased()
+            let isClear = lower == "/clear"
+            let hasArgs = !(cmdArgs?.isEmpty ?? true)
+            let isHousekeeping = !hasArgs && housekeepingCommands.contains(lower)
+            let display = hasArgs ? "\(normalizedName) \(cmdArgs!)" : normalizedName
+            return CleanedPrompt(text: display, isHousekeeping: isHousekeeping, isClear: isClear)
+        }
+
+        // 2. Claude Code `!cmd` shell shortcut: <bash-input>cmd</bash-input>
+        if let bashRaw = extractTagContent(named: "bash-input", in: raw),
+           let bashCmd = sanitizeSingleLine(bashRaw) {
+            return CleanedPrompt(text: "! \(bashCmd)", isHousekeeping: false, isClear: false)
+        }
+
+        // 3. Regular prompt with any embedded Claude XML noise blocks stripped.
+        let withoutNoise = stripNoiseTagBlocks(raw)
+        guard let cleaned = sanitizeSingleLine(withoutNoise) else { return nil }
+        return CleanedPrompt(text: cleaned, isHousekeeping: false, isClear: false)
+    }
+
+    private static func cleanReply(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        return sanitizeSingleLine(stripNoiseTagBlocks(raw))
+    }
+
+    private static func extractTagContent(named tag: String, in text: String) -> String? {
+        let open = "<\(tag)>"
+        let close = "</\(tag)>"
+        guard let openRange = text.range(of: open),
+              let closeRange = text.range(of: close, range: openRange.upperBound..<text.endIndex) else {
+            return nil
+        }
+        return String(text[openRange.upperBound..<closeRange.lowerBound])
+    }
+
+    private static func stripNoiseTagBlocks(_ text: String) -> String {
+        var result = text
+        for tag in strippedBlockTagNames {
+            let open = "<\(tag)>"
+            let close = "</\(tag)>"
+            while let openRange = result.range(of: open) {
+                if let closeRange = result.range(of: close, range: openRange.upperBound..<result.endIndex) {
+                    result.replaceSubrange(openRange.lowerBound..<closeRange.upperBound, with: " ")
+                } else {
+                    result.removeSubrange(openRange)
+                }
+            }
+            // Remove any stray closing tag.
+            result = result.replacingOccurrences(of: close, with: " ")
+        }
+        return result
     }
 
     private static func sanitizeSingleLine(_ text: String?) -> String? {

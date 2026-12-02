@@ -153,7 +153,8 @@ public struct ToolCallStream: Sendable, Equatable {
             return
         }
 
-        if kind == .interrupt || (!event.isSubagent && ((kind == .stop && event.fullyIdle != false) || kind == .stopFailure)) {
+        let mainStopIsFinal = kind == .stop && event.fullyIdle != false && event.backgroundSubagentIDs?.isEmpty != false
+        if kind == .interrupt || (!event.isSubagent && (mainStopIsFinal || kind == .stopFailure)) {
             let finalStatus: ToolStatus = kind == .interrupt ? .interrupted : (kind == .stopFailure ? .failed : .succeeded)
             finalizeRunning(as: finalStatus, at: nowNanos)
             return

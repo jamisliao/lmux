@@ -35,7 +35,10 @@ step() {
 
 # apptest.sh, imetest.sh, measure_idle.sh and perf_budget.py go headless on their own, each with a
 # private LMUX_STATE_DIR. Don't export LMUX_HEADLESS here: lmux refuses it without a state dir.
-step core       bash -c 'cd Core && swift test'
+# The hook latency test measures process wall time. Run it apart from the other
+# Core suites so their Swift Testing tasks and child processes do not compete with it.
+step core       bash -c 'cd Core && swift test --skip SocketEndToEndTests.latency'
+step core-hook-latency bash -c 'cd Core && swift test --filter SocketEndToEndTests.latency'
 step bundle     App/scripts/bundle.sh
 if [ -d App/build/lmux.app ]; then
   if [ $quick = 1 ]; then step apptest App/scripts/apptest.sh --quick

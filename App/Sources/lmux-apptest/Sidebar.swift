@@ -284,6 +284,14 @@ func runSidebar() async -> Int32 {
     await click(host, at: rowPoint(c, 3), modifiers: .command)  // A B C, C active
     r.check("selection A B C (C active)", sel() == "ABC" && c.model.selected === ws[2], sel())
     let host2 = ws[2].panes[0]
+    // Wait for both foreground names in the final selection. The close card captures them once.
+    let busyPanes = [ws[1].panes[0], host2]
+    let busyReady = await waitFor(10) { busyPanes.allSatisfy { c.runningProcess($0) == "sleep" } }
+    r.check("B and C both run sleep before the close request", busyReady,
+            busyReady ? "" : busyPanes.map { pane in
+                "\(pane.workspace?.title ?? "?"): \(c.runningProcess(pane) ?? "none") (foreground \(pane.foregroundPID))"
+            }.joined(separator: ", "))
+    guard busyReady else { return finish(r, c) }
     await cmd("w", window: w)
     let msg = host2.view.overlay.card?.message.stringValue ?? ""
     r.check("⌘W with busy rows asks once for all of them", c.cardShown(host2) && titles() == "ABCD"

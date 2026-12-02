@@ -20,6 +20,8 @@ func runTitlebar() async -> Int32 {
     func offScreen() -> Bool { !NSScreen.screens.contains { $0.frame.intersects(w.frame) } }
     r.check("titled window, on no display, never key, app never active",
             w.styleMask.contains(.titled) && offScreen() && !w.isKeyWindow && !NSApp.isActive, "\(w.frame)")
+    r.check("offscreen window is hidden in Mission Control and excluded from window cycling",
+            w.collectionBehavior.contains([.transient, .ignoresCycle]), "\(w.collectionBehavior.rawValue)")
     guard let host = root.titlebarHost else {
         r.check("the window has a titlebar view for the buttons", false)
         return finish(r, c)

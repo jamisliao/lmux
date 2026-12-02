@@ -796,13 +796,12 @@ extension LmuxController {
         }
     }
 
-    /// The reporter is gone without a clear: a done or failed turn stays (as Claude's does), a
-    /// running or waiting one ends.
     func programMayBeGone(_ pane: Pane) {
         guard pane.programApp != nil, !ClaudeProcess.groupAlive(pane.programGroup) else { return }
         clearExitedProgramReport(pane)
     }
 
+    /// A done turn stays after the reporter exits, while a running or waiting one ends.
     private func clearExitedProgramReport(_ pane: Pane) {
         log("program gone without a clear: pane=\(pane.id.prefix(8))")
         forgetProgramReport(pane)
@@ -955,8 +954,10 @@ extension LmuxController {
     /// above it (whose argv `codex resume` replays, whose exit ends the session), never for a
     /// nested agent: those run under the app-server, so their first ancestor group isn't the pane's.
     func codexRunnerAsCodex(_ pane: Pane, _ e: HookEvent) -> HookEvent {
+        guard e.agent == .codex, let pgid = e.claudePGID,
+              let parentGroup = e.claudeAncestorGroups.first, parentGroup > 0, parentGroup != pgid else { return e }
         let fg = pane.foregroundPID
-        guard e.agent == .codex, fg > 0, let pgid = e.claudePGID, pgid != fg, e.claudeAncestorGroups.first == fg else { return e }
+        guard fg == parentGroup else { return e }
         var e = e
         e.claudePGID = fg
         e.claudePID = ClaudeProcess.representative(ofGroup: fg) ?? e.claudePID

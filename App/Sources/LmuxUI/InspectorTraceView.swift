@@ -31,7 +31,14 @@ public struct InspectorTraceView: View {
         let limitK = formatTokens(display.contextLimitTokens)
         let inText = formatTokens(display.inputTokens)
         let outText = formatTokens(display.outputTokens)
-        let cacheText = formatTokens(display.cacheReadTokens)
+        let cacheText: String
+        if display.contextUsedTokens > 0 {
+            let share = Double(max(0, min(display.cacheReadTokens, display.contextUsedTokens)))
+                / Double(display.contextUsedTokens)
+            cacheText = "\(formatTokens(display.cacheReadTokens)) · \(String(format: "%.1f%%", share * 100))"
+        } else {
+            cacheText = "—"
+        }
         let cost = display.estimatedCostUSD.map { String(format: "$%.4f", $0) } ?? "—"
 
         return Presentation(

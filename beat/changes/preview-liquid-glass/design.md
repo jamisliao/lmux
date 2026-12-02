@@ -48,14 +48,14 @@ flowchart TB
   - 在 `PaneAgent` 維護上限 50 筆的 `ToolCallStream`（`entries: [ToolCallEntry]`，含 `id`、`name`、`category` [`read`/`edit`/`bash`/`search`/`other`]、`argument`、`startedAtNanos`、`durationMs: Int?`、`status`）；同時補齊 `Agent.swift` 中 Codex `codexReport` early-return 路徑，確保 Codex 工具事件也送入 `ToolCallStream`。
 
 ### 2. 背景 `GitDiffService` 與檔案掃描（`App/Sources/LmuxUI/GitDiffService.swift`）
-- 追蹤目前選取 `Workspace` 的作用目錄（取 `focusedPane?.cwd` 或最近已知有效目錄），切換 **workspace** 或收到 Hook／檔案觸發時在背景佇列 debounce（200ms）以直接 `/usr/bin/git` `Process`（禁用 shell、帶 `--no-ext-diff --no-textconv -c core.fsmonitor=false --`、`GIT_OPTIONAL_LOCKS=0`、`GIT_ATTR_SOURCE=<該 repo 的空 tree>`（以 `git hash-object -t tree /dev/null` 取得，SHA-1／SHA-256 repo 都適用；不用 `--attr-source` 選項，因為不支援它的 git 會以 exit 129 失敗，不認得的環境變數則會被忽略）、concurrent pipe 讀取、硬性位元組與行數上限、timeout 與 `process.terminate()` 取消機制）執行 `rev-parse`、`branch --show-current`、`status --porcelain=v1 -z`、`diff --numstat` 與 `diff --unified=3`（包含 unborn HEAD fallback），並用 `PreviewTarget.replacingUnsafeScalars` 過濾路徑。
+- 追蹤目前選取 `Workspace` 的作用目錄（取 `focusedPane?.cwd` 或最近已知有效目錄），切換 **workspace** 或收到 Hook／檔案觸發時在背景佇列合併更新（工作區一般更新 250 ms、檔案事件 350 ms、Stop 回報 400 ms、寫入類工具回報 1500 ms）以直接 `/usr/bin/git` `Process`（禁用 shell、帶 `--no-ext-diff --no-textconv -c core.fsmonitor=false --`、`GIT_OPTIONAL_LOCKS=0`、`GIT_ATTR_SOURCE=<該 repo 的空 tree>`（以 `git hash-object -t tree /dev/null` 取得，SHA-1／SHA-256 repo 都適用；不用 `--attr-source` 選項，因為不支援它的 git 會以 exit 129 失敗，不認得的環境變數則會被忽略）、concurrent pipe 讀取、硬性位元組與行數上限、timeout 與 `process.terminate()` 取消機制）執行 `rev-parse`、`branch --show-current`、`status --porcelain=v1 -z`、`diff --numstat` 與 `diff --unified=3`（包含 unborn HEAD fallback），並用 `PreviewTarget.replacingUnsafeScalars` 過濾路徑。
 - 發布 `@Observable` `GitDiffSnapshot`：`cwd: String?`、`isGitRepo: Bool`、`branch: String?`、`totalAdded: Int`、`totalDeleted: Int`、`files: [GitDiffFile]`、`previewCandidates: [URL]`（以 `PreviewTarget.resolve` 驗證之一般檔案清單）。非 Git 目錄設定 `isGitRepo = false`，讓 **右側 Inspector** 與 **底部狀態列** 呈現清晰空狀態。
 
 ### 3. 1:1 Apple Liquid Glass Token（`App/Sources/LmuxTokens/Tokens.swift`）
 - 對照 [preview-mockup.html](../../../preview-mockup.html) 重調淺色（High-Key Crystal）與深色（Obsidian Midnight）全套色彩與版面常數：
   - **標題列與雙側邊欄玻璃**：新增 `titlebarBackground`、`rightSidebarTint`、`footerBackground`、`glassCard`、`glassCardHover`、`glassCardSelected`、`glassSurfaceRecessed`、`activePaneRing`（`0x0A84FF`），更新 `sidebarTint`、`specularHighlight`；既有 `glassBorder` 保留給傳統邊線呼叫點相容檢查，並新增 `glassHighlightBorder` 供 1:1 淺色高透白邊與深色亮邊卡片使用。
   - **狀態藥丸與 Diff 色彩**：`statusRunningPill`/`Text`、`statusNeedsInputPill`/`Text`、`statusDonePill`/`Text`、`statusIdlePill`/`Text`、`diffAddedBg`/`Fg`、`diffRemovedBg`/`Fg`。
-  - **尺寸常數**：`titlebarHeight = 44`、`footerHeight = 32`、`sidebarWidthDefault = 260`（180–400）、`rightInspectorWidthDefault = 320`（240–1600，拖曳上限為視窗寬度 50%）、`paneCornerRadius = 10`、`paneGap = 8`、`paneTabStripHeight = 30`、`workspaceFilterHeaderHeight = 30`。
+  - **尺寸常數**：`titlebarHeight = 44`、`footerHeight = 32`、`sidebarWidthDefault = 260`（180–400）、`rightInspectorWidthDefault = 320`（240–1600，拖曳上限同時受視窗寬度 50% 與終端最小可用寬度限制）、`paneCornerRadius = 10`、`paneGap = 8`、`paneTabStripHeight = 30`、`workspaceFilterHeaderHeight = 30`。
   - **對比與降級**：保留 `AccessibilityTests` / `liquid-glass-app-check` 對全部選取列、狀態藥丸、搜尋框、Diff 標籤與 **底部狀態列** 文字對比 >= 4.5:1 的檢核；`accessibilityDisplayShouldReduceTransparency` 與 `Motion.reduceMotion` 全域生效（含測試專用 `reduceMotionOverride`）。
 
 ### 4. 三欄＋狀態列視窗骨架與 1:1 原生元件（`App/Sources/LmuxUI/` + `LmuxNotificationBar/`）
@@ -76,7 +76,7 @@ flowchart TB
   - 每個終端分割葉節點改包進帶有圓角 `10pt` 與細緻 `0.5pt` `glassBorder` 玻璃邊框的容器內（聚焦狀態由 **Pane Tab Strip** 圓點與標題區分，不再繪製藍色外框；非焦點待輸入維持 `RingView` 琥珀色光環）。
   - 上方統一渲染 **`Pane Tab Strip`（`30pt`）**，左側列出分頁膠囊（活躍狀態亮點、標題、關閉 `×`）與 `+` 開分頁鈕，右側列出向右分割、向下分割與關閉分塊鈕；既有分頁拖拽重排／跨格分割、雙擊改名、點選切換與 `libghostty` 鍵盤轉發維持完整行為。
 - **右側 Inspector（`RightInspectorView.swift`、`InspectorDiffView.swift`、`InspectorTraceView.swift`、`InspectorPreviewPane.swift`）**：
-  - Segmented Control 切換三個分頁：
+  - Segmented Control 提供三個基礎分頁。依 ADR 0005，有待確認提問時在首位加入「詢問」。
     - **即時預覽**：透過 `WorkspacePreviewCoordinator` 管理目前預覽檔與單一乾淨重設/隔離之 `PreviewView`（切換 **workspace** 時明確 `close()` 並重建以免殘留 `backForwardList`/`PreviewWatcher`），提供位址控制列（`‹` `›` `↻`、檔案圖示、目前相對路徑（無工作目錄前綴時顯示檔名）、`LIVE` 綠色標籤、透過 `GhosttyRuntime.openTerminalURL` 安全外開之 `↗`）、快速檔案 chip 列與底部狀態列（`WKWebView Pipeline (Metal)` / `Auto-reload on save`）；並更新 `Controller.ensureFocus()` 允許 `Inspector` `.preview` 中的 `WKWebView` 保留焦點，隱藏或切離分頁時呼叫 `focusCurrent()`。
     - **變更 (Diff)**：Working Tree 摘要卡片（分支、檔案數、`+adds -dels`）+ 逐檔 Diff 卡片（紅刪除 `-` / 綠新增 `+` monospace 等寬列）；點擊檔案標題或預覽按鈕經 `PreviewTarget.resolve` 檢查後切入「即時預覽」；非 Git 目錄顯示空狀態。
     - **執行記錄**：Card 1「Context Window (Token 負載)」（百分比徽章、藍紫漸層進度條、已用/上限、2×2 明細：輸入 Input、輸出 Output、快取命中 Cache、估計費用）；Card 2「最近執行的工具 (Tool Calls)」即時串流列表；無作用中 Agent 顯示清楚空狀態。

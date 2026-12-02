@@ -11,6 +11,7 @@
 #   App/scripts/apptest.sh --rewind         only ✎ × ⌘Z on the fake rewind menu (part of the main pass too)
 #   App/scripts/apptest.sh --preview        only the preview suite (preview-check, preview-webkit-check, --preview, --preview-restore)
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
+#   App/scripts/apptest.sh --parity         only the Ghostty scrollbar and link parity suite
 #   App/scripts/apptest.sh --screenshots D  also write D/p1-dark.png and D/p1-light.png
 #   App/scripts/apptest.sh --real-window [SHOTS_DIR]
 #                                           CI ONLY (refuses unless GITHUB_ACTIONS=true): a VISIBLE window
@@ -95,6 +96,7 @@ SINK
 chmod +x "$T/sink.sh"
 
 export LMUX_HEADLESS=1 LMUX_STATE_DIR="$T/state" LMUX_BIN_DIR="$T/bin" LMUX_SINK_DIR="$T/sink"
+unset LMUX_PLUGIN_DIR
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts" LMUX_SCRIPTS_DIR="$APP_DIR/scripts"
 export CLAUDE_CONFIG_DIR="$T/claude"   # never the real ~/.claude
 export CODEX_HOME="$T/codex" LMUX_CODEX_HOME="$T/codex"   # never the real ~/.codex
@@ -247,6 +249,16 @@ if [ "${1:-}" = "--contrast" ]; then
   fi
   exit $status
 fi
+run_parity_suite() {
+  mkdir -p "$T/parity"
+  LMUX_STATE_DIR="$T/parity" LMUX_PANE_COMMAND="$T/sink.sh" \
+    LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/parity/lmux-config" \
+    "$BIN/lmux-apptest" --parity 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--parity" ]; then
+  run_parity_suite
+  exit $status
+fi
 run_compat_suite() {
   mkdir -p "$T/compat"
   LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_COMPAT_TERMINFO="$APP_DIR/../vendor/ghostty/zig-out/share/terminfo" \
@@ -395,8 +407,7 @@ LMUX_STATE_DIR="$T/contrast" LMUX_CONTRAST_DIR="$APP_DIR/scripts/contrast" LMUX_
   LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/contrast/lmux-config" \
   "$BIN/lmux-apptest" --contrast 2>/dev/null | filter || phase_failed $?
 # Ghostty parity: the scrollback's overlay scroller, link hover and ⌘-click (opening is captured).
-mkdir -p "$T/parity"
-LMUX_STATE_DIR="$T/parity" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --parity 2>/dev/null | filter || phase_failed $?
+run_parity_suite
 # 預覽 tab 與 ⌘-click 的開啟選單（beat: md-html-preview）。不讀使用者的 Ghostty 設定（⌘T 沿用目錄的檢查）。
 run_preview_suite
 # A new user's first days: the README's shortcut table on a real (isolated) zsh, a keybind in the
@@ -492,7 +503,7 @@ LMUX_PANE_COMMAND="$T/sink.sh" /usr/bin/env \
   "$BIN/lmux-apptest" --restore 2>/dev/null | filter || phase_failed $?
 # A fresh process (no panes left over from the run above), so its memory is the app's.
 mkdir -p "$T/big"
-LMUX_STATE_DIR="$T/big" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --big 2>/dev/null | filter || phase_failed $?
+LMUX_STATE_DIR="$T/big" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --big 2>/dev/null | filter || phase_failed $?
 # Idle surfaces release their GPU memory and rebuild it on the next frame (scripts/ghostty.patch),
 # under output, resize, zoom, split / close, occlusion, an appearance change and 220 cycles.
 mkdir -p "$T/gpuidle"
