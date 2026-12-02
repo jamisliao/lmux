@@ -297,9 +297,11 @@ final class RootView: FlippedView {
         let W = bounds.width, H = bounds.height, tb = titlebarHeight
         let visible = model.sidebarVisible
         let centerMinimum: CGFloat = 120
-        let traceMinimum = T.Layout.rightInspectorWidthMin
-        let reserveForTrace = model.showsHUDTrace && W >= centerMinimum + traceMinimum ? traceMinimum : 0
-        let effectiveSw: CGFloat = visible ? min(model.sidebarWidth, max(0, W - centerMinimum - reserveForTrace)) : 0
+        let inspectorMinimum = T.Layout.rightInspectorWidthMin
+        let showsAsk = model.inspectorVisible && model.inspectorTab == .ask
+        let prioritizeInspector = model.showsHUDTrace || showsAsk
+        let reservedWidth = prioritizeInspector && W >= centerMinimum + inspectorMinimum ? inspectorMinimum : 0
+        let effectiveSw: CGFloat = visible ? min(model.sidebarWidth, max(0, W - centerMinimum - reservedWidth)) : 0
 
         // Footer layout
         let footerH: CGFloat = (H >= 120) ? T.Layout.footerHeight : 0
@@ -316,7 +318,7 @@ final class RootView: FlippedView {
         // Right Inspector layout & narrow-window protection (keep >= 120pt center content)
         let wasInspectorHidden = rightInspectorHost.isHidden
         let fittedWidth = min(model.inspectorWidth, W - effectiveSw - centerMinimum)
-        let canFitInspector = model.inspectorVisible && fittedWidth >= T.Layout.rightInspectorWidthMin
+        let canFitInspector = model.inspectorVisible && fittedWidth >= inspectorMinimum
         let rw: CGFloat = canFitInspector ? fittedWidth : 0
 
         rightInspectorBackdrop.isHidden = !canFitInspector

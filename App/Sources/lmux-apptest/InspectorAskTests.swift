@@ -1702,6 +1702,15 @@ private func runFullInspectorAskE2ETests(_ r: Report, ctrl: LmuxController) asyn
         r.check("E2E test has paneE2E token and window", false)
         return
     }
+    let originalSize = ctrl.root.bounds.size
+    let originalSidebarWidth = ctrl.model.sidebarWidth
+    let originalSidebarVisibility = ctrl.model.sidebarVisible
+    defer {
+        ctrl.model.sidebarVisible = originalSidebarVisibility
+        ctrl.model.sidebarWidth = originalSidebarWidth
+        win.setContentSize(originalSize)
+    }
+
     let envE2E: [String: String] = [
         "LMUX_CONTROL_SOCKET": ctrl.paths.controlSocket,
         "LMUX_STATE_DIR": ctrl.paths.stateDir.path,
@@ -1741,6 +1750,11 @@ private func runFullInspectorAskE2ETests(_ r: Report, ctrl: LmuxController) asyn
     let e2eSpecFile = tmpRoot.appendingPathComponent("e2e-spec.json")
     try? JSONSerialization.data(withJSONObject: e2eSpec).write(to: e2eSpecFile)
 
+    ctrl.model.sidebarVisible = true
+    ctrl.model.sidebarWidth = 400
+    win.setContentSize(NSSize(width: 600, height: 360))
+    ctrl.root.layoutSubtreeIfNeeded()
+
     let cliTask = Task {
         await runProcess(cli, ["ask", "--spec", e2eSpecFile.path, "--timeout", "10"], env: envE2E)
     }
@@ -1758,6 +1772,17 @@ private func runFullInspectorAskE2ETests(_ r: Report, ctrl: LmuxController) asyn
         _ = await cliTask.value
         return
     }
+
+    ctrl.root.layoutSubtreeIfNeeded()
+    r.check("E2E native Ask is visible at minimum width with a wide sidebar",
+            !ctrl.root.rightInspectorHost.isHidden
+                && ctrl.root.rightInspectorHost.frame.width >= 240
+                && ctrl.model.sidebarWidth == 400,
+            "hidden=\(ctrl.root.rightInspectorHost.isHidden) width=\(ctrl.root.rightInspectorHost.frame.width)")
+    win.setContentSize(originalSize)
+    ctrl.model.sidebarWidth = originalSidebarWidth
+    ctrl.model.sidebarVisible = originalSidebarVisibility
+    ctrl.root.layoutSubtreeIfNeeded()
 
     // Wait for async AskContextBuilder + AskRefLoader to populate (up to 5s under load)
     for _ in 0..<250 {
