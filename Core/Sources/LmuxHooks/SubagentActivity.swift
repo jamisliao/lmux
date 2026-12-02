@@ -39,6 +39,10 @@ struct SubagentActivities: Sendable, Equatable {
     private var evictedThrough: UInt64?
     private var entries: [String: Entry] = [:]
     private var recent: [String] = []
+    // Claude also sends stop hooks for internal work such as prompt suggestions. Keep
+    // unpaired stops briefly so a delayed start or attributable transcript can confirm them.
+    private var unpairedStops: [String: Entry] = [:]
+    private var unpairedOrder: [String] = []
     private(set) var isTracking = false
 
     var activities: [SubagentActivity] {
@@ -77,6 +81,8 @@ struct SubagentActivities: Sendable, Equatable {
         case .sessionEnd where !event.isSubagent:
             entries.removeAll()
             recent.removeAll()
+            unpairedStops.removeAll()
+            unpairedOrder.removeAll()
             sessionEnded = true
         case .subagentStart, .subagentStop:
             guard let id = event.agentID, !id.isEmpty else { return }
@@ -104,9 +110,14 @@ struct SubagentActivities: Sendable, Equatable {
         }
     }
 
+    func hasCompletion(_ id: String) -> Bool {
+        unpairedStops[id] != nil || entries[id]?.activity.isRunning == false
+    }
+
     mutating func recordUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?,
                               observedStart: Date?, observedEnd: Date?, agentType: String?) {
-        guard sessionID == self.sessionID, var entry = entries[id], !entry.activity.isRunning else { return }
+        guard sessionID == self.sessionID, var entry = entries[id] ?? unpairedStops[id],
+              !entry.activity.isRunning else { return }
         if let inputTokens, inputTokens >= 0 { entry.activity.inputTokens = inputTokens }
         if let outputTokens, outputTokens >= 0 { entry.activity.outputTokens = outputTokens }
         if entry.activity.name == id, let agentType { entry.activity.name = agentType }
@@ -117,7 +128,13 @@ struct SubagentActivities: Sendable, Equatable {
             entry.activity.endedAt = end
             entry.activity.timingFromTranscript = entry.start == nil || !entry.hasExactFinish
         }
-        entries[id] = entry
+        if unpairedStops[id] != nil {
+            guard entry.activity.inputTokens != nil || entry.activity.outputTokens != nil || observedStart != nil else { return }
+            removeUnpaired(id)
+            retainCompletion(id, entry: entry)
+        } else {
+            entries[id] = entry
+        }
     }
 
     private func initial(_ id: String, sessionID: String, name: String?) -> Entry {
@@ -125,17 +142,23 @@ struct SubagentActivities: Sendable, Equatable {
     }
 
     private mutating func start(_ id: String, sessionID: String, name: String?, sent: UInt64?) {
-        if var entry = entries[id] {
+        if var entry = entries[id] ?? unpairedStops[id] {
             if !entry.activity.isRunning, let sent, let observedFinish = entry.observedFinish, sent > observedFinish {
                 // A replay cannot reopen it. The tracker retains one row for each child ID.
                 return
             }
-            guard entry.start == nil, let sent else { return }
-            entry.start = sent
-            entry.activity.startedAt = Self.date(sent)
-            if entry.hasExactFinish { entry.activity.timingFromTranscript = false }
+            if entry.start == nil, let sent {
+                entry.start = sent
+                entry.activity.startedAt = Self.date(sent)
+                if entry.hasExactFinish { entry.activity.timingFromTranscript = false }
+            }
             if let name, !name.isEmpty { entry.activity.name = name }
-            entries[id] = entry
+            if unpairedStops[id] != nil {
+                removeUnpaired(id)
+                retainCompletion(id, entry: entry)
+            } else {
+                entries[id] = entry
+            }
             return
         }
         if let sent, let evictedThrough, sent <= evictedThrough { return }
@@ -149,9 +172,10 @@ struct SubagentActivities: Sendable, Equatable {
 
     private mutating func finish(_ id: String, sessionID: String, name: String?, sent: UInt64?, exact: Bool) {
         if entries[id] == nil, let sent, let evictedThrough, sent <= evictedThrough { return }
-        var entry = entries[id] ?? initial(id, sessionID: sessionID, name: name)
+        var entry = entries[id] ?? unpairedStops[id] ?? initial(id, sessionID: sessionID, name: name)
         if let sent, let start = entry.start, sent < start { return }
         if !entry.activity.isRunning {
+            if entry.activity.name == id, let name, !name.isEmpty { entry.activity.name = name }
             // The explicit Stop may arrive after a newer parent list already inferred it finished.
             if exact, !entry.hasExactFinish, let sent {
                 entry.activity.endedAt = Self.date(sent)
@@ -159,7 +183,8 @@ struct SubagentActivities: Sendable, Equatable {
                 entry.hasExactFinish = true
                 if entry.start != nil { entry.activity.timingFromTranscript = false }
             }
-            entries[id] = entry
+            if unpairedStops[id] != nil { unpairedStops[id] = entry }
+            else { entries[id] = entry }
             return
         }
         entry.activity.isRunning = false
@@ -167,6 +192,23 @@ struct SubagentActivities: Sendable, Equatable {
         entry.observedFinish = sent
         entry.hasExactFinish = exact && sent != nil
         if let name, !name.isEmpty { entry.activity.name = name }
+        if exact, provider == .claude, entries[id] == nil {
+            unpairedStops[id] = entry
+            unpairedOrder.append(id)
+            if unpairedOrder.count > PaneAgent.subagentCap {
+                unpairedStops.removeValue(forKey: unpairedOrder.removeFirst())
+            }
+        } else {
+            retainCompletion(id, entry: entry)
+        }
+    }
+
+    private mutating func removeUnpaired(_ id: String) {
+        unpairedStops.removeValue(forKey: id)
+        unpairedOrder.removeAll { $0 == id }
+    }
+
+    private mutating func retainCompletion(_ id: String, entry: Entry) {
         entries[id] = entry
         recent.append(id)
         if recent.count > Self.recentLimit,
@@ -190,7 +232,13 @@ struct SubagentActivities: Sendable, Equatable {
             finish(id, sessionID: sessionID, name: nil, sent: sent, exact: false)
         }
         for id in ids.sorted() where entries[id] == nil && runningCount < PaneAgent.subagentCap {
-            entries[id] = initial(id, sessionID: sessionID, name: nil)
+            if let unpaired = unpairedStops[id], let stopped = unpaired.completionTime, let sent, stopped > sent {
+                removeUnpaired(id)
+                retainCompletion(id, entry: unpaired)
+            } else {
+                removeUnpaired(id)
+                entries[id] = initial(id, sessionID: sessionID, name: nil)
+            }
         }
     }
 

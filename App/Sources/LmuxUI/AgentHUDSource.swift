@@ -101,15 +101,14 @@ extension LmuxController {
               let session = event.sessionID, session == pane.claudeSessionID,
               let parentPath, pane.transcriptPath == parentPath,
               event.transcriptPath == nil || event.transcriptPath == parentPath else { return }
-        let activities = pane.agent.subagentActivities
-        let activeIDs = Set(activities.map(\.id))
-        pane.hudChildReads = pane.hudChildReads.filter { activeIDs.contains($0.key) }
-        for activity in activities where !activity.isRunning {
-            let isChildStop = event.kind == .subagentStop && event.agentID == activity.id
-            let isParentStop = event.kind == .stop && !event.isSubagent
-            guard pane.hudChildReads[activity.id] == nil, isChildStop || isParentStop else { continue }
-            readHUDChildUsage(pane, parentPath: parentPath, session: session, id: activity.id,
-                              child: isChildStop ? event.subagentTranscriptPath : nil)
+        pane.hudChildReads = pane.hudChildReads.filter { pane.agent.hasSubagentCompletion($0.key) }
+        if event.kind == .subagentStop, let id = event.agentID, pane.agent.hasSubagentCompletion(id),
+           pane.hudChildReads[id] == nil {
+            readHUDChildUsage(pane, parentPath: parentPath, session: session, id: id, child: event.subagentTranscriptPath)
+        } else if event.kind == .stop && !event.isSubagent {
+            for activity in pane.agent.subagentActivities where !activity.isRunning && pane.hudChildReads[activity.id] == nil {
+                readHUDChildUsage(pane, parentPath: parentPath, session: session, id: activity.id, child: nil)
+            }
         }
     }
 

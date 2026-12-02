@@ -367,6 +367,17 @@ func checkHUDChildTranscript(_ report: Report, controller c: LmuxController) asy
                 && row?.inputTokens == 8 && row?.outputTokens == 5
         }
         report.check("parent Stop fills a completed child's name, observed timing, and usage from its transcript", recovered)
+
+        try hook("SubagentStop", childID: "internal-stop")
+        let completionOnly = folder.appendingPathComponent("agent-completion-only.jsonl")
+        let completionLine = #"{"type":"assistant","sessionId":"hud-parent","agentId":"completion-only","message":{"id":"completed","usage":{"input_tokens":4,"output_tokens":2}}}"#
+        try Data(completionLine.utf8).write(to: completionOnly)
+        try hook("SubagentStop", childID: "completion-only", childPath: completionOnly.path)
+        let verified = await waitFor(2) {
+            store.display(for: pane).subagentActivities.first { $0.id == "completion-only" }?.outputTokens == 2
+        }
+        report.check("unpaired Claude stops stay out of the Inspector unless a child transcript confirms attribution",
+                     verified && !store.display(for: pane).subagentActivities.contains { $0.id == "internal-stop" })
         let beforeClear = Date().addingTimeInterval(-1)
         c.clearStatus(pane)
         try hook("SubagentStart", childID: "sent-before-clear", sentAt: beforeClear)

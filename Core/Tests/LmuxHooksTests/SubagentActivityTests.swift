@@ -113,7 +113,9 @@ import Testing
         agent.handle(try event("SessionStart", at: 1), focused: false)
         agent.handle(try event("SubagentStart", at: 2, id: "still-running"), focused: false)
         for i in 0..<64 {
-            agent.handle(try event("SubagentStop", at: UInt64(i) + 3, id: "finished-\(i)"), focused: false)
+            let id = "finished-\(i)"
+            agent.handle(try event("SubagentStop", at: UInt64(i) + 3, id: id), focused: false)
+            agent.recordSubagentUsage(sessionID: "parent", id: id, inputTokens: 1, outputTokens: nil)
         }
         #expect(agent.subagentActivities.count < 65)
         #expect(agent.subagentActivities.contains { $0.id == "still-running" && $0.isRunning })
@@ -136,7 +138,9 @@ import Testing
             agent.handle(try event("SubagentStart", at: UInt64(index) + 2, id: id), focused: false)
         }
         for index in 0..<64 {
-            agent.handle(try event("SubagentStop", at: UInt64(index) + 80, id: "finished-\(index)"), focused: false)
+            let id = "finished-\(index)"
+            agent.handle(try event("SubagentStop", at: UInt64(index) + 80, id: id), focused: false)
+            agent.recordSubagentUsage(sessionID: "parent", id: id, inputTokens: 1, outputTokens: nil)
         }
         #expect(agent.runningSubagentCountForHUD == PaneAgent.subagentCap)
         #expect(agent.subagentActivities.count == PaneAgent.subagentCap + 16)
@@ -156,6 +160,7 @@ import Testing
         agent.handle(try event("SessionStart", at: 1), focused: false)
         agent.handle(try event("SubagentStart", at: 2, id: "a"), focused: false)
         agent.handle(try event("SubagentStop", at: 20, id: "b"), focused: false)
+        agent.recordSubagentUsage(sessionID: "parent", id: "b", inputTokens: 1, outputTokens: nil)
         agent.handle(try event("Stop", at: 100, running: []), focused: false)
         #expect(agent.subagentActivities.map(\.id) == ["a", "b"])
 
@@ -164,7 +169,9 @@ import Testing
         #expect(agent.subagentActivities.last?.endedAt == Date(timeIntervalSince1970: 10))
 
         for index in 0..<15 {
-            agent.handle(try event("SubagentStop", at: UInt64(index) + 101, id: "finished-\(index)"), focused: false)
+            let id = "finished-\(index)"
+            agent.handle(try event("SubagentStop", at: UInt64(index) + 101, id: id), focused: false)
+            agent.recordSubagentUsage(sessionID: "parent", id: id, inputTokens: 1, outputTokens: nil)
         }
         let retained = agent.subagentActivities.map(\.id)
         #expect(retained.count == 16)
@@ -177,8 +184,29 @@ import Testing
         #expect(agent.subagentActivities.map(\.id) == retained)
 
         agent.handle(try event("SubagentStop", at: 50, id: "delayed"), focused: false)
+        agent.recordSubagentUsage(sessionID: "parent", id: "delayed", inputTokens: 1, outputTokens: nil)
         #expect(agent.subagentActivities.count == 16)
         #expect(agent.subagentActivities.last?.id == "delayed")
+    }
+
+    @Test func unpairedClaudeStopsDoNotCrowdOutConfirmedChildren() throws {
+        var agent = PaneAgent()
+        agent.handle(try event("SessionStart", at: 1), focused: false)
+        agent.handle(try event("SubagentStart", at: 2, id: "confirmed"), focused: false)
+        agent.handle(try event("SubagentStop", at: 3, id: "confirmed"), focused: false)
+        agent.handle(try event("SubagentStart", at: 4, id: "active"), focused: false)
+        for i in 0..<64 {
+            var hook = try event("SubagentStop", at: UInt64(i) + 5, id: "internal-\(i)")
+            hook.agentType = i.isMultiple(of: 2) ? nil : "Parent agent"
+            agent.handle(hook, focused: false)
+        }
+        #expect(agent.subagentActivities.map(\.id) == ["active", "confirmed"])
+        #expect(agent.runningSubagentCountForHUD == 1)
+        #expect(!agent.hasSubagentCompletion("internal-0"))
+        #expect(agent.hasSubagentCompletion("internal-63"))
+
+        agent.recordSubagentUsage(sessionID: "parent", id: "internal-63", inputTokens: 0, outputTokens: nil)
+        #expect(agent.subagentActivities.map(\.id) == ["active", "internal-63", "confirmed"])
     }
 
     @Test func readsDistinctChildTranscriptFieldOnlyOnSubagentStop() throws {
