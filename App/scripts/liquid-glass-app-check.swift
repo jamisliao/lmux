@@ -39,9 +39,9 @@ enum LiquidGlassAppCheck {
 
         // 1. Liquid Glass 尺寸常數檢查
         check(
-            "LmuxTokens Layout 尺寸常數符合 44/32/260/320/10/30 規格",
+            "LmuxTokens Layout 尺寸常數符合 44/46/260/320/10/30 規格",
             L.titlebarHeight == 44 &&
-            L.footerHeight == 32 &&
+            L.footerHeight == 46 &&
             L.sidebarWidthDefault == 260 &&
             L.rightInspectorWidthDefault == 320 &&
             L.paneCornerRadius == 10 &&
