@@ -46,25 +46,49 @@ func tempSocketPath() -> String {
 
 /// Runs lmux-hook like Claude Code does; returns (exit status, stdout bytes, wall ms, spawn time).
 @discardableResult
-func runHook(_ bin: URL, stdin: String, env: [String: String]) throws -> (Int32, Data, Double, UInt64) {
+func runHook(_ bin: URL, stdin: String, env: [String: String], arguments: [String] = [],
+             trace: ((HookLaunchTrace) -> Void)? = nil) throws -> (Int32, Data, Double, UInt64) {
     let p = Process()
     p.executableURL = bin
+    p.arguments = arguments
     p.environment = env
     let inPipe = Pipe(), outPipe = Pipe()
     p.standardInput = inPipe
     p.standardOutput = outPipe
     p.standardError = FileHandle.nullDevice
+    let started = trace.map { _ in clock_gettime_nsec_np(CLOCK_REALTIME) }
     let t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
     try p.run()
+    let spawned = trace.map { _ in clock_gettime_nsec_np(CLOCK_REALTIME) }
     // A hook that exits before reading all of stdin (no socket, say) must not take the test
     // process down: EPIPE instead of SIGPIPE, and the throwing write instead of an ObjC exception.
     signal(SIGPIPE, SIG_IGN)
     try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
     try? inPipe.fileHandleForWriting.close()
+    let inputClosed = trace.map { _ in clock_gettime_nsec_np(CLOCK_REALTIME) }
     p.waitUntilExit()
     let t1 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
     let out = outPipe.fileHandleForReading.readDataToEndOfFile()
+    if let trace, let started, let spawned, let inputClosed {
+        trace(HookLaunchTrace(started: started, spawned: spawned, inputClosed: inputClosed))
+    }
     return (p.terminationStatus, out, Double(t1 - t0) / 1e6, t0)
+}
+
+struct HookLaunchTrace {
+    let started: UInt64
+    let spawned: UInt64
+    let inputClosed: UInt64
+
+    func describe(_ event: HookEvent) -> String {
+        guard let entry = event.sentAtNanos, let received = event.receivedAtNanos,
+              started <= entry, entry <= received, started <= spawned, spawned <= inputClosed else {
+            return "wall-clock timing unavailable"
+        }
+        func ms(_ nanos: UInt64) -> Double { Double(nanos) / 1e6 }
+        return String(format: "spawn call %.2fms, stdin closed at %.2fms, hook entry at %.2fms, entry to delivery %.2fms",
+                      ms(spawned - started), ms(inputClosed - started), ms(entry - started), ms(received - entry))
+    }
 }
 
 func percentile(_ xs: [Double], _ p: Double) -> Double {
@@ -73,6 +97,28 @@ func percentile(_ xs: [Double], _ p: Double) -> Double {
 }
 
 @Suite(.serialized) struct SocketEndToEndTests {
+    @Test func scopedVerificationIsCarriedOnlyByTheVerificationCommand() throws {
+        let path = tempSocketPath()
+        let inbox = Inbox()
+        let server = HookSocketServer(path: path, onEvent: inbox.add)
+        try server.start()
+        defer { server.stop() }
+        let bin = try hookBinary()
+        let id = UUID()
+        let payload = #"{"hook_event_name":"SessionStart","session_id":"migration"}"#
+        let env = ["LMUX_PANE_ID": "test-pane", "LMUX_SOCKET": path, "CLAUDE_CONFIG_DIR": "./verification-fixture"]
+        try runHook(bin, stdin: payload, env: env)
+        #expect(inbox.wait(count: 1))
+        try runHook(bin, stdin: payload, env: env, arguments: ["verify-scoped", id.uuidString])
+        #expect(inbox.wait(count: 2))
+        let events = inbox.received.map(\.0)
+        #expect(events.map(\.scopedVerification) == [nil, id])
+        let legacySettings = URL(fileURLWithPath: "./verification-fixture", isDirectory: true)
+            .appendingPathComponent("settings.json").path
+        #expect(events.map(\.verificationLegacySettings) == [nil, legacySettings])
+        #expect(events.allSatisfy { $0.kind == .sessionStart })
+    }
+
     @Test func cliDeliversEventToServer() throws {
         let path = tempSocketPath()
         let inbox = Inbox()
@@ -169,11 +215,16 @@ func percentile(_ xs: [Double], _ p: Double) -> Double {
 
         let n = 50
         var e2e: [Double] = [], wall: [Double] = []
+        var slowSamples: [(duration: Double, details: String)] = []
         for i in 0..<n {
-            let (_, _, ms, t0) = try runHook(bin, stdin: Payloads.preBash, env: env)
+            var trace: HookLaunchTrace?
+            let (_, _, ms, t0) = try runHook(bin, stdin: Payloads.preBash, env: env) { trace = $0 }
             #expect(inbox.wait(count: i + 2))
-            e2e.append(Double(inbox.received[i + 1].1 - t0) / 1e6)
+            let (event, observedAt) = try #require(inbox.received.dropFirst(i + 1).first)
+            let duration = Double(observedAt - t0) / 1e6
+            e2e.append(duration)
             wall.append(ms)
+            if let trace { slowSamples.append((duration, trace.describe(event))) }
         }
         var noSocket: [Double] = [], noPane: [Double] = []
         for _ in 0..<n {
@@ -188,6 +239,9 @@ func percentile(_ xs: [Double], _ p: Double) -> Double {
         print("[lmux latency] hook process wall, app running: \(fmt(wall))")
         print("[lmux latency] hook process wall, no socket:   \(fmt(noSocket))")
         print("[lmux latency] hook process wall, no pane id:  \(fmt(noPane))")
+        for sample in slowSamples.sorted(by: { $0.duration > $1.duration }).prefix(5) {
+            print("[lmux latency] slow delivery \(String(format: "%.2fms", sample.duration)): \(sample.details)")
+        }
         #expect(percentile(e2e, 0.95) < 100)
         #expect(percentile(noSocket, 0.95) < 100)
     }

@@ -37,7 +37,7 @@ extension LmuxController {
         let age = ClaudeProcess.age(pid) ?? hooksHintDelay
         if age < hooksHintDelay * 0.8 { considerHooksHint(pane, after: hooksHintDelay - age); return }
         pane.hooksHinted = true
-        let installed = HooksSetup.isInstalled(settingsPath: HooksSetup.settingsPath())
+        let installed = (try? claudeStatus(settingsPath: HooksSetup.settingsPath()))?.isInstalled == true
         let detail = installed
             ? "Open a new terminal tab and run claude to load the lmux shell startup block."
             : "Install the lmux shell startup block, then open a new terminal tab and run claude."

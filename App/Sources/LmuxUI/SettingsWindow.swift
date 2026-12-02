@@ -127,11 +127,16 @@ public final class SettingsModel {
 
     /// Hooks status for both agents (after an install / uninstall, and when the window opens).
     func refreshHooks(claudeSettingsPath: String = HooksSetup.settingsPath()) {
-        let claude = try? HooksSetup.claudeStatus(settingsPath: claudeSettingsPath)
-        hooksInstalled = claude?.isInstalled == true
-        if let issue = claude?.loginIssue {
+        let claude = Result { try controller?.claudeStatus(settingsPath: claudeSettingsPath) }
+        let status = (try? claude.get()) ?? nil
+        hooksInstalled = status?.isInstalled == true
+        if controller?.pendingClaudeMigration != nil {
+            claudeHooksDetail = "Run claude in the verification pane to finish migration."
+        } else if case .failure(let error as ClaudeMigrationError) = claude {
+            claudeHooksDetail = error.localizedDescription
+        } else if let issue = status?.loginIssue {
             claudeHooksDetail = issue
-        } else if claude?.hasLegacyHooks == true {
+        } else if status?.hasLegacyHooks == true {
             claudeHooksDetail = "Migrate the legacy hooks to the lmux shell startup block."
         } else if hooksInstalled {
             claudeHooksDetail = "Shell startup block installed. Open a new terminal tab and run claude to use it."

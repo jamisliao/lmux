@@ -225,7 +225,10 @@ if [ "${1:-}" = "--agents" ]; then
 fi
 run_session_hooks_suite() {
   local fixture="$T/session-hooks"
+  local LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$fixture/lmux-config"
+  export LMUX_IGNORE_GHOSTTY_CONFIG LMUX_CONFIG_FILE
   mkdir -p "$fixture/fakebin" "$fixture/outer" "$fixture/inner" "$fixture/blocked/claude-hooks.json"
+  printf '%s\n' 'command = /bin/zsh' > "$LMUX_CONFIG_FILE"
   printf '%s\n' '{"hooks":{}}' > "$fixture/outer/claude-hooks.json"
   printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/old/lmux-hook"}]}]}}' \
     > "$fixture/inner/claude-hooks.json"
@@ -233,6 +236,29 @@ run_session_hooks_suite() {
   touch "$fixture/blocked/claude-hooks.json/occupied"
   cat > "$fixture/fakebin/claude" <<'CLAUDE'
 #!/bin/sh
+if [ "${1:-}" = --settings ] && [ "${2##*/}" = claude-hooks-verification.json ]; then
+  if [ "${3:-}" = legacy-only ]; then
+    printf '%s\n' '{"hook_event_name":"SessionStart","session_id":"legacy-test"}' | "$LMUX_BIN_DIR/lmux-hook"
+  else
+    /usr/bin/python3 - "$2" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import time
+
+with open(sys.argv[1]) as settings:
+    command = json.load(settings)["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+subprocess.run(command, shell=True, check=True,
+               input=b'{"hook_event_name":"SessionStart","session_id":"scoped-test"}')
+for _ in range(50):
+    if not os.path.exists(sys.argv[1]):
+        break
+    time.sleep(0.1)
+PY
+  fi
+  exit $?
+fi
 printf '%s\n' "${LMUX_CLAUDE_SETTINGS:-}" "$@" > "$LMUX_APPTEST_SESSION_CAPTURE.pending"
 mv "$LMUX_APPTEST_SESSION_CAPTURE.pending" "$LMUX_APPTEST_SESSION_CAPTURE"
 CLAUDE

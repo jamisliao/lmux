@@ -8,12 +8,12 @@ import LmuxHooks
 // lmux-hook uninstall [--codex] [--settings <path>] [--dry-run]
 // lmux-hook status    [--codex] [--settings <path>]
 //
-// Claude mode installs a shell startup block and removes legacy hooks from settings.json.
+// Claude mode prepares the shell startup block. Legacy hooks are retired after App verification.
 // --codex continues to edit $CODEX_HOME/hooks.json (default ~/.codex/hooks.json).
 //
 // Hook mode never writes to stdout and always exits 0.
 
-func runHookMode(agent: AgentKind? = nil) -> Never {
+func runHookMode(agent: AgentKind? = nil, scopedVerification: UUID? = nil) -> Never {
     let startNanos = clock_gettime_nsec_np(CLOCK_REALTIME)
     signal(SIGPIPE, SIG_IGN)
     guard let paneC = getenv("LMUX_PANE_ID"), paneC.pointee != 0 else { exit(0) }
@@ -32,8 +32,14 @@ func runHookMode(agent: AgentKind? = nil) -> Never {
     // (Codex can strip *TOKEN* names from what it runs); LMUX_PANE_TOKEN still read for one release.
     func variable(_ name: String) -> String? { getenv(name).flatMap { $0.pointee != 0 ? String(cString: $0) : nil } }
     let token = variable("LMUX_PANE_NONCE") ?? variable("LMUX_PANE_TOKEN")
+    let legacySettingsPath = scopedVerification.map { _ in
+        let home = variable("HOME") ?? NSHomeDirectory()
+        let directory = variable("CLAUDE_CONFIG_DIR") ?? home + "/.claude"
+        return URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent("settings.json").path
+    }
     if let line = HookClient.envelope(pane: String(cString: paneC), payload: input, sentNanos: startNanos,
-                                       process: .current(), token: token, agent: agent) {
+                                       process: .current(), token: token, agent: agent,
+                                       scopedVerification: scopedVerification, verificationLegacySettings: legacySettingsPath) {
         let path = getenv("LMUX_SOCKET").flatMap { $0.pointee != 0 ? String(cString: $0) : nil }
             ?? HookSocket.defaultPath()
         HookClient.send(line, socketPath: path)
@@ -76,6 +82,9 @@ func selfPath() -> String {
 let args = Array(CommandLine.arguments.dropFirst())
 guard let sub = args.first else { runHookMode() }
 if sub == AgentKind.codex.rawValue { runHookMode(agent: .codex) }
+if sub == "verify-scoped", args.count == 2, let verification = UUID(uuidString: args[1]) {
+    runHookMode(scopedVerification: verification)
+}
 
 let codex = args.contains("--codex")
 let target = codex ? CodexHookInstaller.target : .claude
@@ -113,12 +122,15 @@ func runClaudeCommand(_ sub: String) throws -> Never {
     }
     for change in changes {
         if dryRun {
+            if sub == "install", change.path == settings {
+                print("Legacy removal after verification in lmux:")
+            }
             showDiff(change)
+        } else if sub == "install", change.path == settings {
+            print("Legacy Claude hooks kept in \(settings). Complete migration from lmux to verify the new pane's scoped hooks.")
         } else {
             do {
-                let requiredStartup = sub == "install" && change.path == settings
-                    ? ShellStartupInstaller.loginStartupPath(home: claudeHome, loginShell: shell) : nil
-                try ShellStartupInstaller.apply(change, pristineDirectory: shellPristine, requiredStartupPath: requiredStartup,
+                try ShellStartupInstaller.apply(change, pristineDirectory: shellPristine,
                                                  legacyPristineDirectory: legacyPristine)
                 print("\(change.path): updated")
             } catch {

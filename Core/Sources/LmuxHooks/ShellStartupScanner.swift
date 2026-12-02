@@ -8,7 +8,7 @@ enum ShellStartupScanner {
         options: .anchorsMatchLines
     )
     private static let sourceCommand = try! NSRegularExpression(
-        pattern: commandStart + #"(?:source|\.)[ \t]+(?:--[ \t]+)?(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^ \t\r\n;&|()<>]+))(?=$|[ \t\r\n;&|])"#,
+        pattern: commandStart + #"(?:builtin[ \t]+)?(?:source|\.)[ \t]+(?:--[ \t]+)?(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^ \t\r\n;&|()<>]+))(?=$|[ \t\r\n;&|])"#,
         options: .anchorsMatchLines
     )
     private static let ansiQuoteContents = #"(?:\\.|[^'\\\r\n])*"#
@@ -25,7 +25,8 @@ enum ShellStartupScanner {
 
     // Check direct declarations and common literal source paths without running user startup code.
     // The runtime guard also preserves functions defined through dynamic shell expansion.
-    static func customFunctionIssue(home: URL, loginShell: String) throws -> ShellStartupInstaller.StartupError? {
+    static func customFunctionIssue(home: URL, loginShell: String,
+                                    observe: ((URL, String?) -> Void)? = nil) throws -> ShellStartupInstaller.StartupError? {
         let isZsh = (loginShell as NSString).lastPathComponent == "zsh"
         let names = isZsh ? [".zshenv", ".zprofile", ".zshrc", ".zlogin"] : [".bash_profile"]
         var files = names.map { home.appendingPathComponent($0) }
@@ -33,12 +34,25 @@ enum ShellStartupScanner {
         let resolvedHome = home.resolvingSymlinksInPath()
         var next = 0
         while next < files.count {
-            let path = files[next].path
+            let file = files[next]
+            let path = file.path
             next += 1
-            guard var text = try ShellStartupInstaller.readStartup(path) else { continue }
+            let contents = try ShellStartupInstaller.readStartup(path)
+            observe?(file, contents)
+            guard var text = contents else { continue }
             if let range = try ShellStartupInstaller.blockRange(in: text, path: path) { text.removeSubrange(range) }
+            var joins: [NSRange] = []
+            guard var data = shellDataRanges(in: text, isZsh: isZsh, joins: &joins) else { return .incompleteShellSyntax(path) }
+            if !joins.isEmpty {
+                text = removingContinuations(joins, from: text)
+                // Joining lines can change where an anchored match or a comment starts.
+                joins.removeAll()
+                guard let logicalData = shellDataRanges(in: text, isZsh: isZsh, joins: &joins) else {
+                    return .incompleteShellSyntax(path)
+                }
+                data = logicalData
+            }
             let entire = NSRange(text.startIndex..., in: text)
-            guard let data = shellDataRanges(in: text, isZsh: isZsh) else { return .incompleteShellSyntax(path) }
             func isCode(_ match: NSTextCheckingResult) -> Bool {
                 !data.contains { NSLocationInRange(match.range.location, $0) }
             }
@@ -85,7 +99,19 @@ enum ShellStartupScanner {
         }
     }
 
-    private static func shellDataRanges(in text: String, isZsh: Bool) -> [NSRange]? {
+    private static func removingContinuations(_ joins: [NSRange], from text: String) -> String {
+        let source = text as NSString
+        var result = ""
+        var offset = 0
+        for join in joins {
+            result += source.substring(with: NSRange(offset..<join.location))
+            offset = NSMaxRange(join)
+        }
+        result += source.substring(from: offset)
+        return result
+    }
+
+    private static func shellDataRanges(in text: String, isZsh: Bool, joins: inout [NSRange]) -> [NSRange]? {
         let source = text as NSString
         var data: [NSRange] = []
         var pending: [Heredoc] = []
@@ -113,7 +139,8 @@ enum ShellStartupScanner {
                     default: return nil
                     }
                 }
-                guard let end = endOfShellContext(in: text, after: offset, contexts: contexts, isZsh: isZsh) else { return nil }
+                guard let end = endOfShellContext(in: text, after: offset, contexts: contexts, isZsh: isZsh,
+                                                  joins: &joins) else { return nil }
                 offset = end
             } else if token.range(at: 3).location != NSNotFound {
                 for heredoc in pending {
@@ -123,6 +150,14 @@ enum ShellStartupScanner {
                 }
                 pending.removeAll()
                 continue
+            } else if source.character(at: token.range.location) == 0x5C,
+                      token.range.length == 2, source.character(at: offset - 1) == 0x0A {
+                joins.append(token.range)
+            } else if source.character(at: token.range.location) == 0x23,
+                      !startsShellComment(in: source, at: token.range.location, afterRemoving: joins) {
+                // The physical line appeared to start with a comment, but the # is part of a word.
+                offset = token.range.location + 1
+                continue
             }
             data.append(NSRange(token.range.location..<offset))
         }
@@ -130,7 +165,7 @@ enum ShellStartupScanner {
     }
 
     private static func endOfShellContext(in text: String, after start: Int, contexts: [ShellContext],
-                                          isZsh: Bool) -> Int? {
+                                          isZsh: Bool, joins: inout [NSRange]) -> Int? {
         let source = text as NSString
         var contexts = contexts
         var pending: [Int: [Heredoc]] = [:]
@@ -145,6 +180,11 @@ enum ShellStartupScanner {
             } else if context == .singleQuote {
                 continue
             } else if char == 0x5C {
+                // Only a top-level double-quoted word can be a literal source operand.
+                if contexts.count == 1, context == .doubleQuote,
+                   next < source.length, source.character(at: next) == 0x0A {
+                    joins.append(NSRange(position..<(next + 1)))
+                }
                 next = min(next + 1, source.length)
             } else if context == .ansiQuote {
                 continue
@@ -207,9 +247,14 @@ enum ShellStartupScanner {
         return contexts.isEmpty ? next : nil
     }
 
-    private static func startsShellComment(in source: NSString, at offset: Int) -> Bool {
-        guard offset > 0 else { return true }
-        switch source.character(at: offset - 1) {
+    private static func startsShellComment(in source: NSString, at offset: Int, afterRemoving joins: [NSRange] = []) -> Bool {
+        var precedingEnd = offset
+        for join in joins.reversed() {
+            guard NSMaxRange(join) == precedingEnd else { break }
+            precedingEnd = join.location
+        }
+        guard precedingEnd > 0 else { return true }
+        switch source.character(at: precedingEnd - 1) {
         case 0x09, 0x0A, 0x0D, 0x20, 0x26, 0x28, 0x29, 0x3B, 0x7C: return true
         default: return false
         }

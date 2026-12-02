@@ -1,5 +1,7 @@
 import AppKit
+import GhosttyKit
 import LmuxHooks
+import LmuxTerminal
 import LmuxTokens
 import SwiftUI
 
@@ -15,26 +17,44 @@ public enum HooksSetup {
 
     static var pristineDirectory: URL { LmuxPaths().stateDir.appendingPathComponent("hooks-pristine", isDirectory: true) }
 
-    static func claudeShellContext() throws -> (home: URL, loginShell: String, environment: [String: String], testRunRoot: URL?) {
+    static func claudeShellContext() throws -> (home: URL, environment: [String: String], testRunRoot: URL?) {
         let environment = ProcessInfo.processInfo.environment
         guard Bundle.main.executableURL?.lastPathComponent == "lmux-apptest" else {
-            return (FileManager.default.homeDirectoryForCurrentUser, ShellStartupInstaller.loginShell(environment: environment), environment, nil)
+            return (FileManager.default.homeDirectoryForCurrentUser, environment, nil)
         }
         guard let homePath = environment["LMUX_APPTEST_HOOKS_HOME"], let tmp = environment["TMPDIR"] else {
             throw CocoaError(.fileReadInvalidFileName)
         }
         let home = URL(fileURLWithPath: homePath, isDirectory: true)
         let root = URL(fileURLWithPath: tmp, isDirectory: true).deletingLastPathComponent().resolvingSymlinksInPath()
-        guard root.lastPathComponent.hasPrefix("lmux-apptest."),
+        let testPrefix = environment["LMUX_APPTEST_SESSION_HOOKS"] == "real-claude" ? "lmux-e2e." : "lmux-apptest."
+        guard root.lastPathComponent.hasPrefix(testPrefix),
               home.resolvingSymlinksInPath().path == root.path + "/hooks-home" else {
             throw CocoaError(.fileReadInvalidFileName)
         }
-        return (home, "/bin/zsh", [:], root)
+        return (home, [:], root)
     }
 
-    static func claudeStatus(settingsPath: String = settingsPath()) throws -> ShellStartupInstaller.Status {
+    static func terminalLoginShell(command: String?) throws -> String {
+        // Shell arguments and wrapper commands can disable or change the startup files.
+        guard let command, command.range(of: #"^/[A-Za-z0-9_./+-]+\z"#, options: .regularExpression) != nil else {
+            throw ClaudeMigrationError.unverifiedTerminalCommand
+        }
+        let executable = URL(fileURLWithPath: command)
+        guard ["zsh", "bash"].contains(executable.lastPathComponent),
+              executable.resolvingSymlinksInPath().lastPathComponent == executable.lastPathComponent,
+              FileManager.default.isExecutableFile(atPath: command) else {
+            throw ClaudeMigrationError.unverifiedTerminalCommand
+        }
+        return command
+    }
+
+    static func claudeStatus(settingsPath: String, terminalCommand: String?,
+                             paneCommand: String?) throws -> ShellStartupInstaller.Status {
         let shell = try claudeShellContext()
-        return try ShellStartupInstaller.status(home: shell.home, loginShell: shell.loginShell,
+        // The harness substitutes a shell wrapper for pane execution and uses an isolated home.
+        let loginShell = try terminalLoginShell(command: (shell.testRunRoot == nil ? paneCommand : nil) ?? terminalCommand)
+        return try ShellStartupInstaller.status(home: shell.home, loginShell: loginShell,
                                                 settingsPath: settingsPath, environment: shell.environment)
     }
 
@@ -72,7 +92,11 @@ public enum HooksSetup {
     }
 
     public static func isInstalled(settingsPath: String) -> Bool {
-        (try? claudeStatus(settingsPath: settingsPath))?.isInstalled ?? false
+        guard let config = LmuxConfig.load() else { return false }
+        defer { ghostty_config_free(config) }
+        let command = ghostty_config_lmux_shell_command(config).flatMap { String(validatingCString: $0) }
+        return (try? claudeStatus(settingsPath: settingsPath, terminalCommand: command,
+                                  paneCommand: LmuxPaths().paneCommand))?.isInstalled ?? false
     }
 
     /// Unified diff of a planned change (what the sheet shows).
@@ -95,6 +119,39 @@ public enum HooksSetup {
     }
 }
 
+enum ClaudeMigrationError: LocalizedError {
+    case unverifiedTerminalCommand
+    case terminalCommandChanged
+    case scopedSettingsUnavailable(path: String, reason: String)
+    case verificationUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .unverifiedTerminalCommand:
+            return "lmux can verify startup files for a terminal command set to the absolute path of zsh or Bash without arguments. Check your terminal command before installing the Claude Code hooks."
+        case .terminalCommandChanged:
+            return "The terminal’s login shell changed while the preview was open."
+        case .scopedSettingsUnavailable(let path, let reason):
+            return "Could not prepare scoped Claude Code settings at \(path). \(reason)"
+        case .verificationUnavailable:
+            return "Could not verify scoped hooks in a new pane. The legacy hooks are still installed."
+        }
+    }
+}
+
+struct PendingClaudeMigration {
+    let id: UUID
+    let paneID: String
+    let probeSettings: URL
+    let startup: URL
+    let startupSnapshot: ShellStartupInstaller.StartupSnapshot
+    let configFile: Data?
+    let configRevision: Int
+    let deadline: DispatchTime
+    let change: HookInstaller.Change
+    let shellPristine: URL
+}
+
 struct ClaudeHooksPreview {
     let install: Bool
     let changes: [HookInstaller.Change]
@@ -114,6 +171,15 @@ struct ClaudeHooksPreview {
 }
 
 extension LmuxController {
+    private var claudeTerminalCommand: String? {
+        runtime.app.flatMap { ghostty_app_lmux_shell_command($0) }.flatMap { String(validatingCString: $0) }
+    }
+
+    func claudeStatus(settingsPath: String) throws -> ShellStartupInstaller.Status {
+        try HooksSetup.claudeStatus(settingsPath: settingsPath, terminalCommand: claudeTerminalCommand,
+                                   paneCommand: paths.paneCommand)
+    }
+
     /// Offer to migrate legacy Claude hooks once per installation path.
     public func offerHooksOnboardingIfNeeded() {
         guard !headless else { return }
@@ -134,7 +200,7 @@ extension LmuxController {
             return
         }
         guard !defaults.bool(forKey: HooksSetup.onboardingDoneKey) else { return continueWithCodex(self) }
-        let status = try? HooksSetup.claudeStatus(settingsPath: settings)
+        let status = try? claudeStatus(settingsPath: settings)
         if status?.loginIssue != nil { return continueWithCodex(self) }
         if status?.isInstalled == true {
             defaults.set(true, forKey: HooksSetup.onboardingDoneKey)
@@ -226,21 +292,32 @@ extension LmuxController {
         let settings = settingsPath ?? HooksSetup.settingsPath()
         let legacyPristine = paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true)
         let shellPristine = ShellStartupInstaller.pristineDirectory(home: shell.home)
-        let changes = try install
-            ? ShellStartupInstaller.planMigration(home: shell.home, loginShell: shell.loginShell,
-                                                  settingsPath: settings, pristineDirectory: legacyPristine,
-                                                  environment: shell.environment)
-            : ShellStartupInstaller.planUninstall(home: shell.home, pristineDirectory: shellPristine,
-                                                   fallbackPristineDirectory: legacyPristine)
+        let changes: [HookInstaller.Change]
+        let legacyRemoval: (settings: String, startup: String)?
+        if install {
+            let loginShell = try HooksSetup.terminalLoginShell(
+                command: (shell.testRunRoot == nil ? paths.paneCommand : nil) ?? claudeTerminalCommand)
+            changes = try ShellStartupInstaller.planMigration(home: shell.home, loginShell: loginShell,
+                                                              settingsPath: settings, pristineDirectory: legacyPristine,
+                                                              environment: shell.environment)
+            legacyRemoval = changes.last?.path == settings
+                ? ShellStartupInstaller.loginStartupPath(home: shell.home, loginShell: loginShell).map { (settings, $0) } : nil
+        } else {
+            changes = try ShellStartupInstaller.planUninstall(home: shell.home, pristineDirectory: shellPristine,
+                                                              fallbackPristineDirectory: legacyPristine)
+            legacyRemoval = nil
+        }
         if let root = shell.testRunRoot {
             let destinations = changes.map { URL(fileURLWithPath: $0.path) } + [legacyPristine, shellPristine]
-            guard destinations.allSatisfy({ $0.resolvingSymlinksInPath().path.hasPrefix(root.path + "/") }) else {
-                throw CocoaError(.fileWriteInvalidFileName)
+            let rootComponents = root.standardizedFileURL.pathComponents
+            if let destination = destinations.map({ $0.resolvingSymlinksInPath().standardizedFileURL }).first(where: {
+                let components = $0.pathComponents
+                return components.count <= rootComponents.count || !components.starts(with: rootComponents)
+            }) {
+                throw CocoaError(.fileWriteInvalidFileName,
+                                 userInfo: [NSFilePathErrorKey: destination.path, "fixtureRoot": root.path])
             }
         }
-        let legacyRemoval = install && changes.last?.path == settings
-            ? ShellStartupInstaller.loginStartupPath(home: shell.home, loginShell: shell.loginShell).map { (settings, $0) }
-            : nil
         return ClaudeHooksPreview(install: install, changes: changes, shellPristine: shellPristine, legacyRemoval: legacyRemoval)
     }
 
@@ -341,11 +418,23 @@ extension LmuxController {
 
     private func applyClaudeHooksPreview(_ preview: ClaudeHooksPreview) -> NSAlert? {
         let legacyPristine = paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true)
+        if let pendingClaudeMigration { clearClaudeMigration(pendingClaudeMigration) }
         var completed: [String] = []
         for change in preview.changes {
             do {
                 let requiredStartup = preview.legacyRemoval?.settings == change.path ? preview.legacyRemoval?.startup : nil
-                try ShellStartupInstaller.apply(change, pristineDirectory: preview.shellPristine, requiredStartupPath: requiredStartup,
+                if let requiredStartup {
+                    let shell = try HooksSetup.claudeShellContext()
+                    let loginShell = try HooksSetup.terminalLoginShell(
+                        command: (shell.testRunRoot == nil ? paths.paneCommand : nil) ?? claudeTerminalCommand)
+                    guard ShellStartupInstaller.loginStartupPath(home: shell.home, loginShell: loginShell) == requiredStartup else {
+                        throw ClaudeMigrationError.terminalCommandChanged
+                    }
+                    try prepareClaudeHooksSettings()
+                    try verifyClaudeMigration(change, startup: requiredStartup, shellPristine: preview.shellPristine)
+                    return nil
+                }
+                try ShellStartupInstaller.apply(change, pristineDirectory: preview.shellPristine,
                                                  legacyPristineDirectory: legacyPristine)
                 completed.append(change.path)
             } catch {
@@ -364,6 +453,81 @@ extension LmuxController {
             }
         }
         return nil
+    }
+
+    private func verifyClaudeMigration(_ change: HookInstaller.Change, startup: String, shellPristine: URL) throws {
+        guard hookServer != nil, let hook = paths.hookBinary else { throw ClaudeMigrationError.verificationUnavailable }
+        let startup = URL(fileURLWithPath: startup)
+        let startupSnapshot = try ShellStartupInstaller.startupSnapshot(for: startup)
+        let id = UUID()
+        let paneID = UUID().uuidString
+        let deadline = DispatchTime.now() + 120
+        let probe = paths.claudeVerificationSettings
+        try SessionHooks.writeVerification(to: probe, hookPath: hook, id: id)
+        let pending = PendingClaudeMigration(id: id, paneID: paneID, probeSettings: probe,
+                                            startup: startup, startupSnapshot: startupSnapshot,
+                                            configFile: try? Data(contentsOf: LmuxConfig.configFile),
+                                            configRevision: claudeTerminalConfigRevision,
+                                            deadline: deadline,
+                                            change: change, shellPristine: shellPristine)
+        pendingClaudeMigration = pending
+        let directory = model.selected?.focusedPane?.cwd ?? LmuxConfig.workingDirectory()
+        let pane = makePane(id: paneID, cwd: directory, verificationSettings: probe)
+        guard pane.surface?.surface != nil else {
+            clearClaudeMigration(pending)
+            discard(pane)
+            throw ClaudeMigrationError.verificationUnavailable
+        }
+        insertWorkspace(pane, select: true)
+        showCard(pane, message: NSAttributedString(string: "Verify Claude Code hooks"),
+                 detail: "Run claude in this new pane. lmux will keep the legacy hooks until this pane delivers a scoped event.",
+                 confirmTitle: "OK", passive: true, onConfirm: {}, onCancel: { [weak self] in self?.clearClaudeMigration(pending) })
+        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self, self.pendingClaudeMigration?.id == id else { return }
+            self.clearClaudeMigration(pending)
+            self.showClaudeMigrationResult(paneID: paneID, detail: "Verification timed out. The legacy hooks are still installed.")
+        }
+    }
+
+    func receiveClaudeMigrationVerification(_ event: HookEvent, from pane: Pane) {
+        guard let pending = pendingClaudeMigration, event.scopedVerification == pending.id,
+              pane.id == pending.paneID, event.agent == .claude, event.kind == .sessionStart,
+              !(event.sessionID ?? "").isEmpty, let group = event.claudePGID, group > 0,
+              group == pane.foregroundPID, DispatchTime.now() < pending.deadline else { return }
+        clearClaudeMigration(pending)
+        do {
+            let expected = URL(fileURLWithPath: pending.change.path).resolvingSymlinksInPath()
+            guard let observed = event.verificationLegacySettings, observed.hasPrefix("/"),
+                  expected.path == URL(fileURLWithPath: observed).resolvingSymlinksInPath().path else {
+                throw ClaudeMigrationError.verificationUnavailable
+            }
+            guard pending.configRevision == claudeTerminalConfigRevision,
+                  (try? Data(contentsOf: LmuxConfig.configFile)) == pending.configFile else {
+                throw ClaudeMigrationError.terminalCommandChanged
+            }
+            try prepareClaudeHooksSettings()
+            try ShellStartupInstaller.apply(pending.change, pristineDirectory: pending.shellPristine,
+                                            requiredStartupPath: pending.startup.path,
+                                            legacyPristineDirectory: paths.stateDir.appendingPathComponent("hooks-pristine", isDirectory: true),
+                                            verifiedStartup: pending.startupSnapshot)
+            showClaudeMigrationResult(paneID: pane.id, detail: "Scoped hooks verified. Open a new pane for future Claude Code sessions.")
+        } catch {
+            showClaudeMigrationResult(paneID: pane.id, detail: "Migration paused. \(error.localizedDescription)")
+        }
+        settingsModel?.refreshHooks()
+    }
+
+    func clearClaudeMigration(_ pending: PendingClaudeMigration) {
+        guard pendingClaudeMigration?.id == pending.id else { return }
+        pendingClaudeMigration = nil
+        try? FileManager.default.removeItem(at: pending.probeSettings)
+        if let pane = pane(id: pending.paneID) { dismissCard(pane) }
+    }
+
+    private func showClaudeMigrationResult(paneID: String, detail: String) {
+        guard let pane = pane(id: paneID) else { return }
+        showCard(pane, message: NSAttributedString(string: "Claude Code hook migration"),
+                 detail: detail, confirmTitle: "OK", passive: true, onConfirm: {})
     }
 
     /// Codex keeps its single-file confirmation and re-plans edits made while the sheet was open.
@@ -561,10 +725,10 @@ struct HooksSheetView: View {
             if !install {
                 return Text("lmux removes its Claude Code hooks block from the shell startup files shown below. Open a new tab to start a shell without the block.")
             }
-            let details = "lmux adds a shell startup block and removes its legacy hooks from the Claude Code settings shown here. "
+            let details = "lmux adds a shell startup block. If legacy hooks are present, run claude in the verification pane before lmux removes them. "
                 + "Open a new tab and run claude after installing. Reopen this preview from lmux → Install Claude Code Hooks…"
             if update {
-                return Text(details + " For a separate legacy settings file, run lmux-hook install --settings <path>.")
+                return Text(details + " lmux-hook install --settings <path> can prepare the startup block from the command line.")
             }
             return Text(details)
         }

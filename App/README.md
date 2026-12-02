@@ -171,6 +171,9 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   Each terminal tab receives `LMUX_CLAUDE_SETTINGS` with the path to its lmux instance's
   `<state>/claude-hooks.json`. The installed zsh or Bash function prepends that path as `--settings` when the file
   is readable. Later user-supplied `--settings` flags keep their position and take precedence in Claude Code.
+  When upgrading from legacy hooks, lmux asks you to run `claude` in a new verification pane.
+  lmux removes its entries from the legacy settings only after that pane delivers a scoped event.
+  Open a new pane for subsequent Claude sessions.
 - **Korean IME**: the surface's input context doesn't advertise TSM document access, so the first syllable after
   an idle key composes (하이, not ㅎㅏ이; ghostty-org/ghostty#13235), and a key the IME hasn't answered yet never
   sends its own jamo.

@@ -32,7 +32,10 @@ extension LmuxController {
     /// which keeps the environment of the codex that started it: its events go by session only.
     func handleSocketHook(_ e: HookEvent) {
         guard let token = e.paneToken else { return dropSocketHook(e) }
-        if pane(token: token)?.id == e.paneID { return handleHook(e) }
+        if let pane = pane(token: token), pane.id == e.paneID {
+            if e.scopedVerification != nil { return receiveClaudeMigrationVerification(e, from: pane) }
+            return handleHook(e)
+        }
         guard e.agent == .codex, retiredPaneTokens.contains(where: { $0.token == token && $0.paneID == e.paneID }),
               runsOnSharedCodexServer(e) else { return dropSocketHook(e) }
         hookTap?(e)
@@ -420,7 +423,8 @@ extension LmuxController {
             return
         }
         var argv = cl.argv
-        if argv.dropFirst(executable + 1).starts(with: ["--settings", paths.claudeHooksSettings.path]) {
+        let scopedPaths = [paths.claudeHooksSettings.path, paths.claudeVerificationSettings.path]
+        if scopedPaths.contains(where: { argv.dropFirst(executable + 1).starts(with: ["--settings", $0]) }) {
             // The shell inserted these two arguments. Re-enter through the shell so a restored
             // or forked pane uses its own settings path, while preserving any following user flags.
             argv.replaceSubrange(executable...executable + 2, with: ["claude"])

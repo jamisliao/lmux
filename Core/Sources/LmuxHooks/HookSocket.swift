@@ -122,7 +122,8 @@ public enum HookClient {
     /// Wraps the raw hook stdin into one wire line. Returns nil if the payload is not a JSON object.
     /// `agent`: set for a non-Claude agent (`lmux-hook codex`), nil for Claude Code.
     public static func envelope(pane: String, payload: [UInt8], sentNanos: UInt64, process: Origin? = nil,
-                                token: String? = nil, agent: AgentKind? = nil) -> [UInt8]? {
+                                token: String? = nil, agent: AgentKind? = nil,
+                                scopedVerification: UUID? = nil, verificationLegacySettings: String? = nil) -> [UInt8]? {
         var body = payload
         while let l = body.last, l == 0x20 || l == 0x0A || l == 0x0D || l == 0x09 { body.removeLast() }
         guard let first = body.firstIndex(where: { !($0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09) }),
@@ -135,6 +136,13 @@ public enum HookClient {
         if let token {
             out += Array(#"","token":""#.utf8)
             appendEscaped(token, to: &out)
+        }
+        if let scopedVerification {
+            out += Array(#"","scoped_verification":""#.utf8) + Array(scopedVerification.uuidString.utf8)
+            if let verificationLegacySettings {
+                out += Array(#"","verification_legacy_settings":""#.utf8)
+                appendEscaped(verificationLegacySettings, to: &out)
+            }
         }
         out += Array(#"","sent_ns":"#.utf8)
         out += Array(String(sentNanos).utf8)

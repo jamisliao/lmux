@@ -10,6 +10,7 @@
 // XDG_CONFIG_HOME on a temp dir (the "user's" Ghostty config) and a temp LMUX_STATE_DIR.
 
 import AppKit
+import GhosttyKit
 import LmuxHooks
 import LmuxTerminal
 import SwiftUI
@@ -174,16 +175,63 @@ private func runScopedClaudeE2E(_ env: [String: String]) async -> Int32 {
             try? String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
         }
     }
+    let c = makeController(openingDirectories: [cwd])
+    let originalWorkspace = c.model.workspaces.first
+    let legacy = URL(fileURLWithPath: HooksSetup.settingsPath())
+    guard legacy.resolvingSymlinksInPath().path == fixture.resolvingSymlinksInPath().path + "/home/.claude/settings.json" else {
+        r.check("migration only edits the isolated Claude settings", false)
+        return finish(r, c)
+    }
+    do {
+        let before = try Data(contentsOf: legacy)
+        c.beginClaudeHooksPreview(try c.planClaudeHooksPreview(install: true, settingsPath: legacy.path))
+        guard let sheet = c.window.childWindows?.last as? HooksSheetWindow else {
+            r.check("the real Claude migration opens a preview", false)
+            return finish(r, c)
+        }
+        sheet.choose?(true)
+        r.check("the legacy settings survive until real Claude runs in the verification pane",
+                try Data(contentsOf: legacy) == before)
+        guard let pending = c.pendingClaudeMigration, let probe = c.pane(id: pending.paneID),
+              let workspace = probe.workspace, await shellReady(probe) else {
+            r.check("open a real verification pane", false)
+            return finish(r, c)
+        }
+        probe.surface?.sendText("claude --model claude-e2e-mock --permission-mode acceptEdits\n")
+        let migrated = await waitFor(40) {
+            let text = try? HookInstaller.read(legacy.path)
+            return c.pendingClaudeMigration == nil && (try? HookInstaller.status(of: text))?.installedEvents.isEmpty == true
+                && count("personal.log") == 1 && count("legacy.log") == 1
+        }
+        r.check("real Claude delivers scoped verification before the legacy hook is removed",
+                migrated, "personal=\(count("personal.log")) legacy=\(count("legacy.log")) screen=\(rows(probe).suffix(12))")
+        guard migrated else { return finish(r, c) }
+        c.closeWorkspace(workspace)
+        try FileManager.default.removeItem(at: fixture.appendingPathComponent("personal.log"))
+        try FileManager.default.removeItem(at: fixture.appendingPathComponent("legacy.log"))
+    } catch {
+        r.check("exercise migration with real Claude", false, "\(error)")
+        return finish(r, c)
+    }
+
+    let outside = await runProcess("/bin/zsh", ["-ic", "cd " + ClaudeCommand.shellQuote(cwd)
+        + " && claude -p 'outside lmux' --model claude-e2e-mock"], env: [
+            "ZDOTDIR": fixture.appendingPathComponent("shell/zdot").path,
+            "PATH": fixture.appendingPathComponent("bin").path + ":" + (env["PATH"] ?? "/usr/bin:/bin"),
+            "LMUX_CLAUDE_SETTINGS": "", "LMUX_PANE_ID": "", "LMUX_PANE_NONCE": "", "LMUX_PANE_TOKEN": "", "LMUX_SOCKET": ""
+        ])
     let external = launches("external")
     r.check("outside lmux, the personal hook ran once and no lmux hook ran",
-            count("personal.log") == 1 && count("legacy.log") == 0 && external.count == 1
-                && external[0].contains("-p") && !external[0].contains { $0 == "--settings" || $0.hasPrefix("--settings=") })
-    let c = makeController(openingDirectories: [cwd])
+            outside.status == 0 && count("personal.log") == 1 && count("legacy.log") == 0 && external.count == 1
+                && external[0].contains("-p") && !external[0].contains { $0 == "--settings" || $0.hasPrefix("--settings=") },
+            outside.status == 0 ? "" : outside.err)
+    let ws = c.newWorkspace(cwd: cwd)
+    if let originalWorkspace { c.closeWorkspace(originalWorkspace) }
     var sessionStarts = 0
     c.hookTap = { event in
         if event.kind == .sessionStart { sessionStarts += 1 }
     }
-    guard let ws = c.model.workspaces.first, let pane = ws.panes.first, let surface = pane.surface else {
+    guard let pane = ws.panes.first, let surface = pane.surface else {
         r.check("a real terminal tab opened", false)
         return finish(r, c)
     }
@@ -463,7 +511,7 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
     let runRoot = URL(fileURLWithPath: tmp, isDirectory: true).deletingLastPathComponent().resolvingSymlinksInPath()
     let rc = home.appendingPathComponent(".zshrc")
     let bashrc = home.appendingPathComponent(".bashrc")
-    let settings = c.paths.stateDir.appendingPathComponent("legacy-settings.json")
+    let settings = URL(fileURLWithPath: HooksSetup.settingsPath())
     guard home.resolvingSymlinksInPath().path == runRoot.path + "/hooks-home",
           [rc, bashrc, settings].allSatisfy({ $0.resolvingSymlinksInPath().path.hasPrefix(runRoot.path + "/") }) else {
         r.check("the preview operates on files inside this test run", false)
@@ -484,8 +532,22 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
         let current = (view as? T).map { [$0] } ?? []
         return current + view.subviews.flatMap { descendants(type, in: $0) }
     }
+    func verifyPendingMigration() async -> Bool {
+        guard let pending = c.pendingClaudeMigration, let pane = c.pane(id: pending.paneID),
+              await shellReady(pane) else { return false }
+        pane.surface?.sendText("claude\r")
+        return await waitFor(6) { c.pendingClaudeMigration == nil }
+    }
 
     do {
+        let originalSettings = data(settings)
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer {
+            if let pending = c.pendingClaudeMigration { c.clearClaudeMigration(pending) }
+            if let originalSettings { try? originalSettings.write(to: settings) }
+            else { try? FileManager.default.removeItem(at: settings) }
+            if let original = c.model.workspaces.first { c.select(original) }
+        }
         let originalRC = try Data(contentsOf: rc)
         let originalBashRC = data(bashrc)
         defer {
@@ -497,6 +559,53 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
         try HookInstaller.apply(try HookInstaller.planInstall(settingsPath: settings.path, hookPath: "/old/lmux-hook"),
                                 pristineDirectory: nil)
         let legacy = try Data(contentsOf: settings)
+        let bashProfile = home.appendingPathComponent(".bash_profile")
+        let originalProfile = data(bashProfile)
+        defer {
+            if let originalProfile { try? originalProfile.write(to: bashProfile) }
+            else { try? FileManager.default.removeItem(at: bashProfile) }
+        }
+        try Data("# Bash login fixture\n".utf8).write(to: bashProfile)
+        let loadedBash = c.runtime.reloadConfig(overrides: ["command = /bin/bash"])
+        let bashPreview = try? c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
+        r.check("the migration checks the actual Bash login file from Ghostty command",
+                loadedBash && bashPreview?.legacyRemoval?.startup == bashProfile.path)
+        let loadedCustom = c.runtime.reloadConfig(overrides: ["command = /bin/bash --noprofile"])
+        r.check("a command with unverified startup behavior does not offer legacy removal",
+                loadedCustom && (try? c.planClaudeHooksPreview(install: true, settingsPath: settings.path)) == nil
+                && data(settings) == legacy)
+        let config = LmuxConfig.configFile
+        guard config.resolvingSymlinksInPath().path == runRoot.path + "/session-hooks/lmux-config" else {
+            r.check("the Ghostty command fixture is inside this test run", false)
+            return
+        }
+        let baselineConfig = try Data(contentsOf: config)
+        let lightTheme = home.appendingPathComponent("hooks-light")
+        let darkTheme = home.appendingPathComponent("hooks-dark")
+        try Data("command = /bin/zsh\n".utf8).write(to: lightTheme)
+        try Data("command = /bin/bash\n".utf8).write(to: darkTheme)
+        do {
+            defer { try? baselineConfig.write(to: config, options: .atomic) }
+            let fixture = "theme = light:\(lightTheme.path),dark:\(darkTheme.path)\n"
+            try Data(fixture.utf8).write(to: config, options: .atomic)
+            if let app = c.runtime.app {
+                ghostty_app_set_color_scheme(app, GHOSTTY_COLOR_SCHEME_LIGHT)
+                let loadedTheme = c.runtime.reloadConfig()
+                let lightPreview = try? c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
+                ghostty_app_set_color_scheme(app, GHOSTTY_COLOR_SCHEME_DARK)
+                let darkPreview = try? c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
+                r.check("migration tracks the live Ghostty configuration after a theme changes command",
+                        loadedTheme && lightPreview?.legacyRemoval?.startup == rc.path
+                        && darkPreview?.legacyRemoval?.startup == bashProfile.path)
+            } else {
+                r.check("migration can inspect the live Ghostty app", false)
+            }
+        }
+        guard c.runtime.reloadConfig(overrides: ["command = /bin/zsh"]) else {
+            r.check("restore the zsh migration fixture", false)
+            return
+        }
+        try FileManager.default.removeItem(at: bashProfile)
         let preview = try c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
         c.beginClaudeHooksPreview(preview)
         guard let cancelled = c.window.childWindows?.last as? HooksSheetWindow else {
@@ -562,8 +671,17 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
             return
         }
         confirmed.choose?(true)
+        r.check("confirmation leaves legacy settings intact until a new pane proves scoped delivery",
+                blockCount(rc) == 1 && data(settings) == legacy)
+        if let pending = c.pendingClaudeMigration, let pane = c.pane(id: pending.paneID), await shellReady(pane) {
+            pane.surface?.sendText("claude legacy-only\r")
+            r.check("receiving only the legacy hook does not complete migration",
+                    await waitFor(5) { pane.hooksHeard } && data(settings) == legacy && c.pendingClaudeMigration != nil)
+        } else {
+            r.check("a separate pane checks real shell startup", false)
+        }
         r.check("confirm installs one startup block and preserves the personal Stop handler",
-                await waitFor(2) { blockCount(rc) == 1 && data(settings) == Data(personalSettings.utf8) })
+                await verifyPendingMigration() && blockCount(rc) == 1 && data(settings) == Data(personalSettings.utf8))
 
         // Two startup files precede legacy removal so a stale second file also checks
         // that the unattempted settings change is left alone.
@@ -598,9 +716,48 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
         }
         retried.choose?(true)
         r.check("confirming the updated preview completes the migration and preserves the edit",
-                await waitFor(2) {
-                    blockCount(rc) == 1 && blockCount(bashrc) == 1 && data(settings) == Data(personalSettings.utf8)
-                } && data(bashrc)?.starts(with: Data(editedBash.utf8)) == true)
+                await verifyPendingMigration() && blockCount(rc) == 1 && blockCount(bashrc) == 1
+                && data(settings) == Data(personalSettings.utf8)
+                && data(bashrc)?.starts(with: Data(editedBash.utf8)) == true)
+
+        try legacy.write(to: settings)
+        let scoped = c.paths.stateDir.appendingPathComponent("claude-hooks.json")
+        let savedScoped = scoped.appendingPathExtension("saved")
+        c.beginClaudeHooksPreview(try c.planClaudeHooksPreview(install: true, settingsPath: settings.path))
+        guard let blocked = c.window.childWindows?.last as? HooksSheetWindow else {
+            r.check("open the migration preview before blocking scoped settings", false)
+            return
+        }
+        try FileManager.default.moveItem(at: scoped, to: savedScoped)
+        defer {
+            try? FileManager.default.removeItem(at: scoped)
+            try? FileManager.default.moveItem(at: savedScoped, to: scoped)
+        }
+        try FileManager.default.createDirectory(at: scoped, withIntermediateDirectories: false)
+        try Data("occupied".utf8).write(to: scoped.appendingPathComponent("keep"))
+        blocked.choose?(true)
+        let scopedFailure = await waitFor(2) { c.headlessClaudeHooksAlert != nil }
+        let scopedMessage = c.headlessClaudeHooksAlert?.window.contentView.map(alertText)?.joined(separator: "\n") ?? ""
+        r.check("confirmation preserves legacy hooks if scoped settings cannot be written",
+                scopedFailure && data(settings) == legacy && scopedMessage.contains(scoped.path), scopedMessage)
+        c.headlessClaudeHooksAlert?.buttons.first?.performClick(nil)
+
+        try FileManager.default.removeItem(at: scoped)
+        try legacy.write(to: settings)
+        c.beginClaudeHooksPreview(try c.planClaudeHooksPreview(install: true, settingsPath: settings.path))
+        guard let recovered = c.window.childWindows?.last as? HooksSheetWindow, let hook = c.paths.hookBinary else {
+            r.check("reopen the migration after unblocking scoped settings", false)
+            return
+        }
+        recovered.choose?(true)
+        let scopedMode = (try? FileManager.default.attributesOfItem(atPath: scoped.path))?[.posixPermissions] as? Int
+        r.check("retry creates private scoped settings before removing legacy hooks",
+                data(scoped) == Data(SessionHooks.settingsJSON(hookPath: hook).utf8) && scopedMode == 0o600
+                && data(settings) == legacy)
+        let preparedRC = try Data(contentsOf: rc)
+        try (preparedRC + Data("\n# changed during verification\n".utf8)).write(to: rc)
+        r.check("a startup edit invalidates scoped delivery evidence",
+                await verifyPendingMigration() && data(settings) == legacy)
     } catch {
         r.check("exercise the Claude install preview", false, "\(error)")
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -70,6 +71,27 @@ public enum ShellStartupInstaller {
         public let isInstalled: Bool
     }
 
+    public struct StartupSnapshot: Equatable, Sendable {
+        struct Entry: Equatable, Sendable {
+            let target: String
+            let digest: Data?
+        }
+
+        let files: [String: Entry]
+    }
+
+    public static func startupSnapshot(for startup: URL) throws -> StartupSnapshot {
+        let shell = startup.lastPathComponent == ".zshrc" ? "zsh" : "bash"
+        var files: [String: StartupSnapshot.Entry] = [:]
+        let issue = try ShellStartupScanner.customFunctionIssue(home: startup.deletingLastPathComponent(), loginShell: shell) {
+            file, contents in
+            files[file.path] = .init(target: file.resolvingSymlinksInPath().path,
+                                     digest: contents.map { Data(SHA256.hash(data: Data($0.utf8))) })
+        }
+        if let issue { throw issue }
+        return StartupSnapshot(files: files)
+    }
+
     public static func targets(home: URL, loginShell: String,
                                fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> [String] {
         let existing = paths(in: home).filter(fileExists)
@@ -125,7 +147,8 @@ public enum ShellStartupInstaller {
     }
 
     public static func apply(_ change: HookInstaller.Change, pristineDirectory: URL?,
-                             requiredStartupPath: String? = nil, legacyPristineDirectory: URL? = nil) throws {
+                             requiredStartupPath: String? = nil, legacyPristineDirectory: URL? = nil,
+                             verifiedStartup: StartupSnapshot? = nil) throws {
         guard change.changed else { return }
         // Several lmux instances can edit the same startup files. Serialize the
         // check, write, and restoration record so a stale apply can't undo another's record.
@@ -156,9 +179,9 @@ public enum ShellStartupInstaller {
         if let requiredStartupPath {
             try requireStartupBlock(requiredStartupPath)
             let path = URL(fileURLWithPath: requiredStartupPath)
-            let shell = path.lastPathComponent == ".zshrc" ? "zsh" : "bash"
-            if let issue = try ShellStartupScanner.customFunctionIssue(home: path.deletingLastPathComponent(), loginShell: shell) {
-                throw issue
+            let current = try startupSnapshot(for: path)
+            if let verifiedStartup, current != verifiedStartup {
+                throw HookInstaller.InstallError.changedSincePlanned(requiredStartupPath)
             }
             try HookInstaller.apply(change, pristineDirectory: legacyPristineDirectory)
             return

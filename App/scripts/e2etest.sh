@@ -71,16 +71,16 @@ mkdir -p "$T/tmp" "$T/bin" "$T/real" "$T/state" "$T/home/.claude" "$T/work" "$T/
 WORK="$T/work"
 CFG="$T/home/.claude"
 cp "$(cd ../Core && swift build --show-bin-path)/lmux-hook" "$T/bin/lmux-hook"
-python3 - "$CFG/settings.json" "$T" <<'PY'
+python3 - "$CFG/settings.json" "$T" "${1:-}" <<'PY'
 import json, shlex, sys
-path, root = sys.argv[1:]
+path, root, mode = sys.argv[1:]
 personal = "echo personal >> " + shlex.quote(root + "/personal.log")
 legacy = "echo legacy >> " + shlex.quote(root + "/legacy.log") + " # lmux-managed"
+commands = [{"type": "command", "command": personal}]
+if mode == "--session-hooks":
+    commands.append({"type": "command", "command": legacy})
 with open(path, "w") as out:
-    json.dump({"hooks": {"SessionStart": [{"hooks": [
-        {"type": "command", "command": personal},
-        {"type": "command", "command": legacy},
-    ]}]}}, out)
+    json.dump({"hooks": {"SessionStart": [{"hooks": commands}]}}, out)
 PY
 env HOME="$T/home" ZDOTDIR="$T/home" SHELL=/bin/zsh LMUX_STATE_DIR="$T/state" \
   "$T/bin/lmux-hook" install --settings "$CFG/settings.json" >/dev/null
@@ -137,13 +137,10 @@ if [ "$#" -gt 0 ] && [ "$1" = "--session-hooks" ]; then
   MODE=--newuser
   export LMUX_APPTEST_SESSION_HOOKS=real-claude
   export LMUX_E2E_CAPTURE_ARGS=1
-  # A separate interactive shell with no lmux variables still runs the personal hook.
-  (
-    unset LMUX_CLAUDE_SETTINGS LMUX_PANE_ID LMUX_PANE_NONCE LMUX_PANE_TOKEN LMUX_SOCKET
-    ZDOTDIR="$T/shell/zdot" PATH="$T/bin:$PATH" /bin/zsh -ic \
-      'claude -p "outside lmux" --model claude-e2e-mock' > "$T/external.log" 2>&1
-  )
-  test -s "$T/personal.log" && test ! -e "$T/legacy.log"
+  export LMUX_APPTEST_HOOKS_HOME="$T/hooks-home" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/lmux-config"
+  mkdir -p "$LMUX_APPTEST_HOOKS_HOME/Library/Application Support/lmux/claude-shell-pristine" "$T/state/hooks-pristine"
+  cp "$T/home/.zshrc" "$LMUX_APPTEST_HOOKS_HOME/.zshrc"
+  printf '%s\n' 'command = /bin/zsh' > "$LMUX_CONFIG_FILE"
 fi
 ln -s "$BIN/lmux-apptest" "$T/bin/lmux-apptest"
 "$T/bin/lmux-apptest" "$MODE" 2>/dev/null | grep -v '^\(info\|debug\|warning\)(' | tee "$T/out.txt"

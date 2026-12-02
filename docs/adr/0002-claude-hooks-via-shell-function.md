@@ -10,6 +10,8 @@ lmux 的 Claude hook 原本寫在 `~/.claude/settings.json`，Claude Desktop 與
 
 ## Considered Options
 
+2026-12-01 補充。先寫入啟動區塊，再由新 pane 的 Claude Code 實際送出 scoped 驗證事件。lmux 收到本次驗證的事件且啟動環境與原設定仍符合預覽時，才會移除舊 hook。只收到舊 hook、驗證逾時或設定有變動，都保留舊 hook。
+
 - **維持寫進全域 settings**：不用改 shell 啟動檔，但 lmux 以外的每個 Claude Code 事件都要開一個 `sh`，hook 路徑也可能指向已刪除的 lmux。
 - **PATH 上放 `claude` 包裝程式**：不用改 shell 啟動檔，但使用者的 shell 啟動檔常把別的目錄加到 PATH 更前面（實例：`~/.zshrc` 把 `$HOME/.local/bin` 放在繼承的 PATH 之前），包裝程式找不到。
 - **HTTP hook**：完全不開程式，但仍要寫進全域 settings；lmux 沒開時，每次 PreToolUse 都會顯示「A hook gave no usable answer」（2026-11-27 以 Claude Code 2.1.328 實測）。

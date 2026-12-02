@@ -206,9 +206,19 @@ import Testing
         #expect(try Data(contentsOf: rc) == Data(("# user before\n" + original + survivingSeparator + "# user after\n").utf8))
     }
 
-    @Test(arguments: [("/bin/zsh", ".zshrc", "function claude { printf user; }\n"),
-                      ("/bin/zsh", ".zshrc", "function another_name claude { printf user; }\n"),
-                      ("/bin/bash", ".bash_profile", "claude () { printf user; }\n")])
+    private static let customFunctionCases: [(String, String, String)] = [
+        ("/bin/zsh", ".zshrc", "function claude { printf user; }\n"),
+        ("/bin/zsh", ".zshrc", "function another_name claude { printf user; }\n"),
+        ("/bin/bash", ".bash_profile", "claude () { printf user; }\n"),
+        ("/bin/zsh", ".zshrc", "function \\\n  claude { printf user; }\n"),
+        ("/bin/bash", ".bash_profile", "function \\\n  claude { printf user; }\n"),
+        ("/bin/zsh", ".zshrc", "clau\\\nde() { printf user; }\n"),
+        ("/bin/bash", ".bash_profile", "clau\\\nde() { printf user; }\n"),
+        ("/bin/zsh", ".zshrc", "label=ready\\\n#suffix; function \\\n  claude { printf user; }\n"),
+        ("/bin/bash", ".bash_profile", "label=ready\\\n#suffix; function \\\n  claude { printf user; }\n"),
+    ]
+
+    @Test(arguments: ShellStartupInstallerTests.customFunctionCases)
     func migrationPreservesTheLegacyHookWhenUserClaudeFunctionWins(shell: String, file: String, definition: String) throws {
         let home = try home()
         let rc = home.appendingPathComponent(file)
@@ -267,6 +277,14 @@ import Testing
         ("/bin/zsh", ".zshrc", #"if source "$HOME/.claude-functions"; then :; fi"#),
         ("/bin/zsh", ".zshrc", #"source -- "$HOME/.claude-functions""#),
         ("/bin/bash", ".bash_profile", #"source -- "$HOME/.claude-functions""#),
+        ("/bin/zsh", ".zshrc", #"builtin source "$HOME/.claude-functions""#),
+        ("/bin/bash", ".bash_profile", #"builtin source "$HOME/.claude-functions""#),
+        ("/bin/zsh", ".zshrc", #"builtin . "$HOME/.claude-functions""#),
+        ("/bin/bash", ".bash_profile", #"builtin . "$HOME/.claude-functions""#),
+        ("/bin/zsh", ".zshrc", "source \\\n  \"$HOME/.claude-functions\""),
+        ("/bin/bash", ".bash_profile", "source \\\n  \"$HOME/.claude-functions\""),
+        ("/bin/zsh", ".zshrc", "source \"$HOME/.claude-\\\nfunctions\""),
+        ("/bin/bash", ".bash_profile", "source \"$HOME/.claude-\\\nfunctions\""),
         ("/bin/zsh", ".zshrc", "(( result = 1 << 3 ))\n" + #"source "$HOME/.claude-functions""#),
         ("/bin/zsh", ".zshrc", "(( result = (1 << 3) + 2 ))\n" + #"source "$HOME/.claude-functions""#
             + "\ncat >/dev/null <<'EXAMPLE'\n3\nEXAMPLE"),
@@ -305,6 +323,24 @@ import Testing
         }
         let status = try ShellStartupInstaller.status(home: home, loginShell: shell, settingsPath: settings.path)
         #expect(status.loginIssue?.contains(".claude-functions") == true)
+        #expect(try Data(contentsOf: settings) == legacy)
+    }
+
+    @Test(arguments: [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bash_profile")])
+    func continuationDoesNotStartAnotherCommand(shell: String, startup: String) throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(startup)
+        let settings = home.appendingPathComponent("legacy.json")
+        let legacy = Data(try HookInstaller.install(into: "{}", hookPath: "/old/lmux-hook").utf8)
+        try legacy.write(to: settings)
+        try Data("claude() { printf custom; }\n".utf8).write(to: home.appendingPathComponent(".claude-functions"))
+        let code = ": \\\nsource \"$HOME/.claude-functions\"\n"
+        try Data(code.utf8).write(to: rc)
+
+        #expect(try startupOutput(shell: shell, rc: rc, command: "typeset -f claude > /dev/null || printf absent") == "absent")
+        let changes = try ShellStartupInstaller.planMigration(home: home, loginShell: shell,
+                                                             settingsPath: settings.path, pristineDirectory: nil)
+        #expect(changes.last?.path == settings.path)
         #expect(try Data(contentsOf: settings) == legacy)
     }
 
@@ -570,6 +606,27 @@ import Testing
         #expect(try Data(contentsOf: settings) == Data(legacy.utf8))
     }
 
+    @Test func migrationRejectsChangesInSourcedStartupFilesAfterPreparation() throws {
+        let home = try home()
+        let rc = home.appendingPathComponent(".zshrc")
+        let helper = home.appendingPathComponent("helper.zsh")
+        let settings = home.appendingPathComponent("settings.json")
+        let legacy = try HookInstaller.install(into: "{}", hookPath: "/old/lmux-hook")
+        try Data(legacy.utf8).write(to: settings)
+        try Data(("# setup\nsource \"$HOME/helper.zsh\"\n" + ShellStartupInstaller.block).utf8).write(to: rc)
+        try Data("# original helper\n".utf8).write(to: helper)
+        let plan = try ShellStartupInstaller.planMigration(home: home, loginShell: "/bin/zsh",
+                                                           settingsPath: settings.path, pristineDirectory: nil)
+        let removal = try #require(plan.first)
+        let snapshot = try ShellStartupInstaller.startupSnapshot(for: rc)
+        try Data("# edited helper\n".utf8).write(to: helper)
+        #expect(throws: HookInstaller.InstallError.changedSincePlanned(rc.path)) {
+            try ShellStartupInstaller.apply(removal, pristineDirectory: nil, requiredStartupPath: rc.path,
+                                            verifiedStartup: snapshot)
+        }
+        #expect(try Data(contentsOf: settings) == Data(legacy.utf8))
+    }
+
     @Test func migrationStripsLegacyHooksEvenFromThePristineCopy() throws {
         let home = try home()
         let settings = home.appendingPathComponent("settings.json")
@@ -664,7 +721,7 @@ import Testing
 @Suite struct SessionHooksCLITests {
     // @feature: session-scoped-hooks.feature
     // @scenario: lmux-hook 指令列安裝採用同一套行為
-    @Test func previewsAndMigratesTheExplicitLegacySettings() throws {
+    @Test func preparesTheExplicitLegacySettingsUntilAPaneVerifiesTheReplacement() throws {
         let bin = try hookBinary()
         let home = TestTemp.dir("session-cli")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -708,11 +765,11 @@ import Testing
         #expect(try run("install").0 == 0)
         #expect(try Data(contentsOf: rc) == installed)
         let status = try run("status")
-        #expect(status.0 == 0)
+        #expect(status.0 == 3)
         #expect([".zshrc", ".bashrc", ".bash_profile", settings.path].allSatisfy { status.1.contains($0) })
         let migrated = try HookInstaller.read(settings.path)
         #expect(migrated?.contains("personal") == true)
-        #expect(try HookInstaller.status(of: migrated).installedEvents.isEmpty)
+        #expect(try Data(contentsOf: settings) == legacy)
         #expect(try Data(contentsOf: otherSettings) == legacy)
         #expect(try run("uninstall", "--dry-run").0 == 0)
         #expect(try Data(contentsOf: rc) == installed)

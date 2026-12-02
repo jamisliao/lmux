@@ -51,6 +51,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     var hookServer: HookSocketServer?
     var controlServer: ControlServer?
     private var claudeHooksSettingsPath: String?
+    var pendingClaudeMigration: PendingClaudeMigration?
+    var claudeTerminalConfigRevision = 0
     var saveWork: DispatchWorkItem?
     /// Persistence is off until restore finished (so restore doesn't save half a layout).
     var persistenceEnabled = false
@@ -225,13 +227,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             alreadyRunning = true
             return
         }
-        if let hookBinary = paths.hookBinary {
-            let settingsFile = paths.claudeHooksSettings
+        if paths.hookBinary != nil {
             do {
-                try SessionHooks.write(to: settingsFile, hookPath: hookBinary)
-                claudeHooksSettingsPath = settingsFile.path
+                try prepareClaudeHooksSettings()
             } catch {
-                log("Claude hooks settings at \(settingsFile.path): \(error.localizedDescription)")
+                log("Claude hooks settings at \(paths.claudeHooksSettings.path): \(error.localizedDescription)")
             }
         }
         SplitNode.stripWithOneTab = settings.tabBarWithOneTab
@@ -275,6 +275,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public func shutdown() {
         guard !didShutdown else { return }
         didShutdown = true
+        if let pendingClaudeMigration { clearClaudeMigration(pendingClaudeMigration) }
         saveScrollback()
         saveNow()
         hookServer?.stop()
@@ -494,8 +495,25 @@ public final class LmuxController: NSObject, NSWindowDelegate {
 
     // MARK: - Panes
 
+    /// Retry generation immediately before retiring legacy hooks. New panes inherit the path only after a successful write.
+    func prepareClaudeHooksSettings() throws {
+        claudeHooksSettingsPath = nil
+        let settings = paths.claudeHooksSettings
+        guard paths.secureStateDir(), let hook = paths.hookBinary, FileManager.default.isExecutableFile(atPath: hook) else {
+            throw ClaudeMigrationError.scopedSettingsUnavailable(
+                path: settings.path, reason: "The state directory or the lmux-hook executable is unavailable.")
+        }
+        do {
+            try SessionHooks.write(to: settings, hookPath: hook)
+        } catch {
+            throw ClaudeMigrationError.scopedSettingsUnavailable(path: settings.path, reason: error.localizedDescription)
+        }
+        claudeHooksSettingsPath = settings.path
+    }
+
     func makePane(id: String = UUID().uuidString, cwd: String?, initialInput: String? = nil,
-                  command: String? = nil, extraEnvironment: [String: String] = [:]) -> Pane {
+                  command: String? = nil, extraEnvironment: [String: String] = [:],
+                  verificationSettings: URL? = nil) -> Pane {
         let token = Self.randomToken()
         var env: [String: String] = [
             "LMUX_PANE_ID": id,
@@ -504,7 +522,6 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             "LMUX_SOCKET": paths.hookSocket,
             "LMUX_CONTROL_SOCKET": paths.controlSocket,
         ]
-        env["LMUX_CLAUDE_SETTINGS"] = claudeHooksSettingsPath
         if let bin = paths.binDir?.path {
             let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
             env["PATH"] = bin + ":" + path
@@ -513,6 +530,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         // shell's environment instead of typed `VAR=x` assignments (which shell history keeps).
         let replay = extraEnvironment.filter { HookClient.replayable($0.key) }
         env.merge(replay) { $1 }
+        let claudeSettings = replay["CLAUDE_CONFIG_DIR"].map { HookInstaller.defaultSettingsPath(environment: ["CLAUDE_CONFIG_DIR": $0]) }
+            ?? HooksSetup.settingsPath()
+        env["LMUX_CLAUDE_SETTINGS"] = verificationSettings?.path
+        if verificationSettings == nil, let settings = claudeHooksSettingsPath,
+           !HooksSetup.legacyClaudeHooksPresent(settingsPath: claudeSettings) {
+            env["LMUX_CLAUDE_SETTINGS"] = settings
+        }
         let validCwd = cwd.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
         let opts = SurfaceOptions(command: command ?? paths.paneCommand, workingDirectory: validCwd,
                                   environment: env, initialInput: initialInput)
@@ -681,6 +705,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     public func pane(id: String) -> Pane? { panesByID[id] }
 
     func discard(_ pane: Pane) {
+        if let pendingClaudeMigration, pendingClaudeMigration.paneID == pane.id {
+            clearClaudeMigration(pendingClaudeMigration)
+        }
         transcripts.drop(pane: pane.id)
         codexPermissionWork.removeValue(forKey: pane.id)?.work.cancel()
         if pane.ranCodex { retirePaneTokens(paneIDByToken.filter { $0.value == pane.id }.map { ($0.key, $0.value) }) }
@@ -728,6 +755,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                             command: program)
         pane.startedPlain = command == nil && program == nil
         if command != nil { pane.lastSentAt = Date() }
+        return insertWorkspace(pane, select: select)
+    }
+
+    @discardableResult
+    func insertWorkspace(_ pane: Pane, select: Bool) -> Workspace {
         let ws = Workspace(id: UUID().uuidString, accent: nextAccent(), root: SplitNode(pane: pane))
         if let i = model.workspaces.firstIndex(where: { $0.id == model.selectedID }) {
             model.workspaces.insert(ws, at: i + 1)
@@ -1215,6 +1247,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             else { DispatchQueue.main.async { MainActor.assumeIsolated { body() } } }
         }
         switch action.tag {
+        case GHOSTTY_ACTION_CONFIG_CHANGE where target.tag == GHOSTTY_TARGET_APP:
+            onMain { self.claudeTerminalConfigRevision += 1 }
+            return nil
         case GHOSTTY_ACTION_NEW_SPLIT:
             guard let pane else { return false }
             let d: SplitDirection
