@@ -1,10 +1,10 @@
 ---
 change: agent-hud-footer-sidebar
-date: 2026-12-01
-sha: ed159e2
+date: 2026-12-02
+sha: a54e75c
 mode: incremental
-round: 9
-base: ed159e2
+round: 11
+base: a54e75c
 findings:
   - { id: F1, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Agent.swift:151", fix: "依 OSC 回合保留開始與結束時間，並用實際共用綁定器測試綁定等待期間取消後送達的 Hook。", status: fixed }
   - { id: F2, severity: WARNING, dimension: 3, scenario: "", file: "App/Sources/LmuxUI/Model.swift:119", fix: "用實際的回合完成或中斷記錄結束時間，並驗證回答權限確認後同一回合繼續計時。", status: fixed, reach: reachable }
@@ -26,36 +26,34 @@ findings:
   - { id: F18, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/apptest.sh:50", fix: "以測試專用的外層 TMPDIR 重跑清理檢查，避免把共用目錄內其他執行建立的資料算成 App 殘留。", status: fixed }
   - { id: F19, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Agent.swift:172", fix: "只在確定配對的 Codex 綁定交接保留 OSC 時間，並驗證清除狀態後延遲 Hook 不會重啟計時。", status: fixed }
   - { id: F20, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/InspectorTerminalPreviewTests.swift:118", fix: "重跑 Inspector Markdown 預覽並確認掛載後能觀察到 fixture 的標題。", status: fixed }
+  - { id: F21, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/Agent.swift:1155", fix: "以發送者的時間戳判斷 Hook 生命週期順序，保留手動 Clear Status 的本機門檻，並加入先送達舊 SessionEnd 再處理有效新 SessionStart 的測試。", status: fixed }
 ---
 
 # Agent HUD 驗證報告
 
-第九輪採增量驗證，基準與 HEAD 同為 `ed159e2`。本輪兩名獨立審查者重查 F10，範圍涵蓋 Inspector 的預設 shell 啟動測試、同群組子程序 fixture、關閉判定，以及相關的 Inspector 規格。HUD 計時、配額、版面及其他既有規格沿用第八輪的審查。受驗證差異 SHA-256 為 `a7040b05283a1aa270eb86db266e8f5a7f28a00abc954800582ece924e379673`。
+第十一輪增量驗證以 `a54e75c` 為基準。兩名獨立審查者核對工作樹中的 Claude Hook 生命週期修正、F21 回歸案例與相關規格。用量來源、版面和子 agent 等未受程式差異影響的規格審查沿用前一輪。Core 與 App 已重跑。受測版本為 `a54e75c` 加上 `App`、`Core` 的未提交差異，差異 SHA-256 為 `085d6c6e95330734bcc74547187844de57bfee389e49913b3d2e4a1216e87dc0`。
 
 | 維度 | 結果 |
 | --- | --- |
-| 1 Gherkin 與測試 | 4 個端到端和 11 個行為場景的測試目標均存在。預設 shell 以實際命令輸出驗證就緒，同群組子程序以獨立 fixture 驗證。 |
-| 2 提案與任務 | 33/33 項已勾選。App 回歸重跑 HUD 諸項及 Inspector 開啟、重開與關閉。 |
-| 3 設計 | Inspector 啟動測試照常設定會立即退出的全域命令，並透過預設入口驗證互動能力。受控非互動 shell 保留同群組子程序，以客觀條件建立關閉保護的前提。 |
-| 4 程式碼 | 抽出共用關閉判定。測試用 fixture 自報的 shell PID 直接驗證同群組子程序分支，並經由實際終端機 surface 驗證產品入口。 |
-| 5 常設文件（建議） | 關閉判定的共用函式為模組內部使用，本輪沿用原有文件。 |
+| 1 Gherkin 與測試 | 送入已排隊的 SessionEnd 及較新 SessionStart 的新增案例通過，原先失敗的 socket 整合案例也通過。 |
+| 2 提案與任務 | 33/33 項已勾選。獨立審查核對 Claude Hook 綁定和 status line 用量來源。 |
+| 3 設計 | 事件門檻依發送時間單調推進。手動 Clear Status 保留本機操作時間門檻。 |
+| 4 程式碼 | 兩名 reviewer 確認 F21 已修正，沒有新增必修。 |
+| 5 常設文件 | 私有方法內部調整沿用既有詞彙和 ADR 0004。 |
 
 ## 已修正
 
-- **F10**。原就緒斷言依賴 Bash 初始化 job control 前短暫成立的 `PGID == SID`。啟動測試現在以 `printf` 的專用輸出驗證預設 shell 能互動。關閉保護另啟非互動 shell，用它的 PID 核對前景群組及同群組的直屬 `sleep`，再驗證關閉判定能找出該程序。五次專項及全套 App 內的 lifecycle 均為 17/17。 [InspectorTerminalInteractionTests.swift:248](../../../App/Sources/lmux-apptest/InspectorTerminalInteractionTests.swift#L248) [InspectorTerminal.swift:75](../../../App/Sources/LmuxUI/InspectorTerminal.swift#L75)
+**F21**。SessionEnd 依有效的 Hook 發送時間推進門檻，稍後發送的新 SessionStart 可以建立綁定。新增案例觀察到新 session 為 `after-clear`，原始 socket 回歸觀察到 `cleared`。[生命週期門檻](../../../App/Sources/LmuxUI/Agent.swift#L1154) [排隊事件測試](../../../App/Sources/lmux-apptest/StatusLineTelemetryTests.swift#L129) [Socket 整合測試](../../../App/Sources/lmux-apptest/Tests.swift#L352)
 
-本輪兩名審查者的程式與規格複核均未發現新增必修。
-
-## 測試與檢查
+增量審查另有既有行為與測試強度的建議。重用同一 session ID 時，晚到的舊 SessionEnd 仍能清除新綁定。新增測試也可再斷言中途解綁。兩項均未列入本輪 findings 計數。
 
 | 檢查 | 結果 |
 | --- | --- |
-| Inspector lifecycle 專項 | 連續五次 17/17，結束碼 0。 |
-| Core 行為測試 `swift test --jobs 2 --no-parallel --package-path Core` | App 結束後隔離重跑 313/313，結束碼 0。首跑 socket 延遲 p95 為 555.71 ms，超過 100 ms 門檻，重跑為 11.99 ms。 |
-| App 行為與端到端回歸 | 結束碼 0。主階段 523/523，HUD 65/65，Inspector lifecycle 17/17，Markdown 預覽 11/11。暫存、shell history 和視窗清理檢查皆通過。 |
-| App 略過階段 | 依使用者既有範圍略過 `--big` 及 `--gpu-idle`。 |
-| 變更專屬功能 lint | 結束碼 0，11 則既有 Swift 測試檔分類提示。 |
+| Core 行為測試 | 325/325，結束碼 0。 |
+| App 行為與端到端回歸 | 結束碼 0。主階段 525/525，HUD 91/91，遙測 107/107，Antigravity 74/74，OSC 85/85，Inspector Markdown 預覽 11/11。暫存、shell history 與視窗清理全部通過。 |
+| 略過的 App 階段 | `--big` 與 `--gpu-idle`。 |
+| Beat schema 與功能 lint | 零錯誤。另有既有 active changes 提示及 11 則 Swift 測試檔分類提示。 |
 
 ## 判定
 
-`passed`，0 項必修、0 項警告。F10 已結案。
+`passed`，0 項必修、0 項列入計數的警告。F21 已結案。

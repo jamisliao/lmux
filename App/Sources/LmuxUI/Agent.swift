@@ -1151,15 +1151,15 @@ extension LmuxController {
         if sessionChanged || restarted || event.agent != .claude {
             model.telemetryStore?.clearStatusLine(paneID: pane.id)
         }
+        let eventAt = event.sentAtNanos.flatMap { $0 > 0 ? $0 : nil }
+            ?? clock_gettime_nsec_np(CLOCK_REALTIME)
         if let previousBoundary, sessionChanged, boundSession == nil || event.agent != .claude {
-            pane.statusLineBoundAtNanos = max(previousBoundary, clock_gettime_nsec_np(CLOCK_REALTIME))
+            pane.statusLineBoundAtNanos = max(previousBoundary, eventAt)
         }
         guard event.agent == .claude, let boundSession, !boundSession.isEmpty,
               event.sessionID == boundSession, previousBoundary == nil || sessionChanged || restarted else { return }
-        let startedAt = event.sentAtNanos.flatMap { $0 > 0 ? $0 : nil }
-            ?? clock_gettime_nsec_np(CLOCK_REALTIME)
         // Hook delivery can race a newer SessionStart or a user clearing the pane.
-        pane.statusLineBoundAtNanos = max(previousBoundary ?? 0, startedAt)
+        pane.statusLineBoundAtNanos = max(previousBoundary ?? 0, eventAt)
     }
 
     /// `permission_mode` values (Claude Code 2.1; Codex sends default / bypassPermissions / dontAsk).

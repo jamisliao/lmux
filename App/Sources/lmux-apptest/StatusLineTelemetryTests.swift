@@ -123,6 +123,24 @@ func runStatusLineTelemetryTests() async -> Int32 {
     bind(pane, session: "current", source: "resume", sentAtNanos: accepted.sentAtNanos - 1)
     c.handleStatusLine(accepted)
     r.check("a delayed session Hook cannot lower the quota's freshness boundary", store.display(for: pane).rateLimits == nil)
+
+    // Queued SessionEnd + SessionStart both sent before the main thread handles them:
+    // SessionEnd advances the boundary by its sender timestamp, not local receive time.
+    bind(pane, session: "before-clear", source: "startup")
+    let boundBeforeClear = pane.statusLineBoundAtNanos ?? clock_gettime_nsec_np(CLOCK_REALTIME)
+    await sleepMs(10)
+    let clearEndAt = boundBeforeClear + 1_000_000
+    let clearStartAt = boundBeforeClear + 2_000_000
+    var endBeforeClear = try! HookEvent(paneID: pane.id, payload: [
+        "hook_event_name": "SessionEnd", "reason": "clear", "session_id": "before-clear"
+    ])
+    endBeforeClear.claudePGID = pane.foregroundPID
+    endBeforeClear.sentAtNanos = clearEndAt
+    c.handleHook(endBeforeClear)
+    bind(pane, session: "after-clear", source: "clear", sentAtNanos: clearStartAt)
+    r.check("queued SessionEnd before newer SessionStart still binds the new session",
+            pane.claudeSessionID == "after-clear", "\(pane.claudeSessionID ?? "nil")")
+
     bind(pane, session: "next")
 
     let wire = HookClient.statusLineEnvelope(
