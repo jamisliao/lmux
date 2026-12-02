@@ -247,8 +247,16 @@ public struct WindowFooterView: View {
         let telem = telemetry ?? model.telemetryStore?.display(for: model.selected?.focusedPane)
         let g = git ?? model.gitDiffService.snapshot
         let pres = Self.presentation(telemetry: telem, git: g)
+        GeometryReader { geometry in
+            footer(pres, compact: geometry.size.width < 960)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(height: T.Layout.footerHeight)
+    }
+
+    private func footer(_ pres: FooterPresentation, compact: Bool) -> some View {
         let style = Self.capsuleStyle(for: pres.agentState)
-        HStack(spacing: 8) {
+        return HStack(spacing: compact ? 5 : 8) {
             // Left: Agent capsule + Live tool chip + Renderer
             HStack(spacing: 6) {
                 Button {
@@ -259,21 +267,22 @@ public struct WindowFooterView: View {
                             .fill(style.dot)
                             .frame(width: 6, height: 6)
                         Text(pres.modelText)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(style.text)
                             .lineLimit(1)
                         if let status = pres.statusText {
                             Text("· \(status)")
-                                .font(.system(size: 9.5, weight: .medium))
+                                .font(.system(size: 15, weight: .medium))
                                 .foregroundColor(style.text)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                                 .frame(maxWidth: 140, alignment: .leading)
+                                .layoutPriority(1)
                         }
-                        if pres.turnsText != "—" {
+                        if !compact, pres.turnsText != "—" {
                             Text("· \(pres.turnsText)")
-                                .font(.system(size: 9.5))
-                                .foregroundColor(T.Colors.textTertiary.color)
+                                .font(.system(size: 14))
+                                .foregroundColor(T.Colors.textSecondary.color)
                                 .lineLimit(1)
                         }
                     }
@@ -294,18 +303,18 @@ public struct WindowFooterView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("執行記錄：\(pres.modelText)\(pres.statusText.map { " · \($0)" } ?? "")")
 
-                if let tool = pres.latestToolText {
+                if !compact, let tool = pres.latestToolText {
                     Button {
                         onInspectTab?(.trace)
                     } label: {
                         HStack(spacing: 4) {
                             Text(tool)
-                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .font(.system(size: 14, weight: .medium, design: .monospaced))
                                 .foregroundColor(T.Colors.textPrimary.color)
                             if let arg = pres.latestToolArg {
                                 Text(arg)
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundColor(T.Colors.textTertiary.color)
+                                    .font(.system(size: 14, design: .monospaced))
+                                    .foregroundColor(T.Colors.textSecondary.color)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                     .frame(maxWidth: 120, alignment: .leading)
@@ -326,14 +335,16 @@ public struct WindowFooterView: View {
                     .accessibilityLabel("最近工具：\(tool)\(pres.latestToolArg.map { " \($0)" } ?? "")")
                 }
 
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(T.Colors.stateDone.color)
-                        .frame(width: 5, height: 5)
-                    Text(pres.rendererText)
-                        .font(.system(size: 10))
-                        .foregroundColor(T.Colors.textTertiary.color)
-                        .lineLimit(1)
+                if !compact {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(T.Colors.stateDone.color)
+                            .frame(width: 5, height: 5)
+                        Text(pres.rendererText)
+                            .font(.system(size: 14))
+                            .foregroundColor(T.Colors.textSecondary.color)
+                            .lineLimit(1)
+                    }
                 }
             }
 
@@ -345,37 +356,39 @@ public struct WindowFooterView: View {
             } label: {
                 HStack(spacing: 6) {
                     Text("Context")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(T.Colors.textTertiary.color)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(T.Colors.textSecondary.color)
                         .lineLimit(1)
-                    if let tokens = pres.contextTokensText {
+                    if !compact, let tokens = pres.contextTokensText {
                         Text(tokens)
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
                             .foregroundColor(T.Colors.textSecondary.color)
                             .lineLimit(1)
                     }
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.gray.opacity(0.22))
-                                .frame(height: 5)
-                            if let ratio = pres.contextRatio {
+                    if !compact {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
                                 Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [T.Colors.activePaneRing.color, T.Colors.workspaceAccents[0].color],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
+                                    .fill(Color.gray.opacity(0.22))
+                                    .frame(height: 5)
+                                if let ratio = pres.contextRatio {
+                                    Capsule()
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [T.Colors.activePaneRing.color, T.Colors.workspaceAccents[0].color],
+                                                startPoint: .leading,
+                                                endPoint: .trailing
+                                            )
                                         )
-                                    )
-                                    .frame(width: max(0, min(geo.size.width * CGFloat(ratio), geo.size.width)), height: 5)
+                                        .frame(width: max(0, min(geo.size.width * CGFloat(ratio), geo.size.width)), height: 5)
+                                }
                             }
                         }
+                        .frame(width: 64, height: 5)
                     }
-                    .frame(width: 64, height: 5)
 
                     Text(pres.contextPercentText)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
                         .foregroundColor(T.Colors.textPrimary.color)
                         .lineLimit(1)
                         .padding(.horizontal, 5)
@@ -401,16 +414,16 @@ public struct WindowFooterView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 10))
+                            .font(.system(size: 14))
                         Text(pres.gitBranchText)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                             .lineLimit(1)
                         if let added = pres.gitAddedText, let deleted = pres.gitDeletedText {
                             HStack(spacing: 3) {
                                 Text(added).foregroundColor(T.Colors.diffAddedFg.color)
                                 Text(deleted).foregroundColor(T.Colors.diffRemovedFg.color)
                             }
-                            .font(.system(size: 9.5, design: .monospaced))
+                            .font(.system(size: 14, design: .monospaced))
                             .lineLimit(1)
                         }
                     }
@@ -431,10 +444,12 @@ public struct WindowFooterView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "eye")
-                            .font(.system(size: 10))
-                        Text("即時預覽")
-                            .font(.system(size: 10, weight: .medium))
-                            .lineLimit(1)
+                            .font(.system(size: 15))
+                        if !compact {
+                            Text("即時預覽")
+                                .font(.system(size: 14, weight: .medium))
+                                .lineLimit(1)
+                        }
                     }
                     .foregroundColor(T.Colors.textSecondary.color)
                     .padding(.horizontal, 6)
@@ -453,11 +468,11 @@ public struct WindowFooterView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "sidebar.right")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 16, weight: .medium))
                             .foregroundColor(model.inspectorVisible ? T.Colors.statusRunningText.color : T.Colors.textTertiary.color)
                         Text("⌥⌘B")
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .foregroundColor(T.Colors.textTertiary.color)
+                            .font(.system(size: 14, weight: .medium, design: .monospaced))
+                            .foregroundColor(T.Colors.textSecondary.color)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(
@@ -478,7 +493,6 @@ public struct WindowFooterView: View {
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 32)
         .frame(maxWidth: .infinity)
     }
 }
