@@ -86,8 +86,10 @@ extension LmuxController {
     }
 
     /// Cancels debounced telemetry/title work and bumps the pane's telemetry epoch so in-flight async reads drop stale snapshots.
-    func resetTelemetryWork(for pane: Pane) {
+    func resetTelemetryWork(for pane: Pane, codexQuotaSince: Date = Date()) {
         telemetryGeneration[pane.id, default: 0] &+= 1
+        pane.hudCodexQuotaSince = max(codexQuotaSince, pane.hudCodexQuotaInvalidatedAt)
+        pane.hudChildReads.removeAll()
         telemetryWork.removeValue(forKey: pane.id)?.cancel()
         titleWork.removeValue(forKey: pane.id)?.cancel()
     }
@@ -114,9 +116,10 @@ extension LmuxController {
         let state = pane.titleState
         let codex = pane.runsCodex
         let gen = telemetryGeneration[pane.id, default: 0]
+        let quotaSince = pane.hudCodexQuotaSince
         Task { [weak self, weak pane] in
             guard let self, let pane else { return }
-            let snap = codex ? await self.transcripts.codexSnapshot(pane: pane.id, path: path, withTitle: true)
+            let snap = codex ? await self.transcripts.codexSnapshot(pane: pane.id, path: path, withTitle: true, weeklyQuotaAfter: quotaSince)
                              : await self.transcripts.snapshot(pane: pane.id, path: path)
             guard let snap, pane.transcriptPath == path, pane.titleSession == sid else { return }
             if self.telemetryGeneration[pane.id, default: 0] == gen {

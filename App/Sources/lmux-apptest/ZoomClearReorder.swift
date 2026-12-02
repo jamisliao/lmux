@@ -282,9 +282,13 @@ func runZoomClearReorder() async -> Int32 {
     await dragRow(host, from: rowPoint(c, 0), to: rowPoint(c, 2))
     _ = await waitFor(2) { titles() != "ABCDE" }
     r.check("dropped there: A lands after C", titles() == "BCADE" && c.model.sidebarDragPointer == nil, titles())
+    final class OrderChange: @unchecked Sendable { var fired = false }
+    let orderChange = OrderChange()
+    withObservationTracking { _ = c.model.workspaces } onChange: { orderChange.fired = true }
     await dragRow(host, from: rowPoint(c, 2), to: NSPoint(x: rowPoint(c, 2).x, y: rowPoint(c, 2).y + rowStep * 0.4))
     await sleepMs(100)
     r.check("less than halfway over a neighbor: stays put", titles() == "BCADE", titles())
+    r.check("dropping in the original slot does not publish a workspace order change", !orderChange.fired)
     // The drop's spring settles and nothing keeps running: no per-frame work once the drag is over.
     await sleepMs(500)
     r.check("after the drops, the layout save completed before measuring idle",

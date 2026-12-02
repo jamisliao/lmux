@@ -65,8 +65,20 @@ _Avoid_: footer bar, status strip, telemetry bar
 _Avoid_: inline tab bar, pane header
 
 **Agent 遙測**:
-從 Claude Code / Codex 的 Hook 事件與對話紀錄檔（含 token、context window 與費用估算）即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊；**Antigravity** 不解析對話紀錄檔，僅由 Hook 事件（`SessionStart`、`PreInvocation`、`PreToolUse` / `PostToolUse`）衍生模型名稱、Turn 計數與工具呼叫串流。
+從 Claude Code / Codex 的 Hook 事件與對話紀錄檔（含 token、context window 與費用估算）即時萃取的模型名稱、Turn 計數、Context Window 用量、**子 agent** 活動、**用量週期**與工具呼叫串流資訊；**Antigravity** 不解析對話紀錄檔，僅由 Hook 事件（`SessionStart`、`PreInvocation`、`PreToolUse` / `PostToolUse`）衍生模型名稱、Turn 計數與工具呼叫串流。
 _Avoid_: agent stats, token metrics
+
+**用量週期**:
+Agent 供應商的配額時間窗（例如 Claude Code 的 5 小時與每週、Codex 的每週），包含已用比例與重置倒數；到期尚未收到新回報時顯示「等待更新」，欄位缺失時顯示「無資料」。
+_Avoid_: rate window, quota bucket
+
+**配額群組**:
+同一帳號下以來源識別碼（例如 Codex `limit_id`）區分的獨立配額額度分組；各 **終端機 tab** 僅顯示自身所屬群組的 **用量週期**，無法辨識群組時顯示「無資料」。
+_Avoid_: limit group, plan tier
+
+**子 agent**:
+由主 agent 在同一父 session 內派發的獨立子工作，以父 session 加子 agent ID 辨識，追蹤各自的狀態、執行耗時與可明確歸屬的輸入／輸出 token。
+_Avoid_: child worker, background task
 
 **Antigravity**:
 Google Antigravity CLI（`agy`）及其跨介面（CLI、IDE、Antigravity App）共用的全域生命週期 Hook 設定（`~/.gemini/config/hooks.json`）。

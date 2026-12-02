@@ -6,6 +6,7 @@ import GhosttyKit
 import SwiftUI
 import WebKit
 import LmuxHooks
+@testable import LmuxNotificationBar
 @testable import LmuxUI
 
 @MainActor
@@ -806,12 +807,29 @@ private func runAskControlTests(_ r: Report, ctrl: LmuxController) async {
     let extCreate = ctrl.handleControl(["cmd": "ask-create", "pane": paneB.id, "spec": validSpec])
     let extSid = extCreate["sessionId"] as? String ?? ""
     var extWait: [String: Any]?
-    let cancelExt = ctrl.startAskWait(["cmd": "ask-wait", "sessionId": extSid]) { extWait = $0 }
+    let cancelExt = ctrl.startAskWait(["cmd": "ask-wait", "sessionId": extSid, "ack": true]) { extWait = $0 }
     ctrl.askStore.session(id: extSid)?.draftSelected["q1"] = ["同意"]
     _ = ctrl.askStore.submit(sessionID: extSid)
     cancelExt()
     r.check("allowExternalSend allows external create and external wait for external session",
             (extCreate["ok"] as? Bool) == true && (extWait?["status"] as? String) == "submitted")
+
+    let pendingExternal = ctrl.handleControl(["cmd": "ask-create", "pane": paneB.id, "spec": validSpec])
+    let pendingExternalID = pendingExternal["sessionId"] as? String ?? ""
+    let ownerToken = ctrl.token(for: paneB) ?? ""
+    let cachedExternal = ctrl.askStore.cachedOutcomeMeta(sessionID: extSid)
+    testDefaults.set(false, forKey: "allowExternalSend")
+    var revokedWait: [String: Any]?
+    let cancelRevokedWait = ctrl.startAskWait(["sessionId": pendingExternalID, "token": ownerToken]) { revokedWait = $0 }
+    cancelRevokedWait()
+    let revokedAck = ctrl.handleControl(["cmd": "ask-ack", "sessionId": extSid, "token": ownerToken])
+    testDefaults.set(true, forKey: "allowExternalSend")
+    let allowedAck = ctrl.handleControl(["cmd": "ask-ack", "sessionId": extSid, "token": ownerToken])
+    ctrl.askStore.cancel(sessionID: pendingExternalID)
+    r.check("external permission revocation denies pane-token wait and cached acknowledgement",
+            cachedExternal?.createdInsidePane == false && !pendingExternalID.isEmpty && !ownerToken.isEmpty
+            && revokedWait?["ok"] as? Bool == false && revokedAck["ok"] as? Bool == false
+            && allowedAck["ok"] as? Bool == true)
 
     // 4. ControlServer.stop() delivers {"ok":true,"gone":true} over Unix socket for ask-wait
     let sockPath = FileManager.default.temporaryDirectory
@@ -1332,6 +1350,25 @@ private func runInspectorAskCardsTests(_ r: Report, ctrl: LmuxController) {
             pb.string(forType: .string) == mermaidSrc
             && ctrl.previewCoordinator.currentURL == prevURL,
             "currentURL=\(String(describing: ctrl.previewCoordinator.currentURL)) expected=\(prevURL)")
+
+    // Offscreen WebKit views would be invisible to the view-tree check in the E2E test.
+    let uiSources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("LmuxUI")
+    do {
+        let askSources = try FileManager.default.contentsOfDirectory(at: uiSources, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" && ($0.lastPathComponent.hasPrefix("Ask")
+                || $0.lastPathComponent.hasPrefix("InspectorAsk")) }
+        let webKitSources = try askSources.filter {
+            let source = try String(contentsOf: $0, encoding: .utf8)
+            return source.split(whereSeparator: \.isNewline).contains {
+                $0.trimmingCharacters(in: .whitespaces) == "import WebKit"
+            }
+        }
+        r.check("Ask sources do not depend on WebKit, including offscreen rendering",
+                !askSources.isEmpty && webKitSources.isEmpty, webKitSources.map(\.lastPathComponent).joined(separator: ", "))
+    } catch {
+        r.check("Ask sources are available for the offscreen WebKit check", false, String(describing: error))
+    }
 }
 
 @MainActor
@@ -1837,9 +1874,19 @@ private func runFullInspectorAskE2ETests(_ r: Report, ctrl: LmuxController) asyn
         return false
     }()
 
-    if let notif {
-        ctrl.openNotification(notif)
+    let notificationSuite = "dev.lmux.apptest.ask-notification.\(UUID().uuidString)"
+    let notificationDefaults = UserDefaults(suiteName: notificationSuite)!
+    defer { notificationDefaults.removePersistentDomain(forName: notificationSuite) }
+    ctrl.model.sidebarVisible = true
+    NotificationBarPlugin.install(on: ctrl, defaults: notificationDefaults)
+    if let notif, ctrl.model.notifications.first(where: { !$0.read })?.id == notif.id,
+       let bar = ctrl.root.sidebarAccessory?.view {
+        ctrl.root.layoutSubtreeIfNeeded()
+        let inset = NotificationBarPlugin.handleHeight + NotificationBarPlugin.rowHeight + 16
+        let y = bar.isFlipped ? bar.bounds.minY + inset : bar.bounds.maxY - inset
+        await click(bar, at: NSPoint(x: bar.bounds.midX, y: y))
     }
+    let markedRead = notif.flatMap { entry in ctrl.model.notifications.first(where: { $0.id == entry.id }) }?.read == true
     let switchedToBAndAsk = ctrl.model.selected?.id == wsE2E.id && ctrl.model.inspectorVisible && ctrl.model.inspectorTab == .ask
 
     if let bgSession {
@@ -1848,8 +1895,8 @@ private func runFullInspectorAskE2ETests(_ r: Report, ctrl: LmuxController) asyn
     }
     let bgRes = await bgTask.value
     r.check("E2E background workspace lmux ask keeps wsA focus, fires notification card, switches to Ask on click, and delivers answer",
-            focusKeptOnA && bgIsNeedsInput && notif != nil && switchedToBAndAsk && bgRes.status == 0,
-            "focusKept=\(focusKeptOnA) needsInput=\(bgIsNeedsInput) notif=\(notif != nil) switched=\(switchedToBAndAsk) exit=\(bgRes.status)")
+            focusKeptOnA && bgIsNeedsInput && markedRead && switchedToBAndAsk && bgRes.status == 0,
+            "focusKept=\(focusKeptOnA) needsInput=\(bgIsNeedsInput) read=\(markedRead) switched=\(switchedToBAndAsk) exit=\(bgRes.status)")
 
     // Scenario 9: Concurrent Tab A <-> Tab B independent drafts & Tab C hides .ask; background ask doesn't yank focused pane's tab
     let wsC = ctrl.newWorkspace()

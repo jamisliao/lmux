@@ -222,11 +222,7 @@ extension LmuxController {
             guard let callerTokenPane else { return nil }
             if callerTokenPane.id != meta.paneID && !allowCrossPaneSend { return nil }
         } else {
-            if let callerTokenPane {
-                if callerTokenPane.id != meta.paneID && !allowCrossPaneSend && !allowExternalSend { return nil }
-            } else {
-                guard allowExternalSend else { return nil }
-            }
+            guard allowExternalSend else { return nil }
         }
         return sessionID
     }
@@ -283,8 +279,10 @@ extension LmuxController {
                 let hasFileRefs = session.spec.questions.contains { !$0.refs.isEmpty }
                 if hasFileRefs, let cwd, !cwd.isEmpty {
                     let top = await GitDiffService.runGitHardened(["rev-parse", "--show-toplevel"], cwd: cwd)
-                    let trimmed = top.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if top.status == 0, !trimmed.isEmpty { repoRoot = trimmed }
+                    let lines = top.stdout.split(separator: "\n", omittingEmptySubsequences: true)
+                    if top.status == 0, lines.count == 1 {
+                        repoRoot = GitDiffService.validatedCheckoutRoot(reported: String(lines[0]), cwd: cwd)
+                    }
                 }
                 let refDirectory = AskRefLoader.fileRefDirectory(baseDir: cwd, repoRoot: repoRoot)
 

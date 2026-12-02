@@ -125,9 +125,8 @@ func runLiquidGlass() async -> Int32 {
     r.check("BarLayout clamps extra to maxExtra (200)", barLayout.extra == 200 && !barLayout.isCollapsed)
     barLayout.endDrag(on: c)
 
-    // Downward drag to total height <= 42 triggers auto-collapse
-    barLayout.updateDrag(translationHeight: 300, maxExtra: 200, on: c)
-    r.check("BarLayout dragging down past threshold triggers auto-collapse", barLayout.isCollapsed)
+    barLayout.updateDrag(translationHeight: (baseBarH + barLayout.extra) - 42, maxExtra: 200, on: c)
+    r.check("BarLayout totalHeight == 42 triggers auto-collapse", barLayout.isCollapsed)
     barLayout.endDrag(on: c)
     r.check("BarLayout endDrag preserves collapsed state in defaults",
             testDefaults.bool(forKey: BarLayout.collapsedDefaultsKey))
@@ -207,7 +206,7 @@ func runLiquidGlass() async -> Int32 {
             toggleSidebarItem != nil && toggleSidebarItem?.keyEquivalent == "s" &&
             toggleSidebarItem?.keyEquivalentModifierMask == [.command, .control])
     r.check("View menu has Toggle Inspector with ⌥⌘B",
-            toggleInspectorItem != nil && toggleInspectorItem?.keyEquivalent == "b" &&
+            toggleInspectorItem?.keyEquivalent == "b" &&
             toggleInspectorItem?.keyEquivalentModifierMask == [.command, .option])
 
     // Key equivalents via window.performKeyEquivalent (distinct timestamp per event so SurfaceView.lastPerformKeyEvent doesn't intercept a repeat of the same NSEvent)
@@ -220,13 +219,13 @@ func runLiquidGlass() async -> Int32 {
                                 isARepeat: false, keyCode: keyCode)!
     }
 
-    // ⌥⌘B toggles inspector
+    // ⌥⌘B toggles inspector, even when Option changes the generated character.
     let prevInsp = c.model.inspectorVisible
-    let optCmdBHandled = w.performKeyEquivalent(with: makeKeyEvent(key: "b", chars: "∫", mods: [.command, .option], keyCode: 11))
+    let optionCmdBHandled = w.performKeyEquivalent(with: makeKeyEvent(key: "b", chars: "∫", mods: [.command, .option]))
     let inspAfterToggle = c.model.inspectorVisible
-    _ = w.performKeyEquivalent(with: makeKeyEvent(key: "b", chars: "∫", mods: [.command, .option], keyCode: 11)) // restore
+    _ = w.performKeyEquivalent(with: makeKeyEvent(key: "b", chars: "∫", mods: [.command, .option]))
     r.check("⌥⌘B via performKeyEquivalent toggles inspectorVisible and restores",
-            optCmdBHandled && inspAfterToggle == !prevInsp && c.model.inspectorVisible == prevInsp)
+            optionCmdBHandled && inspAfterToggle == !prevInsp && c.model.inspectorVisible == prevInsp)
 
     // ⌃⌘S toggles sidebar
     let prevSide = c.model.sidebarVisible
@@ -742,6 +741,15 @@ func runLiquidGlass() async -> Int32 {
                 && splitSecond.view.layer?.borderWidth == 0.5
                 && splitBase.view.layer?.borderWidth == 0.5
                 && splitSecond.isFocused && !splitBase.isFocused)
+        if let left = splitBase.view.tabStrip, let right = splitSecond.view.tabStrip {
+            let focusStartsOnRight = !left.showsFocus(at: left.selected) && right.showsFocus(at: right.selected)
+            c.focus(splitBase)
+            r.check("the shown tab's focus styling follows keyboard focus between splits",
+                    focusStartsOnRight && left.showsFocus(at: left.selected)
+                    && !right.showsFocus(at: right.selected))
+        } else {
+            r.check("the shown tab's focus styling follows keyboard focus between splits", false, "missing tab strip")
+        }
         c.closePane(splitSecond)
     }
     let testPane = wsIdle.panes[0]
@@ -851,5 +859,51 @@ func runLiquidGlass() async -> Int32 {
 
     c.closeWorkspace(wsRun)
 
+    await checkNotificationPlugin(r, controller: c)
     return finish(r, c)
+}
+
+@MainActor
+private func checkNotificationPlugin(_ r: Report, controller: LmuxController) async {
+    let directory = paths.stateDir.appendingPathComponent("notification-plugin-fixture", isDirectory: true)
+    let plugin = directory.appendingPathComponent("fixture", isDirectory: true)
+    let host = PluginHost(dir: directory, logDir: paths.stateDir, controlSocket: paths.controlSocket)
+    let suite = "dev.lmux.apptest.notification-plugin.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer {
+        try? FileManager.default.removeItem(at: directory)
+        host.reloadAll()
+        defaults.removePersistentDomain(forName: suite)
+    }
+    do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: plugin, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let executable = plugin.appendingPathComponent("run")
+        try """
+        #!/bin/sh
+        printf '%s\\n' '{"set":{"text":"fixture ready"}}'
+        IFS= read -r event || exit 0
+        printf '%s\\n' '{"clear":true}'
+        IFS= read -r event
+
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    } catch {
+        r.check("notification plugin fixture starts", false, String(describing: error))
+        return
+    }
+    controller.model.sidebarVisible = true
+    NotificationBarPlugin.install(on: controller, defaults: defaults, host: host)
+    let appeared = await waitFor(5) {
+        host.rows.first?.content?.text == "fixture ready"
+            && controller.root.sidebarAccessory?.height == NotificationBarPlugin.minHeight(pluginRows: 1)
+    }
+    host.click("fixture")
+    let cleared = await waitFor(5) {
+        host.rows.isEmpty && controller.root.sidebarAccessory?.height == NotificationBarPlugin.minHeight(pluginRows: 0)
+    }
+    r.check("plugin stdout set and clear update the mounted notification bar", appeared && cleared,
+            "appeared=\(appeared) cleared=\(cleared)")
 }

@@ -364,6 +364,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         window = w
         previewCoordinator.window = w
         if headless {
+            // Keep the render surface ordered without offering it to Mission Control or window cycling.
+            w.collectionBehavior = [.transient, .ignoresCycle]
             // Off screen before it is ever ordered in (LmuxWindow keeps AppKit from pulling a titled
             // window onto a display), so no display shows it even for a frame.
             w.setFrameOrigin(NSPoint(x: -10000, y: -10000))
@@ -450,6 +452,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         updatePulseMotion()
         updateAttention()  // (seen again: the selected row is being looked at)
         let shown = windowShown
+        root?.hudClock.setWindowVisible(shown)
         for ws in model.workspaces {
             // Zoomed: the other panes are out of the window and stay occluded.
             for p in ws.panes {
@@ -943,6 +946,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         pendingInspectorTerminalFocus = tab == .terminal ? model.selected?.inspectorTerminal : nil
         let wasPreview = model.inspectorTab == .preview
         let wasAsk = model.inspectorTab == .ask
+        let wasTrace = model.showsHUDTrace
         if tab != .ask {
             model.lastNonAskInspectorTab = tab
             model.inspectorAutoOpenedByAsk = false
@@ -959,6 +963,10 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         }
         if (wasPreview || wasAsk) && tab != .preview {
             clearInspectorTextFocusIfNeeded()
+            focusCurrent()
+        }
+        if wasTrace && !model.showsHUDTrace, let view = window.firstResponder as? NSView,
+           view.isDescendant(of: root.rightInspectorHost) {
             focusCurrent()
         }
     }
@@ -1272,6 +1280,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     func ensureFocus() {
         guard let ws = model.selected, let pane = ws.focusedPane else { return }
         let fr = window.firstResponder
+        if model.showsHUDTrace, let host = root?.rightInspectorHost, !host.isHidden,
+           let view = fr as? NSView, view.isDescendant(of: host) { return }
         if fr is NSText {
             if let v = fr as? NSView, let host = root?.rightInspectorHost, v.isDescendant(of: host) {
                 let askActive = model.inspectorVisible
@@ -1844,6 +1854,11 @@ public final class LmuxWindow: NSWindow {
                 return true
             }
         }
+        if flags == [.command, .option] && (chars == "b" || asciiChars == "b"),
+           controller?.settings.shortcuts["toggleInspector"] == nil {
+            controller?.toggleInspector()
+            return true
+        }
         return false
     }
 
@@ -1939,6 +1954,15 @@ public final class LmuxWindow: NSWindow {
         if event.type == .leftMouseDown || event.type == .leftMouseUp {
             Self.clickModifiers = event.modifierFlags
             Self.lastClickCount = event.clickCount
+        }
+        if event.type == .leftMouseDown, event.clickCount == 2,
+           let controller, let workspace = controller.model.selected,
+           let chip = controller.root?.centerChipHost, chip.window === self, !chip.isHiddenOrHasHiddenAncestor,
+           let parent = chip.superview, chip.hitTest(parent.convert(event.locationInWindow, from: nil)) != nil {
+            // Use AppKit's click count at dispatch. SwiftUI may discard the
+            // second press when layout updates the hosted titlebar between clicks.
+            controller.promptRename(workspace)
+            return
         }
         if event.type == .keyDown, controller?.handleSidebarKey(event) == true { return }
         if event.type == .leftMouseDown { controller?.sidebarDragCancelled = false; controller?.handleMouseDown(event) }

@@ -240,13 +240,21 @@ extension PreviewWebKitCheck {
         _ = await waitH1(v.webView, "FlowB")
         try? FileManager.default.removeItem(at: flowChild)
         v.webView.goBack()
-        _ = await waitBody(v.webView, contains: "檔案已不存在")
+        let flowChildMissing = await waitBody(v.webView, contains: "檔案已不存在")
         try? "<html><head><link rel=\"stylesheet\" href=\"../flow.css\"></head><body><h1>FlowChildRestored</h1></body></html>"
             .write(to: flowChild, atomically: true, encoding: .utf8)
-        let flowChildRestored = await waitH1(v.webView, "FlowChildRestored")
-        let flowChildColor = await js(v.webView, "getComputedStyle(document.body).color") as? String ?? ""
+        // The restored heading can be visible before WebKit applies the stylesheet.
+        var restoredState: [String] = []
+        let restoredWithCSS = await waitJS(v.webView, """
+            [document.querySelector('h1')?.textContent ?? '',
+             document.body ? getComputedStyle(document.body).color : '']
+            """) { value in
+            guard let state = value as? [String] else { return false }
+            restoredState = state
+            return state == ["FlowChildRestored", "rgb(4, 5, 6)"]
+        }
         check("子目錄回歸：跨 scheme 返回缺失的 sub/child.html 後重建，仍保留上層 flow.css 權限",
-              flowChildRestored && flowChildColor == "rgb(4, 5, 6)", "restored=\(flowChildRestored) color=\(flowChildColor)")
+              flowChildMissing && restoredWithCSS, "missing=\(flowChildMissing) observed=\(restoredState)")
 
         // W-Dim4: WebContent 終止重載子目錄 HTML 時保留上層 root 授權
         v.show(site.appendingPathComponent("index.html"))

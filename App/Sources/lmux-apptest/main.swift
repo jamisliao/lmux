@@ -83,6 +83,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runScrollback()
             } else if args.contains("--gpu-idle") {
                 code = await runGpuIdle()
+            } else if args.contains("--statusline") {
+                code = await runStatusLineTelemetryTests()
             } else if args.contains("--liquid-glass-telemetry") {
                 code = await runLiquidGlassTelemetry()
             } else if args.contains("--liquid-glass-workbench") {
@@ -194,6 +196,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             } else {
                 code = await runMain()
             }
+            traceHeadlessWindow("exit")
             fflush(stdout)
             _exit(code)
         }

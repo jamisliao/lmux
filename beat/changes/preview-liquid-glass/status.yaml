@@ -1,7 +1,7 @@
 name: preview-liquid-glass
 created: 2026-11-17
 phase: verify
-verification: { status: passed, critical: 0, date: 2026-11-23 }
+verification: { status: passed, critical: 0, warning: 0, date: 2026-11-28, sha: 326b6b3, mode: incremental, round: 13 }
 pipeline:
   proposal: { status: done }
   gherkin: { status: done, modified: ["beat/features/preview/open-menu.feature"] }

@@ -27,6 +27,7 @@ final class CenterChipHostingView<Content: View>: NSHostingView<Content> {
 /// which hides the traffic lights until the pointer reveals them).
 final class RootView: FlippedView {
     let model: AppModel
+    let hudClock: AgentHUDClock
     weak var controller: LmuxController?
     /// Height of the titlebar strip; measured from the live window (toolbar style, macOS version).
     private(set) var titlebarHeight: CGFloat
@@ -78,21 +79,27 @@ final class RootView: FlippedView {
         self.model = model
         self.controller = controller
         self.titlebarHeight = titlebarHeight
+        let clock = AgentHUDClock()
+        self.hudClock = clock
         self.chipState = TitlebarChipState(workspace: model.selected, availableWidth: 400)
         sidebarHost = SidebarHostingView(rootView: SidebarView(model: model, controller: controller))
         workspaceFilterHeaderHost = SidebarHostingView(rootView: WorkspaceFilterHeader(model: model, controller: controller))
         cluster = SidebarHostingView(rootView: TitlebarCluster(model: model, controller: controller))
         centerChipHost = CenterChipHostingView(rootView: TitlebarCenterChip(state: chipState, onDoubleClickTitle: { [weak controller] in
-            if let ws = controller?.model.selected { controller?.promptRename(ws) }
+            // AppKit can move a full-screen titlebar into a separate window. Only
+            // there does the gesture handle the rename instead of LmuxWindow.
+            guard let controller, let workspace = controller.model.selected,
+                  let holder = controller.root?.centerChipHost.window, holder !== controller.window else { return }
+            controller.promptRename(workspace)
         }))
         centerChipHost.chipState = chipState
         rightClusterHost = SidebarHostingView(rootView: TitlebarRightCluster(model: model, controller: controller))
-        rightInspectorHost = SidebarHostingView(rootView: InspectorContainerView(model: model, controller: controller))
+        rightInspectorHost = SidebarHostingView(rootView: InspectorContainerView(model: model, controller: controller, hudClock: clock))
         footerHost = SidebarHostingView(rootView: WindowFooterView(model: model, onInspectTab: { [weak controller] tab in
             controller?.showInspectorTab(tab)
         }, onToggleInspector: { [weak controller] in
             controller?.toggleInspector()
-        }))
+        }, hudClock: clock))
         super.init(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
         // SwiftUI hosting views size themselves to content by default; lmux lays them out.
         sidebarHost.sizingOptions = []
@@ -193,6 +200,7 @@ final class RootView: FlippedView {
             _ = model.sidebarVisible
             _ = model.sidebarWidth
             _ = model.inspectorVisible
+            _ = model.showsHUDTrace
             _ = model.inspectorWidth
             _ = model.inspectorTab
             _ = model.selectedID
@@ -288,13 +296,18 @@ final class RootView: FlippedView {
         }
         let W = bounds.width, H = bounds.height, tb = titlebarHeight
         let visible = model.sidebarVisible
-        let effectiveSw: CGFloat = visible ? min(model.sidebarWidth, max(0, W - 120)) : 0
+        let centerMinimum: CGFloat = 120
+        let traceMinimum = T.Layout.rightInspectorWidthMin
+        let reserveForTrace = model.showsHUDTrace && W >= centerMinimum + traceMinimum ? traceMinimum : 0
+        let effectiveSw: CGFloat = visible ? min(model.sidebarWidth, max(0, W - centerMinimum - reserveForTrace)) : 0
 
         // Footer layout
         let footerH: CGFloat = (H >= 120) ? T.Layout.footerHeight : 0
         let midH = max(0, H - tb - footerH)
         footerBackdrop.isHidden = (footerH == 0)
         footerHost.isHidden = (footerH == 0)
+        hudClock.setSurfaceVisible(footerH > 0, for: .footer)
+        hudClock.setWindowVisible(controller?.windowShown == true)
         if footerH > 0 {
             footerBackdrop.frame = NSRect(x: 0, y: H - footerH, width: W, height: footerH)
             footerHost.frame = NSRect(x: 0, y: H - footerH, width: W, height: footerH)
@@ -302,13 +315,14 @@ final class RootView: FlippedView {
 
         // Right Inspector layout & narrow-window protection (keep >= 120pt center content)
         let wasInspectorHidden = rightInspectorHost.isHidden
-        let fittedWidth = min(model.inspectorWidth, W - effectiveSw - 120)
+        let fittedWidth = min(model.inspectorWidth, W - effectiveSw - centerMinimum)
         let canFitInspector = model.inspectorVisible && fittedWidth >= T.Layout.rightInspectorWidthMin
         let rw: CGFloat = canFitInspector ? fittedWidth : 0
 
         rightInspectorBackdrop.isHidden = !canFitInspector
         rightInspectorEdge.isHidden = !canFitInspector
         rightInspectorHost.isHidden = !canFitInspector
+        hudClock.setSurfaceVisible(canFitInspector && model.showsHUDTrace, for: .trace)
         rightInspectorHandle.isHidden = !canFitInspector
 
         let inspectorJustHidden = !wasInspectorHidden && rightInspectorHost.isHidden

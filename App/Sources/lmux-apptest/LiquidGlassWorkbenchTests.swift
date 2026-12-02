@@ -17,6 +17,10 @@ import LmuxTranscript
 @testable import LmuxUI
 
 private typealias T = LmuxTokens
+private var workbenchBarSuite: String {
+    let state = paths.stateDir
+    return "dev.lmux.apptest.lg-workbench.\(state.deletingLastPathComponent().lastPathComponent).\(state.lastPathComponent)"
+}
 
 @MainActor
 func runLiquidGlassWorkbench() async -> Int32 {
@@ -682,7 +686,7 @@ func runLiquidGlassWorkbench() async -> Int32 {
             "before=\(rcPaneCountBefore) after=\(ws1.panes.count)")
 
     // F11: sidebarAccessoryMaxHeight、RootView 版面放置（不重疊 filter header 或 footer）與 followHeight 同步
-    let wbSuiteName = "dev.lmux.apptest.lg-workbench"
+    let wbSuiteName = workbenchBarSuite
     UserDefaults.standard.removePersistentDomain(forName: wbSuiteName)
     let wbDefaults = UserDefaults(suiteName: wbSuiteName)!
     let barLayout = NotificationBarPlugin.install(on: c, defaults: wbDefaults)
@@ -747,7 +751,7 @@ func runLiquidGlassRestore() async -> Int32 {
             "actual=\(c.model.inspectorWidth)")
     r.check("重開驗證：inspectorTab 還原為 .diff", c.model.inspectorTab == .diff)
 
-    let suiteName = "dev.lmux.apptest.lg-workbench"
+    let suiteName = workbenchBarSuite
     let wbDefaults = UserDefaults(suiteName: suiteName)!
     let barLayout = NotificationBarPlugin.install(on: c, defaults: wbDefaults)
     r.check("重開驗證：BarLayout.isCollapsed 正確還原", barLayout.isCollapsed == true)

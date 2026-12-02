@@ -648,12 +648,12 @@ open class SurfaceView: NSView, NSTextInputClient {
            event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) { r() }
         // lmux: Cmd shortcuts are not "typing into the pane".
         if !event.modifierFlags.contains(.command) {
-            onUserInput?()
             // Ctrl+C by key code too (kVK_ANSI_C): with the Korean source the character is "ㅊ".
             if event.keyCode == 0x35 || (event.modifierFlags.contains(.control)
                                          && (event.keyCode == 8 || event.charactersIgnoringModifiers == "c")) {
                 onInterruptKey?(event.keyCode == 0x35)
             }
+            onUserInput?()
         }
         guard let surface = self.surface else {
             self.interpretKeyEvents([event])

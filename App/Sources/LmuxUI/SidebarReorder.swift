@@ -21,6 +21,7 @@ extension LmuxController {
         guard !moving.isEmpty else { return }
         var result = model.workspaces.filter { !ids.contains($0.id) }
         result.insert(contentsOf: moving, at: min(max(index, 0), result.count))
+        guard !result.elementsEqual(model.workspaces, by: { $0 === $1 }) else { return }
         model.workspaces = result
         scheduleSave()
     }
