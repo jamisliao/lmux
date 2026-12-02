@@ -8,6 +8,7 @@ public struct PaneTelemetryDisplay: Equatable {
     public var activityStartedAt: Date?
     public var activityEndedAt: Date?
     public var model: String?
+    public var sessionName: String?
     public var turnCount: Int
     public var contextUsedTokens: Int
     public var contextLimitTokens: Int
@@ -23,6 +24,7 @@ public struct PaneTelemetryDisplay: Equatable {
     public var rateLimits: AccountRateLimits?
 
     public init(model: String? = nil,
+                sessionName: String? = nil,
                 turnCount: Int = 0,
                 contextUsedTokens: Int = 0,
                 contextLimitTokens: Int = 0,
@@ -37,6 +39,7 @@ public struct PaneTelemetryDisplay: Equatable {
                 agentKind: AgentKind? = nil,
                 rateLimits: AccountRateLimits? = nil) {
         self.model = model
+        self.sessionName = sessionName
         self.turnCount = turnCount
         self.contextUsedTokens = contextUsedTokens
         self.contextLimitTokens = contextLimitTokens
@@ -88,6 +91,7 @@ public struct PaneTelemetryDisplay: Equatable {
 public final class AgentTelemetryStore {
     private struct StatusLineTelemetry {
         let sessionID: String?
+        let sessionName: String?
         let modelDisplayName: String?
         let contextUsedTokens: Int?
         let contextLimitTokens: Int?
@@ -146,6 +150,7 @@ public final class AgentTelemetryStore {
 
         var display = PaneTelemetryDisplay(
             model: model,
+            sessionName: pane.sessionTitle ?? official?.sessionName,
             turnCount: turns,
             contextUsedTokens: contextUsed,
             contextLimitTokens: contextLimit,
@@ -244,8 +249,10 @@ public final class AgentTelemetryStore {
         // Some early/compaction reports carry 0 even when current_usage clearly has load.
         let contextPercent = officialPercent == 0 && (contextUsed ?? 0) > 0 && contextLimit != nil
             ? nil : officialPercent.map { $0 / 100 }
+        let sessionName = displayText(payload.sessionName).map(Pane.displayTitle)
         let snapshot = StatusLineTelemetry(
             sessionID: payload.sessionID,
+            sessionName: sessionName.flatMap { $0.isEmpty ? nil : $0 },
             modelDisplayName: displayText(payload.model?.displayName) ?? displayText(payload.model?.id),
             contextUsedTokens: contextUsed,
             contextLimitTokens: contextLimit,

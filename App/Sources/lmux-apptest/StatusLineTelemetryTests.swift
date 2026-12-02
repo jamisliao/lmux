@@ -38,6 +38,7 @@ func runStatusLineTelemetryTests() async -> Int32 {
             sentAtNanos: clock_gettime_nsec_np(CLOCK_REALTIME),
             payload: .init(
                 sessionID: session,
+                sessionName: "  StatusLine title  ",
                 model: .init(displayName: "Official model"),
                 contextWindow: .init(contextWindowSize: 200_000, usedPercentage: 25),
                 rateLimits: .init(fiveHour: .init(usedPercentage: 38))
@@ -70,6 +71,13 @@ func runStatusLineTelemetryTests() async -> Int32 {
             footer.contextPercentText == "25%" && Double(trace.contextPercentText.dropLast()) == 25
             && display.model == "Official model" && display.inputTokens == 777
             && display.outputTokens == 44 && display.cacheReadTokens == 900 && display.estimatedCostUSD == 0.42)
+    r.check("footer uses a cleaned StatusLine session name for the bound pane only",
+            footer.sessionName == "StatusLine title" && store.display(for: sibling).sessionName == nil)
+    let previousTitle = pane.titleState
+    pane.titleState.setManualTitle("My pane title")
+    r.check("footer honors a locally chosen title over the StatusLine name",
+            store.display(for: pane).sessionName == "My pane title")
+    pane.titleState = previousTitle
     r.check("quota is visible only in the bound session",
             display.rateLimits?.fiveHour?.usedPercentage == 38 && store.display(for: sibling).rateLimits == nil)
 
@@ -116,7 +124,8 @@ func runStatusLineTelemetryTests() async -> Int32 {
     r.check("old session cannot alter the new session's accepted quota", store.display(for: pane) == nextDisplay)
     bind(pane, session: "retired", source: "clear")
     c.handleStatusLine(report("next"))
-    r.check("old session cannot repopulate quota after rebind", store.display(for: pane).rateLimits == nil)
+    r.check("old session cannot repopulate quota or the session name after rebind",
+            store.display(for: pane).rateLimits == nil && store.display(for: pane).sessionName == nil)
     bind(pane, session: "current", source: "resume")
     c.handleStatusLine(accepted)
     r.check("old quota stays invalid when a later binding reuses its session ID", store.display(for: pane).rateLimits == nil)

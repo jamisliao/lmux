@@ -628,15 +628,15 @@ func runLiquidGlassWorkbench() async -> Int32 {
     await Task.yield()
     let footerBounds = c.root.footerHost.bounds
     c.model.inspectorTab = .diff
-    await click(c.root.footerHost, at: NSPoint(x: footerBounds.midX, y: footerBounds.midY))
+    await click(c.root.footerHost, at: NSPoint(x: footerBounds.minX + 32, y: footerBounds.midY))
     let clickedFooterTrace = c.model.inspectorVisible && c.model.inspectorTab == .trace
-    await click(c.root.footerHost, at: NSPoint(x: footerBounds.width - 18, y: footerBounds.midY))
+    await click(c.root.footerHost, at: NSPoint(x: footerBounds.maxX - 24, y: footerBounds.midY))
     let clickedFooterCollapse = !c.model.inspectorVisible
-    await click(c.root.footerHost, at: NSPoint(x: footerBounds.width - 18, y: footerBounds.midY))
+    await click(c.root.footerHost, at: NSPoint(x: footerBounds.maxX - 24, y: footerBounds.midY))
     let clickedFooterExpand = c.model.inspectorVisible
-    await click(c.root.footerHost, at: NSPoint(x: footerBounds.width - 105, y: footerBounds.midY))
+    await click(c.root.footerHost, at: NSPoint(x: footerBounds.maxX - 54, y: footerBounds.midY))
     let clickedFooterPreview = c.model.inspectorTab == .preview
-    r.check("點擊掛載的 WindowFooterView Context/預覽/收合按鈕可切換 Inspector 分頁與開關",
+    r.check("點擊掛載的 WindowFooterView 執行記錄/預覽/收合按鈕可切換 Inspector 分頁與開關",
             clickedFooterTrace && clickedFooterCollapse && clickedFooterExpand && clickedFooterPreview,
             "trace=\(clickedFooterTrace) collapse=\(clickedFooterCollapse) expand=\(clickedFooterExpand) preview=\(clickedFooterPreview)")
 

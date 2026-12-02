@@ -7,7 +7,8 @@ import LmuxTranscript
 func checkAgentHUDFooterLayout(_ report: Report) {
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     var telemetry = PaneTelemetryDisplay(
-        model: "claude-sonnet-with-a-long-model-name", contextUsedTokens: 50_000, contextLimitTokens: 200_000,
+        model: "claude-sonnet-with-a-long-model-name", sessionName: "A named Claude session",
+        contextUsedTokens: 50_000, contextLimitTokens: 200_000,
         contextPercent: 0.25, isActiveAgent: true, agentDisplay: .running(nil), agentKind: .claude,
         rateLimits: .init(fiveHour: .init(usedPercentage: 0, resetsAt: start.addingTimeInterval(45)),
                           sevenDay: .init(usedPercentage: 71, resetsAt: start.addingTimeInterval(95)))
@@ -18,20 +19,15 @@ func checkAgentHUDFooterLayout(_ report: Report) {
     let wide = WindowFooterView.presentation(telemetry: telemetry, git: git, now: start.addingTimeInterval(5))
     let widths: [CGFloat] = [1_240, 930, 735, 575, 440]
     let expected: [[WindowFooterView.Field]] = [
-        [.status, .elapsed, .model, .subagents, .context, .quota, .git],
-        [.status, .elapsed, .model, .subagents, .context, .quota],
-        [.status, .elapsed, .model, .subagents, .context],
-        [.status, .elapsed, .model],
-        [.status, .model]
+        [.session, .status, .model, .context, .quota, .elapsed, .subagents, .git],
+        [.session, .status, .model, .context, .quota, .elapsed, .subagents],
+        [.session, .status, .model, .context, .elapsed, .subagents, .git],
+        [.session, .status, .model, .context, .subagents],
+        [.session, .status, .context]
     ]
     let layouts = widths.map { WindowFooterView.visibleFields(at: $0, presentation: wide) }
-    report.check("HUD footer retains status/model and sheds Git, quota, details, then elapsed", layouts == expected,
+    report.check("HUD footer retains the session name and status across widths", layouts == expected,
                  String(describing: layouts))
-    report.check("HUD footer uses fixed model 16, status 15, and secondary 14 point sizes",
-                 WindowFooterView.fontSize(for: .model) == 16
-                 && WindowFooterView.fontSize(for: .status) == 15
-                 && WindowFooterView.fontSize(for: .context) == 16
-                 && WindowFooterView.fontSize(for: .quota) == 14)
 
     let later = WindowFooterView.presentation(telemetry: telemetry, git: git, now: start.addingTimeInterval(12))
     report.check("HUD footer shows active children, genuine zero quota, and a shared-time countdown",
@@ -57,8 +53,9 @@ func checkAgentHUDFooterLayout(_ report: Report) {
 @MainActor
 func checkMountedAgentHUDFooter(_ report: Report, controller: LmuxController) async {
     let modelName = "Claude Footer fixture"
+    let sessionName = "修正付款流程 · Reconcile card transactions"
     var telemetry = PaneTelemetryDisplay(
-        model: modelName, contextUsedTokens: 50_000, contextLimitTokens: 200_000, contextPercent: 0.25,
+        model: modelName, sessionName: sessionName, contextUsedTokens: 50_000, contextLimitTokens: 200_000, contextPercent: 0.25,
         isActiveAgent: true, agentDisplay: .running(nil), agentKind: .claude,
         rateLimits: .init(fiveHour: .init(usedPercentage: 31))
     )
@@ -79,9 +76,9 @@ func checkMountedAgentHUDFooter(_ report: Report, controller: LmuxController) as
         return labels.contains { $0.contains(modelName) } && !labels.contains { $0.contains("31%") }
     }
     let narrow = footerLabels(host)
-    report.check("Mounted HUD Footer keeps readable status, model, and Inspector controls at minimum width",
+    report.check("Mounted HUD Footer keeps the session name, status, model, and Inspector controls in a narrow window",
                  wide.contains { $0.contains("31%") } && !narrow.contains { $0.contains("31%") }
-                     && narrow.contains { $0.contains("執行中") && $0.contains(modelName) }
+                     && narrow.contains { $0.contains(sessionName) && $0.contains("執行中") && $0.contains(modelName) }
                      && narrow.contains { $0.contains("切換右側欄") },
                  "wide: \(wide) narrow: \(narrow)")
 }

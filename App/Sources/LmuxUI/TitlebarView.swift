@@ -63,10 +63,10 @@ public struct TitlebarCenterChip: View {
         let showBranch = hasBranch && availableWidth >= 220
         let showPath = hasPath && availableWidth >= 360
 
-        // Estimate width needed: padding 20 + icon/dot 16 + title ~ 8/char + branch ~ 7/char + path ~ 6/char
+        // Include space for the branch symbol and the 12–13 pt monospaced metadata.
         var estimated: CGFloat = 44 + CGFloat(title.count) * 8
-        if showBranch, let b = branch { estimated += 20 + CGFloat(b.count) * 7 }
-        if showPath, let p = path { estimated += 20 + CGFloat(p.count) * 6 }
+        if showBranch, let b = branch { estimated += 20 + CGFloat(b.count) * 8 }
+        if showPath, let p = path { estimated += 20 + CGFloat(p.count) * 7.5 }
 
         let chipWidth = min(estimated, max(0, availableWidth))
         return (showBranch, showPath, chipWidth)
@@ -117,12 +117,12 @@ public struct TitlebarCenterChip: View {
             if layout.showBranch, let branch = branch, !branch.isEmpty {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                     Text(branch)
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium, design: .monospaced))
                         .lineLimit(1)
                 }
-                .foregroundStyle(T.Colors.textTertiary.color)
+                .foregroundStyle(T.Colors.textSecondary.color)
             }
 
             // Working Directory Path
@@ -133,10 +133,10 @@ public struct TitlebarCenterChip: View {
                         .foregroundStyle(T.Colors.textTertiary.color)
                 }
                 Text(compactPath(abbreviateHome(cwd)))
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: 12, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.head)
-                    .foregroundStyle(T.Colors.textTertiary.color)
+                    .foregroundStyle(T.Colors.textSecondary.color)
             }
         }
         .padding(.horizontal, 12)

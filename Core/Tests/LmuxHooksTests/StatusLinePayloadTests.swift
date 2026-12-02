@@ -7,6 +7,7 @@ final class StatusLinePayloadTests: XCTestCase {
         let json = """
         {
           "session_id": "sess-123",
+          "session_name": "Fix checkout",
           "transcript_path": "/tmp/sess-123.jsonl",
           "cwd": "/tmp/work",
           "workspace": {
@@ -59,6 +60,7 @@ final class StatusLinePayloadTests: XCTestCase {
         """
         let payload = try JSONDecoder().decode(StatusLinePayload.self, from: Data(json.utf8))
         XCTAssertEqual(payload.sessionID, "sess-123")
+        XCTAssertEqual(payload.sessionName, "Fix checkout")
         XCTAssertEqual(payload.model?.displayName, "Opus 5.5")
         XCTAssertEqual(payload.contextWindow?.contextWindowSize, 200_000)
         XCTAssertEqual(payload.contextWindow?.usedPercentage, 29.0)
@@ -93,6 +95,7 @@ final class StatusLinePayloadTests: XCTestCase {
         """
         let payload = try JSONDecoder().decode(StatusLinePayload.self, from: Data(json.utf8))
         XCTAssertEqual(payload.sessionID, "s1")
+        XCTAssertNil(payload.sessionName)
         XCTAssertNil(payload.contextWindow?.usedPercentage)
         XCTAssertNil(payload.rateLimits?.fiveHour)
         XCTAssertEqual(payload.rateLimits?.sevenDay?.usedPercentage, 0)
