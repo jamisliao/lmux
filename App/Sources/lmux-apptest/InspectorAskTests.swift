@@ -75,14 +75,13 @@ private func runMermaidPreviewTests(_ report: Report) async {
     preview.schemeHandler?.mermaidRenderer = renderer
     preview.frame = NSRect(x: 0, y: 0, width: 460, height: 480)
     preview.layoutSubtreeIfNeeded()
-    preview.show(file)
     var rasterWidth = 0
     var rasterState = ""
     for _ in 0..<120 {
         let probe = try? await preview.webView.evaluateJavaScript("""
             (() => {
                 const image = document.querySelector('figure img');
-                if (!image) return { width: 0, state: document.readyState + ': no diagram' };
+                if (!image) return { width: 0, state: location.protocol + ' ' + document.readyState + ' ' + document.body?.innerText };
                 // A detached test view has no visible viewport for native lazy loading.
                 image.loading = 'eager';
                 return { width: image.naturalWidth, state: image.complete ? 'complete' : 'loading' };

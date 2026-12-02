@@ -199,7 +199,7 @@ run_preview_suite() {
   fi
   if PATH="/usr/bin:$PATH" xcrun swiftc -parse-as-library -o "$T/bin/preview-webkit-check" \
       "$swift_ui/PreviewTarget.swift" "$swift_ui/MarkdownHTML.swift" \
-      "$swift_ui/PreviewScheme.swift" "$swift_ui/PreviewWatcher.swift" \
+      "$swift_ui/PreviewScheme.swift" "$swift_ui/PreviewWatcher.swift" "$swift_ui/MermaidPreviewRenderer.swift" \
       "$swift_ui/PreviewView.swift" "$swift_ui/PreviewViewNavigation.swift" \
       "$APP_DIR"/scripts/preview-webkit-check*.swift; then
     "$T/bin/preview-webkit-check" | filter || { echo "FAIL  [preview] preview-webkit-check.swift"; status=1; }
