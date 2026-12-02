@@ -115,9 +115,49 @@ public final class Pane: Identifiable {
         didSet {
             let presentation = AgentPresentation(agent)
             if presentation != agentPresentation { agentPresentation = presentation }
-            if agent.state != oldValue.state { agentStateChanged() }
+            if agent.state != oldValue.state {
+                if agent.state == .done { finishHUDActivity(openHUDActivityID, at: Date()) }
+                agentStateChanged()
+            }
         }
     }
+    struct HUDActivity {
+        let id = UUID()
+        let startedAt: Date
+        var endedAt: Date?
+    }
+
+    // The turn can outlive a transient idle presentation (for example after a permission reply).
+    var hudActivity: HUDActivity?
+    var hudActivityStartedAt: Date? { hudActivity?.startedAt }
+    var hudActivityEndedAt: Date? { hudActivity?.endedAt }
+    var openHUDActivityID: UUID? { hudActivity?.endedAt == nil ? hudActivity?.id : nil }
+    @ObservationIgnored var hudClearedAt: Date?
+    @ObservationIgnored var hudInterruptedAt: Date?
+
+    func startHUDActivity(at time: Date) {
+        guard hudClearedAt.map({ time > $0 }) ?? true,
+              hudActivity.map({ time > $0.startedAt }) ?? true else { return }
+        hudActivity = HUDActivity(startedAt: time)
+    }
+
+    func finishHUDActivity(_ id: UUID?, at time: Date) {
+        guard let id, var activity = hudActivity, activity.id == id,
+              activity.endedAt == nil, time >= activity.startedAt else { return }
+        activity.endedAt = time
+        hudActivity = activity
+    }
+
+    func clearHUDActivity(at time: Date) {
+        guard hudActivity.map({ time >= $0.startedAt }) ?? true else { return }
+        hudActivity = nil
+        hudClearedAt = max(hudClearedAt ?? .distantPast, time)
+    }
+    var hudCodexQuotaSince = Date()
+    /// An explicit clear or auth report invalidates quota even if a delayed binder proves an earlier start.
+    @ObservationIgnored var hudCodexQuotaInvalidatedAt = Date.distantPast
+    enum HUDChildReadState { case loading, loaded }
+    @ObservationIgnored var hudChildReads: [String: HUDChildReadState] = [:]
     /// Last main-agent tool name while running.
     public var lastTool: String?
     /// Detail text of the last alert (permission message, last reply, error).
@@ -149,7 +189,16 @@ public final class Pane: Identifiable {
     /// that state instead of resetting it.
     @ObservationIgnored var restoredDoneSession: String?
     /// Claude Code (or Codex) session running here (from hook events), for resume on restore.
-    public var claudeSessionID: String?
+    public var claudeSessionID: String? {
+        didSet {
+            if oldValue != claudeSessionID {
+                hudActivity = nil
+                hudCodexQuotaSince = Date()
+                hudChildReads.removeAll()
+            }
+        }
+    }
+    @ObservationIgnored var statusLineBoundAtNanos: UInt64?
     /// Which agent that session belongs to (the hook events say; persisted).
     public var agentKind: AgentKind = .claude
     /// Model identifier reported by hook events before transcript usage arrives.
@@ -533,7 +582,10 @@ public final class Workspace: Identifiable {
     public private(set) var panes: [Pane] = []
     /// Left unattended past the reminder delay (the row's glyph breathes): since when.
     public internal(set) var unattendedSince: Date?
-    public var focusedPane: Pane?
+    public var focusedPane: Pane? {
+        didSet { if let focusedPane, focusedPane.surface != nil { lastHUDTerminal = focusedPane } }
+    }
+    weak var lastHUDTerminal: Pane?
     var inspectorTerminal: SurfaceView?
     var startingDirectory: String?
     /// sidebar 是否展開這個 workspace 的 Tab 子列（beat: sidebar-tab-tree.feature）。存進 layout.json。

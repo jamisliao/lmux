@@ -74,6 +74,9 @@ _Avoid_: 待回應、待輸入、needs input、等待確認
 tab 沒有回合在跑、也沒有待看結果的狀態。
 _Avoid_: idle、空閒
 
+**子 agent**:
+由主 agent 派出並有獨立識別碼的執行工作。可有自己的狀態、耗時與 token 用量。
+
 **背景子 agent**:
 Claude 以背景模式（`run_in_background`）派出、主回合結束後仍在工作的子 agent。
 _Avoid_: 背景工作、background task（背景 shell 也叫 background task，但不算在內）
@@ -97,6 +100,12 @@ _Avoid_: agy agent、gemini cli
 **Agent 遙測**:
 從 Claude Code / Codex 的 Hook 事件與對話紀錄檔，或 **Antigravity** 的 Hook 事件，即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊。
 _Avoid_: agent stats、token metrics
+
+**用量週期**:
+供應商回報的限額期間，例如 5 小時或每週。已用比例和重置時間可以分別缺少。
+
+**配額群組**:
+供應商針對一個或多個模型共同計量的用量限額。同一帳號可有多個群組，各自有同樣長度的 **用量週期**。
 
 ### 通知 bar
 

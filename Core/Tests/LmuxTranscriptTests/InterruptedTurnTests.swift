@@ -51,6 +51,7 @@ import Testing
         try data.write(to: url)
         try idx.update()
         #expect(idx.turns.count == 1 && idx.turns.last?.interrupted == true)
+        #expect(idx.turns.last?.interruptOffset == head.count)
         #expect(idx.fullReads == 1 && idx.bytesParsed == data.count, "only the tail was read")
     }
 

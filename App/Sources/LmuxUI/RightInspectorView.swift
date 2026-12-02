@@ -291,10 +291,12 @@ public extension RightInspectorView where AskContent == EmptyView {
 public struct InspectorContainerView: View {
     @Bindable var model: AppModel
     let controller: LmuxController
+    var hudClock: AgentHUDClock?
 
-    public init(model: AppModel, controller: LmuxController) {
+    public init(model: AppModel, controller: LmuxController, hudClock: AgentHUDClock? = nil) {
         self.model = model
         self.controller = controller
+        self.hudClock = hudClock
     }
 
     public var body: some View {
@@ -326,10 +328,17 @@ public struct InspectorContainerView: View {
                     })
                 }
             },
-            traceContent: { [weak controller] in
-                let disp = controller?.model.telemetryStore?.display(for: model.selected?.focusedPane)
-                    ?? PaneTelemetryDisplay(model: nil, turnCount: 0, contextUsedTokens: 0, contextLimitTokens: 200_000, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, estimatedCostUSD: nil, contextPercent: 0, toolCalls: [], isActiveAgent: false)
-                InspectorTraceView(display: disp)
+            traceContent: {
+                let display = model.telemetryStore?.display(for: model.hudPane) ?? PaneTelemetryDisplay()
+                let now = hudClock?.now ?? Date()
+                let demand = AgentHUDClock.Demand(
+                    isTimingActivity: display.isTimingActivity
+                        || display.subagentActivities.contains { $0.isRunning && $0.startedAt != nil },
+                    expiresAt: display.nextQuotaExpiry(at: now)
+                )
+                InspectorTraceView(display: display, now: now)
+                    .onChange(of: demand, initial: true) { _, newDemand in hudClock?.setDemand(newDemand, for: .trace) }
+                    .onDisappear { hudClock?.setDemand(.init(), for: .trace) }
             },
             terminalContent: { AnyView(InspectorTerminalView(workspace: workspace, controller: controller)) },
             askContent: { [weak controller] in

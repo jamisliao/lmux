@@ -244,40 +244,57 @@ func runInspectorTerminalLifecycle(_ controller: LmuxController, _ report: Repor
         report.check("configured the shared foreground group fixture", false, error.localizedDescription)
         return
     }
+
     controller.openInspectorTerminal(in: workspace)
+    if let shell = workspace.inspectorTerminal {
+        let prompted = await inspectorTerminalWait {
+            guard let pid = ClaudeProcess.representative(ofGroup: shell.foregroundPID),
+                  let name = ClaudeProcess.name(pid), ClaudeProcess.shells.contains(name) else { return false }
+            return !shell.readText(viewportOnly: true).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if prompted { shell.sendText("case $- in *i*) printf 'inspector-%s\\n' ready;; esac\n") }
+        let responded = prompted ? await inspectorTerminalWait {
+            shell.viewportRows().rows.contains { $0.text == "inspector-ready" }
+        } : false
+        report.check("the default Inspector runs a command despite a one-shot global command", responded,
+                     responded ? "" : "prompted=\(prompted) exited=\(shell.processExited)")
+        if responded {
+            let idle = controller.inspectorTerminalRunningProcess(shell)
+            report.check("explicit Close recognizes the idle Inspector shell", idle == nil, idle ?? "")
+        }
+        controller.closeInspectorTerminal(shell)
+    } else {
+        report.check("the default Inspector runs a command despite a one-shot global command", false, "no shell")
+    }
+
+    // A noninteractive shell leaves job control off. A command after sleep keeps the shell
+    // alive, so close detection has to look past the shell to its same-group child.
+    let command = #"/bin/sh -c 'echo shell-pid=$$; /bin/sleep 30; :'"#
+    controller.openInspectorTerminal(in: workspace, command: command)
     guard let shell = workspace.inspectorTerminal else {
-        report.check("opened a shell for the shared foreground group fixture", false)
+        report.check("the shared-group fixture starts a shell and its child", false, "no shell")
         return
     }
-    shell.sendText("case $- in *i*) printf 'pty-%s\\n' ready;; esac\n")
-    let interactive = await inspectorTerminalWait { shell.viewportRows().rows.contains { $0.text == "pty-ready" } }
-    report.check("the default Inspector opens an interactive shell despite a one-shot global command",
-                 interactive, interactive ? "" : shell.readText(viewportOnly: true))
-    guard interactive else { return }
-
-    let group = shell.foregroundPID
-    let representative = ClaudeProcess.representative(ofGroup: group)
-    let name = representative.flatMap(ClaudeProcess.name)
-    let session = representative.map { getsid($0) }
-    let shellOwnsForeground = group > 0 && representative == group && name.map(ClaudeProcess.shells.contains) == true
-    let processDetails = "group=\(group) pid=\(representative ?? -1) name=\(name ?? "unknown") session=\(session ?? -1)"
-    report.check("the interactive shell leads the PTY foreground group", shellOwnsForeground, processDetails)
-    report.check("the interactive shell has Ghostty close confirmation disabled", !shell.needsConfirmQuit)
-    let idle = controller.inspectorTerminalRunningProcess(shell)
-    report.check("explicit Close recognizes the idle Inspector shell", idle == nil, idle ?? "")
-    guard shellOwnsForeground else { return }
-
-    // Disable shell job control so the foreground child stays in the shell's group.
-    shell.sendText("set +m; /bin/sleep 30\n")
-    let childIsInForegroundGroup = await inspectorTerminalWait {
-        guard shell.foregroundPID == group,
-              case .live(let child) = ClaudeProcess.groupStatus(group, childOf: group) else { return false }
-        return ClaudeProcess.name(child) == "sleep"
+    defer { controller.closeInspectorTerminal(shell) }
+    var shellPID: pid_t?
+    let sharedGroupReady = await inspectorTerminalWait {
+        let group = shell.foregroundPID
+        guard let row = shell.viewportRows().rows.first(where: { $0.text.hasPrefix("shell-pid=") }),
+              let pid = pid_t(row.text.dropFirst("shell-pid=".count)), pid > 0,
+              let name = ClaudeProcess.name(pid), ClaudeProcess.shells.contains(name),
+              group == getpgid(pid), group == getsid(pid), !shell.needsConfirmQuit,
+              case .live(let child) = ClaudeProcess.groupStatus(group, childOf: pid),
+              ClaudeProcess.name(child) == "sleep" else { return false }
+        shellPID = pid
+        return true
     }
-    report.check("the live sleep child shares the shell's foreground group", childIsInForegroundGroup,
-                 "shell group=\(group) foreground=\(shell.foregroundPID)")
-    report.check("Ghostty close confirmation stays disabled while the job runs", !shell.needsConfirmQuit)
-    let busy = controller.inspectorTerminalRunningProcess(shell)
-    report.check("explicit Close detects a live child in the Inspector shell's own foreground group",
-                 childIsInForegroundGroup && !shell.needsConfirmQuit && busy == "sleep", busy ?? "no process")
+    report.check("the shared-group fixture starts a shell and its child", sharedGroupReady,
+                 sharedGroupReady ? "" : "fg=\(shell.foregroundPID) confirm=\(shell.needsConfirmQuit) exited=\(shell.processExited)")
+    if let shellPID {
+        let fromShell = controller.inspectorTerminalRunningProcess(foreground: shell.foregroundPID,
+                                                                    representative: shellPID,
+                                                                    needsConfirmQuit: shell.needsConfirmQuit)
+        report.check("explicit Close detects a live child in the Inspector shell's own foreground group",
+                     fromShell == "sleep" && controller.inspectorTerminalRunningProcess(shell) == "sleep")
+    }
 }

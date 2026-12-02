@@ -522,6 +522,25 @@ import Testing
         #expect(try Data(contentsOf: zsh) == bytes)
     }
 
+    @Test func migrationPreservesAnInstalledStatusLineBridge() throws {
+        let home = try home()
+        let settings = home.appendingPathComponent("settings.json")
+        let pristine = home.appendingPathComponent("pristine")
+        let original = #"{"statusLine":{"type":"command","command":"echo claude-hud"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"personal"}]}]}}"#
+        try Data(original.utf8).write(to: settings)
+        try HookInstaller.apply(try HookInstaller.planInstall(settingsPath: settings.path, hookPath: "/old/lmux-hook"),
+                                pristineDirectory: pristine)
+        let hookPath = "/Applications/lmux-beta.app/Contents/Resources/bin/lmux-hook"
+        try StatusLineInstaller.apply(try StatusLineInstaller.planInstall(settingsPath: settings.path, hookPath: hookPath))
+        let plan = try ShellStartupInstaller.planMigration(home: home, loginShell: "/bin/zsh", settingsPath: settings.path,
+                                                           pristineDirectory: pristine)
+        let migrated = try #require(plan.first { $0.path == settings.path }).after
+        let expected = try StatusLineInstaller.install(into: original, hookPath: hookPath)
+        #expect(try JSONValue.parse(migrated) == JSONValue.parse(expected))
+        #expect(try StatusLineInstaller.status(of: migrated, currentHookPath: hookPath)
+                == .installed(hookPath: hookPath, downstream: "echo claude-hud"))
+    }
+
     // @feature: session-scoped-hooks.feature
     // @scenario: Codex 的 hook 不受影響
     @Test func migrationPreservesPersonalAndCodexHooks() throws {

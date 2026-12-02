@@ -1,6 +1,7 @@
 import SwiftUI
 import LmuxHooks
 import LmuxTokens
+import LmuxTranscript
 
 private typealias T = LmuxTokens
 
@@ -20,7 +21,13 @@ public struct InspectorTraceView: View {
     }
 
     public let display: PaneTelemetryDisplay
-    public init(display: PaneTelemetryDisplay) { self.display = display }
+    public let now: Date
+    @FocusState private var keyboardFocused: Bool
+
+    public init(display: PaneTelemetryDisplay, now: Date = Date()) {
+        self.display = display
+        self.now = now
+    }
 
     public static func presentation(for display: PaneTelemetryDisplay) -> Presentation {
         let hasAgent = display.isActiveAgent || display.model != nil || display.contextUsedTokens > 0
@@ -62,6 +69,9 @@ public struct InspectorTraceView: View {
                 if !pres.hasActiveAgent {
                     emptyState
                 } else {
+                    activityCard
+                    subagentsCard
+                    quotaCard
                     contextCard(pres)
                     toolCallsCard(pres)
                 }
@@ -69,12 +79,15 @@ public struct InspectorTraceView: View {
             .padding(12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .focusable(interactions: .edit)
+        .focused($keyboardFocused)
+        .simultaneousGesture(TapGesture().onEnded { keyboardFocused = true })
     }
 
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "cpu").font(.system(size: 24, weight: .light)).foregroundColor(T.Colors.textTertiary.color)
-            Text("— / 尚無作用中的 Agent").font(.system(size: 12.5, weight: .medium)).foregroundColor(T.Colors.textSecondary.color)
+            Text("無資料").font(.system(size: 12.5, weight: .medium)).foregroundColor(T.Colors.textSecondary.color)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
@@ -87,6 +100,131 @@ public struct InspectorTraceView: View {
                     lineWidth: 0.75
                 )
         )
+    }
+
+    private static let noData = "無資料"
+
+    private var activityCard: some View {
+        sectionCard("本次活動", icon: "waveform.path") {
+            HStack(spacing: 8) {
+                metricItem("狀態", activityStatus)
+                metricItem("耗時", activityElapsed.map(AgentHUDText.duration) ?? Self.noData)
+            }
+            if let detail = display.agentDisplay.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundColor(T.Colors.textSecondary.color)
+            }
+        }
+    }
+
+    private var activityStatus: String {
+        switch display.agentDisplay {
+        case .idle: return "閒置"
+        case .running: return "執行中"
+        case .needsInput: return "等待回應"
+        case .done: return "完成"
+        case .failed: return "失敗"
+        }
+    }
+
+    private var activityElapsed: TimeInterval? {
+        display.activityElapsed(at: now)
+    }
+
+    private var subagentsCard: some View {
+        sectionCard("子 agent", icon: "person.2") {
+            if display.subagentActivities.isEmpty {
+                if display.runningSubagentCount > 0 {
+                    Text("執行中 \(display.runningSubagentCount) 個")
+                        .font(.system(size: 11))
+                        .foregroundColor(T.Colors.textSecondary.color)
+                } else {
+                    missingData
+                }
+            } else {
+                ForEach(display.subagentActivities) { child in
+                    let duration = child.elapsed(at: now).map(AgentHUDText.duration) ?? Self.noData
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(child.name)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(T.Colors.textPrimary.color)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(child.isRunning ? "執行中" : "完成")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundColor(T.Colors.textSecondary.color)
+                            Text(duration)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(T.Colors.textPrimary.color)
+                                .accessibilityLabel(Text("耗時 \(duration)"))
+                        }
+                        HStack(spacing: 8) {
+                            metricItem("輸入 token", child.inputTokens.map(Self.formatTokens) ?? Self.noData)
+                            metricItem("輸出 token", child.outputTokens.map(Self.formatTokens) ?? Self.noData)
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                }
+            }
+        }
+    }
+
+    private var quotaCard: some View {
+        sectionCard("用量", icon: "gauge.with.dots.needle.50percent") {
+            let rows = quotaRows
+            if rows.isEmpty {
+                missingData
+            } else {
+                ForEach(rows, id: \.period) { row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(row.period == .fiveHour ? "5 小時" : "每週")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(T.Colors.textPrimary.color)
+                            .accessibilityAddTraits(.isHeader)
+                        if row.isWaitingForUpdate {
+                            Text("等待更新")
+                                .font(.system(size: 11))
+                                .foregroundColor(T.Colors.textSecondary.color)
+                        } else {
+                            HStack(spacing: 8) {
+                                metricItem("已用", row.usedPercentage.map(AgentHUDText.percentage) ?? Self.noData)
+                                let countdown = row.resetCountdownSeconds.map { AgentHUDText.duration(TimeInterval($0)) }
+                                metricItem("重置倒數", countdown ?? Self.noData)
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                }
+            }
+        }
+    }
+
+    private var quotaRows: [AgentQuotaRow] {
+        guard let product = display.quotaProduct else { return [] }
+        return AgentQuotaRow.rows(for: product, limits: display.rateLimits, now: now)
+    }
+
+    private var missingData: some View {
+        Text(Self.noData)
+            .font(.system(size: 11))
+            .foregroundColor(T.Colors.textSecondary.color)
+    }
+
+    private func sectionCard<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(T.Colors.textSecondary.color)
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(T.Colors.glassCard.color))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(T.Colors.glassBorder.color, lineWidth: 0.75))
     }
 
     private func contextCard(_ pres: Presentation) -> some View {

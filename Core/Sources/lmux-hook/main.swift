@@ -102,6 +102,12 @@ func selfPath() -> String {
     return URL(fileURLWithPath: String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)).resolvingSymlinksInPath().path
 }
 
+func statusLineHookPath(in args: [String]) -> String {
+    guard let path = option("--hook-path", in: args) else { return selfPath() }
+    guard path.utf8.first == UInt8(ascii: "/") else { fail("--hook-path must be an absolute path for statusline commands") }
+    return path
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 guard let sub = args.first else { runHookMode() }
 if sub == AgentKind.codex.rawValue { runHookMode(agent: .codex) }
@@ -115,6 +121,23 @@ let claudeHome = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ?
 let claudeConfig = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
     ?? claudeHome.appendingPathComponent(".claude", isDirectory: true)
 if sub == AgentKind.agy.rawValue { runHookMode(agent: .agy, event: args.dropFirst().first) }
+
+if sub == "statusline" {
+    let rest = Array(args.dropFirst())
+    if rest == ["--capability"] {
+        print(StatusLineInstaller.capabilityToken)
+        exit(0)
+    }
+    let downstream: String?
+    if rest.isEmpty {
+        downstream = nil
+    } else if rest.count == 2, rest[0] == "--", !rest[1].isEmpty {
+        downstream = rest[1]
+    } else {
+        downstream = nil
+    }
+    exit(StatusLineBridge.run(downstream: downstream, installSignalForwarders: true))
+}
 
 let isCodex = args.contains("--codex")
 let isAgy = args.contains("--agy")
@@ -210,8 +233,38 @@ do {
             }
         }
         exit(s.isComplete ? 0 : 3)
+    case "statusline-install", "statusline-uninstall":
+        let slSettings = option("--settings", in: args) ?? HookInstaller.defaultSettingsPath()
+        let change = sub == "statusline-install"
+            ? try StatusLineInstaller.planInstall(settingsPath: slSettings, hookPath: statusLineHookPath(in: args))
+            : try StatusLineInstaller.planUninstall(settingsPath: slSettings)
+        if !change.changed {
+            print("\(slSettings): no changes (\(sub == "statusline-install" ? "already installed" : "nothing to remove"))")
+            exit(0)
+        }
+        if dryRun { showDiff(change); exit(0) }
+        try StatusLineInstaller.apply(change)
+        print("\(slSettings): lmux statusline \(sub == "statusline-install" ? "installed" : "removed")")
+    case "statusline-status":
+        let slSettings = option("--settings", in: args) ?? HookInstaller.defaultSettingsPath()
+        let currentHook = statusLineHookPath(in: args)
+        let st = try StatusLineInstaller.status(of: try? HookInstaller.read(slSettings), currentHookPath: currentHook)
+        print("settings: \(slSettings)")
+        switch st {
+        case .notInstalled:
+            print("status:   not installed")
+            exit(3)
+        case .installed(let path, _):
+            print("status:   installed")
+            print("hook:     \(path)")
+        case .stale(let path, _):
+            print("status:   stale")
+            print("hook:     \(path)")
+            exit(4)
+        }
     case "-h", "--help", "help":
-        print("usage: lmux-hook [install|uninstall|status] [--codex|--agy] [--settings <path>] [--hook-path <path>] [--dry-run]")
+        print("usage: lmux-hook [install|uninstall|status|statusline|statusline-install|statusline-uninstall|statusline-status] [--codex|--agy] [--settings <path>] [--hook-path <path>] [--dry-run]")
+        print("statusline-install and statusline-status require an absolute --hook-path when supplied.")
         print("Claude Code install adds shell startup blocks and removes legacy lmux hooks from --settings (default ~/.claude/settings.json).")
     default:
         // Unknown args in hook context must still never break claude.

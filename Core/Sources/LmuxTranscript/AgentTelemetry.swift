@@ -42,6 +42,33 @@ public struct AgentTelemetrySnapshot: Sendable, Equatable {
     }
 }
 
+public struct RateLimitWindowSnapshot: Sendable, Equatable {
+    public var usedPercentage: Double?
+    public var resetsAt: Date?
+
+    public init(usedPercentage: Double?, resetsAt: Date? = nil) {
+        self.usedPercentage = usedPercentage
+        self.resetsAt = resetsAt
+    }
+
+    public func isExpired(at now: Date) -> Bool {
+        guard let resetsAt else { return false }
+        return resetsAt <= now
+    }
+}
+
+public struct AccountRateLimits: Sendable, Equatable {
+    public var fiveHour: RateLimitWindowSnapshot?
+    public var sevenDay: RateLimitWindowSnapshot?
+    public var updatedAt: Date
+
+    public init(fiveHour: RateLimitWindowSnapshot? = nil, sevenDay: RateLimitWindowSnapshot? = nil, updatedAt: Date = Date()) {
+        self.fiveHour = fiveHour
+        self.sevenDay = sevenDay
+        self.updatedAt = updatedAt
+    }
+}
+
 public enum ModelPricing: Sendable {
     public static let maxTokenCount = 1_000_000_000_000
 

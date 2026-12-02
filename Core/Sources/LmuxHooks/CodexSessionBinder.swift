@@ -15,26 +15,60 @@ public struct CodexSessionBinder: Sendable {
         public var pane: String
         public var at: Date
         public var claimedAt: Date?
-        public init(pane: String, at: Date, claimedAt: Date? = nil) {
+        /// A hook must have been sent and received after this pane's last clear.
+        public var clearedAt: Date?
+        public init(pane: String, at: Date, claimedAt: Date? = nil, clearedAt: Date? = nil) {
             self.pane = pane
             self.at = at
             self.claimedAt = claimedAt
+            self.clearedAt = clearedAt
         }
     }
 
     public struct Binding: Sendable {
         public var session: String
         public var pane: String
+        public var turnAt: Date
         /// When the session's turn started (the turn it claims in that pane).
         public var since: Date
         public var events: [HookEvent]
     }
 
+    fileprivate struct HookTime: Sendable {
+        let handledAt: Date
+        let sentAt: Date?
+        let receivedAt: Date?
+
+        init(_ event: HookEvent, at handledAt: Date) {
+            func date(_ nanos: UInt64?) -> Date? {
+                nanos.map { Date(timeIntervalSince1970: Double($0) / 1_000_000_000) }
+            }
+            self.handledAt = handledAt
+            sentAt = date(event.sentAtNanos)
+            receivedAt = date(event.receivedAtNanos)
+        }
+
+        var occurredAt: Date { sentAt ?? receivedAt ?? handledAt }
+
+        func isAfter(_ boundary: Date?) -> Bool {
+            guard let boundary else { return true }
+            return handledAt > boundary && occurredAt > boundary
+                && (receivedAt.map { $0 > boundary } ?? true)
+        }
+    }
+
+    public struct Pending: Sendable {
+        public let since: Date
+        public var events: [HookEvent] { hooks.map(\.event) }
+        fileprivate var latestStart: Date
+        fileprivate var hooks: [(event: HookEvent, time: HookTime)] = []
+    }
+
     /// Sessions waiting for their pane: when their turn started, and their events since.
-    public private(set) var pending: [String: (since: Date, events: [HookEvent])] = [:]
+    public private(set) var pending: [String: Pending] = [:]
     /// Every unbound session's turn starts lately, bound later or not: a pane that two of them
     /// could be is neither's, also after one of them was given up.
-    private var starts: [(session: String, at: Date)] = []
+    private var starts: [(session: String, time: HookTime)] = []
 
     public init(window: TimeInterval) { self.window = window }
 
@@ -43,19 +77,26 @@ public struct CodexSessionBinder: Sendable {
     @discardableResult
     public mutating func hold(_ e: HookEvent, at now: Date) -> Bool {
         guard let sid = e.sessionID, !sid.isEmpty, e.kind != .sessionEnd else { return false }
-        if e.kind == .sessionStart || e.kind == .userPromptSubmit {
-            starts.removeAll { now.timeIntervalSince($0.at) > 4 * window }
-            starts.append((sid, now))
-            if pending[sid] == nil { pending[sid] = (now, []) }
+        let time = HookTime(e, at: now)
+        if startsTurn(e) {
+            starts.removeAll { now.timeIntervalSince($0.time.handledAt) > 4 * window }
+            starts.append((sid, time))
+            if pending[sid] == nil { pending[sid] = Pending(since: now, latestStart: now) }
+            pending[sid]?.latestStart = now
         }
         guard pending[sid] != nil else { return false }
-        pending[sid]?.events.append(e)
+        var event = e
+        if event.receivedAtNanos == nil {
+            let nanos = now.timeIntervalSince1970 * 1_000_000_000
+            event.receivedAtNanos = UInt64(exactly: nanos.rounded(.towardZero))
+        }
+        pending[sid]?.hooks.append((event, time))
         return true
     }
 
     /// Whether a report of this turn could still get its text from a waiting session's hooks.
     public func waits(_ turn: Turn) -> Bool {
-        open(turn) && pending.values.contains { abs($0.since.timeIntervalSince(turn.at)) <= window }
+        open(turn) && pending.values.contains { matchingStart($0, turn: turn) != nil }
     }
 
     /// The waits that are over: each bound to its one pane, or given up (`unbound`, with how
@@ -67,25 +108,43 @@ public struct CodexSessionBinder: Sendable {
         let turns = turns.filter(open)
         var bound: [Binding] = [], unbound: [(session: String, panes: Int)] = [], next: Date?
         for (sid, p) in pending {
-            let panes = turns.filter { abs($0.at.timeIntervalSince(p.since)) <= window }
-            let over = panes.map(\.at).reduce(p.since, max).addingTimeInterval(window)
+            let matches = turns.compactMap { t in matchingStart(p, turn: t).map { (turn: t, start: $0) } }
+            let over = matches.map(\.turn.at).reduce(p.latestStart, max).addingTimeInterval(window)
             // (A timer set for `over` may fire a hair early.)
             guard now.addingTimeInterval(0.01) >= over else {
                 next = min(next ?? over, over)
                 continue
             }
             pending[sid] = nil
-            guard panes.count == 1, let t = panes.first,
-                  Set(starts.filter { abs($0.at.timeIntervalSince(t.at)) <= window }.map(\.session)) == [sid] else {
-                unbound.append((sid, panes.count))
+            guard matches.count == 1, let (t, start) = matches.first,
+                  Set(starts.filter { matchesTurn($0.time, turn: t) }.map(\.session)) == [sid] else {
+                unbound.append((sid, matches.count))
                 continue
             }
-            bound.append(Binding(session: sid, pane: t.pane, since: p.since, events: p.events))
+            // A hook delivered after the matched start may have been sent for an older turn.
+            let events = p.hooks[start...].filter {
+                $0.time.isAfter(t.clearedAt) && $0.time.occurredAt.timeIntervalSince(t.at) >= -window
+            }.map(\.event)
+            bound.append(Binding(session: sid, pane: t.pane, turnAt: t.at, since: p.hooks[start].time.occurredAt, events: events))
         }
         return (bound, unbound, next)
     }
 
     private func open(_ t: Turn) -> Bool {
-        t.claimedAt.map { abs($0.timeIntervalSince(t.at)) > window } ?? true
+        (t.clearedAt.map { t.at > $0 } ?? true)
+            && (t.claimedAt.map { abs($0.timeIntervalSince(t.at)) > window } ?? true)
+    }
+
+    private func startsTurn(_ event: HookEvent) -> Bool {
+        !event.isSubagent && (event.kind == .sessionStart || event.kind == .userPromptSubmit)
+    }
+
+    private func matchesTurn(_ time: HookTime, turn: Turn) -> Bool {
+        time.isAfter(turn.clearedAt) && abs(time.occurredAt.timeIntervalSince(turn.at)) <= window
+            && (time.receivedAt.map { abs($0.timeIntervalSince(turn.at)) <= window } ?? true)
+    }
+
+    private func matchingStart(_ p: Pending, turn: Turn) -> Int? {
+        p.hooks.firstIndex { startsTurn($0.event) && matchesTurn($0.time, turn: turn) }
     }
 }

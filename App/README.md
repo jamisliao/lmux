@@ -2,6 +2,8 @@
 
 The window surrounds a split tree of AppKit libghostty surfaces with a SwiftUI sidebar of workspaces, a unified 44pt glass titlebar, an optional Right Inspector (`即時預覽` / `變更 (Diff)` / `執行記錄` / `終端機`), and a 32pt full-width Window Footer. The Inspector starts one interactive account shell per workspace and gives it keyboard focus. Collapsing the Inspector returns its keyboard focus to the previously focused central pane while the shell keeps running. When the Inspector terminal holds focus, central pane notifications stay unread and incoming Ask requests wait in the Ask tab for manual selection.
 
+The Footer summarizes the current terminal tab. Open **執行記錄** to see the same tab’s activity, subagents, quota, context and tool history. Claude Code quota requires the optional **StatusLine bridge** in Settings. It keeps the existing Claude status line command. Codex weekly quota comes from the current session’s rollout when available.
+
 SwiftUI renders the chrome and Inspector panels. `WKWebView` powers both `.md` / `.html` / plain-text preview tabs (`PreviewView`, non-persistent data store) and the Right Inspector's Live Preview pane (`WorkspacePreviewCoordinator`). A spare WebKit process starts when the open menu pops up (no page, no network) so previews open fast.
 
 **Build from source**: `App/Frameworks/GhosttyKit.xcframework` links into `vendor/ghostty`, which a fresh
@@ -23,6 +25,7 @@ App/scripts/apptest.sh --quick   # main pass only (incl. preview checks); script
                                  #   + Core swift test before every git push
 App/scripts/apptest.sh --preview # Markdown/HTML/plain-text preview suite alone (preview-check, WKWebView checks, preview UI)
 App/scripts/apptest.sh --liquid-glass # Liquid Glass chrome, telemetry, workbench, and layout-restore checks
+App/scripts/apptest.sh --statusline   # Claude bridge, Agent HUD quota and mounted window checks
 App/scripts/apptest.sh --screenshots DIR   # + DIR/p1-*.png, DIR/p2-*.png, dark and light (offscreen render)
 App/scripts/apptest.sh --real-window [DIR] # CI ONLY (refuses unless GITHUB_ACTIONS=true): VISIBLE window driven by real
                                  #   CGEvents: window drag, traffic lights, titlebar buttons, divider/sidebar/window

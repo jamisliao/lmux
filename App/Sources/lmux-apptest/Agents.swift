@@ -198,7 +198,7 @@ func runAgents() async -> Int32 {
     c.programStatus(lp, report(.working))
     let agentGroup = lp.surface!.foregroundPID
     c.reporterExitGrace = 60  // (here its exit isn't acted on: the steps below are the last words)
-    let killedReporter = lastReporterReady && agentGroup > 0 && kill(-agentGroup, SIGKILL) == 0
+    let killedReporter = lastReporterReady && agentGroup > 0 && kill(agentGroup, SIGKILL) == 0
     let back = killedReporter ? await waitFor(5) {
         lp.surface!.foregroundPID != agentGroup && c.runningProcess(lp) == nil
     } : false

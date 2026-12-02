@@ -67,12 +67,24 @@ final class TranscriptCache: @unchecked Sendable {
         let bytesParsed: Int
         let fullReads: Int
         let telemetry: AgentTelemetrySnapshot
+        var weeklyQuota: CodexRollout.WeeklyQuotaReport?
+        var weeklyQuotaAmbiguityAt: Date?
+        var codexSessionID: String?
+        var codexQuotaRead: Int?
     }
 
     let queue = DispatchQueue(label: "lmux.transcripts", qos: .userInitiated)
     private var byPane: [String: TranscriptIndex] = [:]  // queue only
     /// Codex panes: their rollout reader (`CodexRollout`, same turn shape).
     private var codexByPane: [String: CodexRollout] = [:]  // queue only
+    private var claudeReads = 0
+    private var codexReads = 0
+
+    func readAttempts() async -> [Int] {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: [self.claudeReads, self.codexReads]) }
+        }
+    }
 
     private func index(_ pane: String, _ path: String) -> TranscriptIndex {
         if let i = byPane[pane], i.url.path == path { return i }
@@ -81,18 +93,22 @@ final class TranscriptCache: @unchecked Sendable {
         return i
     }
 
-    private func rollout(_ pane: String, _ path: String) -> CodexRollout {
-        if let r = codexByPane[pane], r.url.path == path { return r }
-        let r = CodexRollout(url: URL(fileURLWithPath: path))
+    private func rollout(_ pane: String, _ path: String, weeklyQuotaAfter: Date? = nil) -> CodexRollout {
+        if let r = codexByPane[pane], r.url.path == path,
+           weeklyQuotaAfter == nil || r.weeklyQuotaAfter == weeklyQuotaAfter { return r }
+        let r = CodexRollout(url: URL(fileURLWithPath: path), weeklyQuotaAfter: weeklyQuotaAfter)
         codexByPane[pane] = r
         return r
     }
 
     /// Bring the pane's index up to date with the file and return its turns.
-    func snapshot(pane: String, path: String, withCodexTitle: Bool = false) async -> Snapshot? {
-        if CodexRollout.isRollout(path) { return await codexSnapshot(pane: pane, path: path, withTitle: withCodexTitle) }
+    func snapshot(pane: String, path: String, withCodexTitle: Bool = false, weeklyQuotaAfter: Date? = nil) async -> Snapshot? {
+        if CodexRollout.isRollout(path) {
+            return await codexSnapshot(pane: pane, path: path, withTitle: withCodexTitle, weeklyQuotaAfter: weeklyQuotaAfter)
+        }
         return await withCheckedContinuation { c in
             queue.async {
+                self.claudeReads += 1
                 let idx = self.index(pane, path)
                 let stamp = FileStamp.of(path)
                 guard (try? autoreleasepool { try idx.update() }) != nil else { c.resume(returning: nil); return }
@@ -105,10 +121,11 @@ final class TranscriptCache: @unchecked Sendable {
 
     /// Codex: the rollout's turns, and Codex's own title for the session (the rollout's
     /// `thread_name_updated`, else `$CODEX_HOME/session_index.jsonl`, read from its end).
-    func codexSnapshot(pane: String, path: String, withTitle: Bool = false) async -> Snapshot? {
+    func codexSnapshot(pane: String, path: String, withTitle: Bool = false, weeklyQuotaAfter: Date? = nil) async -> Snapshot? {
         await withCheckedContinuation { c in
             queue.async {
-                let r = self.rollout(pane, path)
+                self.codexReads += 1
+                let r = self.rollout(pane, path, weeklyQuotaAfter: weeklyQuotaAfter)
                 let stamp = FileStamp.of(path)
                 guard (try? autoreleasepool { try r.update() }) != nil else { c.resume(returning: nil); return }
                 var title = r.threadName
@@ -117,7 +134,9 @@ final class TranscriptCache: @unchecked Sendable {
                 }
                 c.resume(returning: Snapshot(turns: r.turns, stamp: stamp, customTitle: nil, aiTitle: title,
                                              bytesParsed: r.bytesParsed, fullReads: r.fullReads,
-                                             telemetry: r.telemetry))
+                                             telemetry: r.telemetry, weeklyQuota: r.weeklyQuota,
+                                             weeklyQuotaAmbiguityAt: r.weeklyQuotaAmbiguityAt,
+                                             codexSessionID: r.meta.id, codexQuotaRead: self.codexReads))
             }
         }
     }
@@ -343,9 +362,10 @@ extension LmuxController {
         pane.hover.loading = true
         pane.hover.needsReload = false
         let telemetryGen = telemetryGeneration[pane.id, default: 0]
+        let quotaSince = pane.hudCodexQuotaSince
         Task { [weak self, weak pane] in
             guard let self, let pane else { return }
-            let snap = await self.transcripts.snapshot(pane: pane.id, path: path)
+            let snap = await self.transcripts.snapshot(pane: pane.id, path: path, weeklyQuotaAfter: quotaSince)
             pane.hover.loading = false
             if let snap { self.apply(snap, path: path, to: pane, telemetryGen: telemetryGen) }
             let queued = pane.hover.pendingThens
@@ -358,8 +378,10 @@ extension LmuxController {
         }
     }
 
-    private func apply(_ snap: TranscriptCache.Snapshot, path: String, to pane: Pane, telemetryGen: UInt64? = nil) {
+    func apply(_ snap: TranscriptCache.Snapshot, path: String, to pane: Pane, telemetryGen: UInt64? = nil) {
         guard pane.transcriptPath == path else { return }
+        let currentGeneration = telemetryGeneration[pane.id, default: 0]
+        guard telemetryGen == nil || currentGeneration == telemetryGen else { return }
         var turns = snap.turns
         // After a rewind: the turns Claude dropped, until its next prompt starts the new branch.
         if let gone = pane.rewoundFrom {
@@ -373,8 +395,13 @@ extension LmuxController {
         pane.hover.stamp = snap.stamp
         pane.hover.loadedPath = path
         transcriptReads[pane.id] = (snap.bytesParsed, snap.fullReads)
-        if telemetryGen == nil || telemetryGeneration[pane.id, default: 0] == telemetryGen {
+        if self.pane(id: pane.id) === pane {
             model.telemetryStore?.recordSnapshot(snap.telemetry, for: pane.id)
+            if let sessionID = snap.codexSessionID, let read = snap.codexQuotaRead {
+                let ambiguous = snap.weeklyQuotaAmbiguityAt.map { $0 > pane.hudCodexQuotaSince } == true
+                model.telemetryStore?.recordCodexQuota(snap.weeklyQuota, sessionID: sessionID, read: read, ambiguous: ambiguous,
+                                                        for: pane, generation: currentGeneration)
+            }
         }
     }
 
@@ -382,7 +409,7 @@ extension LmuxController {
     func loadTurns(_ pane: Pane) async -> [TranscriptIndex.Turn] {
         guard pane.agentKind != .agy, let path = pane.transcriptPath else { return [] }
         let telemetryGen = telemetryGeneration[pane.id, default: 0]
-        if let snap = await transcripts.snapshot(pane: pane.id, path: path) {
+        if let snap = await transcripts.snapshot(pane: pane.id, path: path, weeklyQuotaAfter: pane.hudCodexQuotaSince) {
             apply(snap, path: path, to: pane, telemetryGen: telemetryGen)
         }
         return pane.hover.turns

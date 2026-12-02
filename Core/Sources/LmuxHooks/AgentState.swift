@@ -74,6 +74,11 @@ public struct AgentTransition: Sendable, Equatable {
 public struct PaneAgent: Sendable, Equatable {
     public private(set) var state: AgentState = .idle
     public private(set) var activeSubagents: Set<String> = []
+    private var subagentActivity = SubagentActivities()
+    public var subagentActivities: [SubagentActivity] { subagentActivity.activities }
+    public var runningSubagentCountForHUD: Int {
+        subagentActivity.isTracking ? subagentActivity.runningCount : activeSubagents.count
+    }
     /// The main agent is paused for background subagents: its last Stop listed some, and no prompt
     /// (usually one of them reporting back) has come since.
     public private(set) var awaitingBackgroundSubagents = false
@@ -96,6 +101,11 @@ public struct PaneAgent: Sendable, Equatable {
 
     public mutating func recordToolEvent(_ event: HookEvent) {
         toolStream.record(event)
+        subagentActivity.record(event)
+    }
+
+    public mutating func recordSubagentUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?) {
+        subagentActivity.recordUsage(sessionID: sessionID, id: id, inputTokens: inputTokens, outputTokens: outputTokens)
     }
 
     public mutating func resetToolStream() {
@@ -111,7 +121,7 @@ public struct PaneAgent: Sendable, Equatable {
 
     @discardableResult
     public mutating func handle(_ e: HookEvent, focused: Bool) -> AgentTransition {
-        toolStream.record(e)
+        recordToolEvent(e)
         let from = state
         var alert: AgentAlert?
         let agent = e.agentID ?? ""
@@ -152,7 +162,10 @@ public struct PaneAgent: Sendable, Equatable {
         switch e.kind {
         case .sessionStart:
             // Auto-compact fires SessionStart(source: compact) mid-turn; keep state.
-            if e.source != "compact" { reset() }
+            if e.source != "compact" {
+                // With a session ID, the tracker already checked the child timestamps.
+                reset(finishSubagents: e.sessionID?.isEmpty ?? true)
+            }
         case .sessionEnd:
             reset()
         case .preInvocation:
@@ -214,6 +227,7 @@ public struct PaneAgent: Sendable, Equatable {
                     state = .done
                     // Claude Code sends it only once no background agent runs: a pause is over too.
                     awaitingBackgroundSubagents = false
+                    subagentActivity.finishRunning()
                     alert = .done(lastMessage: nil)
                 }
             case "quota_auto_resume_fired":
@@ -330,6 +344,7 @@ public struct PaneAgent: Sendable, Equatable {
             toolStream.finalizeRunning(as: .succeeded)
             blockingAgent = nil
             activeSubagents.removeAll()
+            subagentActivity.finishRunning()
             if state != .done {
                 state = .done
                 alert = .done(lastMessage: lastMessage)
@@ -346,6 +361,7 @@ public struct PaneAgent: Sendable, Equatable {
             alert = .failed(errorType: nil)
         case .clear:
             reset()
+            subagentActivity = SubagentActivities()
         }
         return AgentTransition(from: from, to: state, alert: alert, notify: focused ? nil : alert)
     }
@@ -367,17 +383,19 @@ public struct PaneAgent: Sendable, Equatable {
     /// Claude Code's turn was stopped with Esc / Ctrl+C: it sends no hook then, the app sees the
     /// interrupt marker in the transcript instead. Same as Codex's Interrupt: idle, no alert.
     @discardableResult
-    public mutating func userInterrupted() -> AgentTransition {
+    public mutating func userInterrupted(confirmedActiveTurn: Bool = false) -> AgentTransition {
         let from = state
         stateBeforeCompaction = nil
         // Paused, Claude sits at its prompt: the key stops none of the background subagents.
         if awaitingBackgroundSubagents { return AgentTransition(from: from, to: state, alert: nil, notify: nil) }
         switch state {
-        case .running, .needsInput:
+        case .idle where !confirmedActiveTurn:
+            break
+        case .done:
+            break
+        case .running, .needsInput, .idle:
             toolStream.finalizeRunning(as: .interrupted)
             clearSessionState()
-        case .idle, .done:
-            break
         }
         return AgentTransition(from: from, to: state, alert: nil, notify: nil)
     }
@@ -401,16 +419,17 @@ public struct PaneAgent: Sendable, Equatable {
         usageLimitZone = nil
     }
 
-    private mutating func reset() {
-        clearSessionState()
+    private mutating func reset(finishSubagents: Bool = true) {
+        clearSessionState(finishSubagents: finishSubagents)
         toolStream = ToolCallStream()
     }
 
-    private mutating func clearSessionState() {
+    private mutating func clearSessionState(finishSubagents: Bool = true) {
         state = .idle
         blockingAgent = nil
         stateBeforeCompaction = nil
         activeSubagents.removeAll()
+        if finishSubagents { subagentActivity.finishRunning() }
         awaitingBackgroundSubagents = false
         clearUsageLimit()
     }

@@ -26,6 +26,7 @@ public final class GitDiffService {
     private var currentGeneration: UInt64 = 0
     @ObservationIgnored
     private var activeProcess: Process?
+    @ObservationIgnored private(set) var processLaunchCount = 0
     @ObservationIgnored
     private var emptyTreeByRoot: [String: String] = [:]
     @ObservationIgnored
@@ -862,6 +863,7 @@ public final class GitDiffService {
                         if p.isRunning { p.terminate() }
                         return
                     }
+                    self.processLaunchCount += 1
                     if self.currentGeneration == gen {
                         self.activeProcess = p
                     } else if p.isRunning {

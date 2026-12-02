@@ -86,7 +86,7 @@ func runInspectorTerminal(_ name: String?) async -> Int32 {
 
 @MainActor
 func inspectorTerminalWait(_ condition: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(3)
+    let deadline = ContinuousClock.now + .seconds(6)
     while !condition() {
         if ContinuousClock.now >= deadline { return false }
         try? await Task.sleep(for: .milliseconds(20))

@@ -1625,10 +1625,19 @@ func rewindChecks(_ r: Report, _ c: LmuxController, _ w: NSWindow, fx: URL) asyn
 
     // Claude working (the spinner line says so, no hook said so): Esc first, then the menu once it's idle.
     let r10 = await rewindPane("10", prompts: ["alpha", "beta"], ["working": "spinner"])
+    hookEvent(c, r10.pane, "UserPromptSubmit", session: r10.pane.claudeSessionID ?? "rw-10", ["prompt": "beta"])
+    hookEvent(c, r10.pane, "PermissionRequest", session: r10.pane.claudeSessionID ?? "rw-10", ["tool_name": "Bash"])
+    c.userTyped(r10.pane)
+    let r10Started = r10.pane.agent.state == .idle && r10.pane.hudActivityStartedAt != nil
+        && r10.pane.hudActivityEndedAt == nil
     let o10 = await c.rewind(r10.pane, turnUuid: "rw-10-u1", mode: .remove)
+    let r10Stopped = r10.pane.hudActivityEndedAt != nil
+        && !(c.model.telemetryStore?.display(for: r10.pane).isTimingActivity ?? true)
     r.check("working (spinner above the input): Esc stops it first, then Esc Esc opens the menu",
             o10 == .done && keys(r10.log).prefix(3) == ["esc", "esc", "esc"] && acts(r10.log).first == "interrupt"
-            && acts(r10.log).contains("restore conversation 1"), keys(r10.log).joined(separator: " ") + " | " + acts(r10.log).joined(separator: "; "))
+            && acts(r10.log).contains("restore conversation 1") && r10Started && r10Stopped,
+            keys(r10.log).joined(separator: " ") + " | " + acts(r10.log).joined(separator: "; ")
+            + " | started=\(r10Started) stopped=\(r10Stopped)")
     // …and that Esc makes Claude take an answerless last turn back: for the last turn that's the rewind.
     let r11 = await rewindPane("11", prompts: ["alpha", "beta"], ["working": "footer", "takeback": true])
     let o11 = await c.rewind(r11.pane, turnUuid: "rw-11-u2", mode: .edit)

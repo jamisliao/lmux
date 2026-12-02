@@ -462,6 +462,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         updatePulseMotion()
         updateAttention()  // (seen again: the selected row is being looked at)
         let shown = windowShown
+        root?.hudClock.setWindowVisible(shown)
         for ws in model.workspaces {
             // Zoomed: the other panes are out of the window and stay occluded.
             for p in ws.panes {
@@ -988,6 +989,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         pendingInspectorTerminalFocus = tab == .terminal ? model.selected?.inspectorTerminal : nil
         let wasPreview = model.inspectorTab == .preview
         let wasAsk = model.inspectorTab == .ask
+        let wasTrace = model.showsHUDTrace
         if tab != .ask {
             model.lastNonAskInspectorTab = tab
             model.inspectorAutoOpenedByAsk = false
@@ -1004,6 +1006,10 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         }
         if (wasPreview || wasAsk) && tab != .preview {
             clearInspectorTextFocusIfNeeded()
+            focusCurrent()
+        }
+        if wasTrace && !model.showsHUDTrace, let view = window.firstResponder as? NSView,
+           view.isDescendant(of: root.rightInspectorHost) {
             focusCurrent()
         }
     }
@@ -1317,6 +1323,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     func ensureFocus() {
         guard let ws = model.selected, let pane = ws.focusedPane else { return }
         let fr = window.firstResponder
+        if model.showsHUDTrace, let host = root?.rightInspectorHost, !host.isHidden,
+           let view = fr as? NSView, view.isDescendant(of: host) { return }
         if fr is NSText {
             if let v = fr as? NSView, let host = root?.rightInspectorHost, v.isDescendant(of: host) {
                 let askActive = model.inspectorVisible

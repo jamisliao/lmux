@@ -48,6 +48,7 @@ Esc (observed with the real CLI, fixtures in `Tests/LmuxTranscriptTests/Fixtures
   running tool gets a "User rejected tool use" `tool_result`) and ends with a `user` entry
   `[Request interrupted by user]` (`… for tool use]`). No Stop hook is sent, so lmux reads
   that marker (`TranscriptIndex.Turn.interrupted`) to know Claude stopped.
+  `interruptOffset` gives its byte position so a consumer can require evidence appended after an input event.
 - before any reply text (also while thinking): Claude puts the prompt back into the input
   box; the prompt entry stays in the chain with no reply and no marker.
 - an image prompt is `[text, image]` in these captures (`[Image #1] …` text); the image block
@@ -93,3 +94,11 @@ incrementally alongside turn indexing:
   `info.last_token_usage.{input_tokens, cached_input_tokens, output_tokens}`). Explicit
   `model_context_window` overrides heuristic defaults from `ModelPricing` until a different
   model is reported.
+- **Codex weekly quota** comes from `token_count.payload.rate_limits` even if `info` is absent.
+  The parser identifies a seven-day window by `window_minutes: 10080` and preserves its
+  `limit_id`, event timestamp and byte position. A rollout identifies the session. Sharing
+  across sessions requires a separate verified account and group association.
+- **Claude Code child JSONL**: on an attributable `SubagentStop`, `ClaudeSubagentTranscript`
+  reads the matching `subagents/agent-<id>.jsonl`. Assistant rows must carry the expected
+  `sessionId` and `agentId`. Input and output counts are summed independently from each
+  distinct `message.id`. A missing field remains unknown.

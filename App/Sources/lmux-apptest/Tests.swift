@@ -840,6 +840,24 @@ func runMain() async -> Int32 {
     await runP2(r, c, w)
     await forkChecks(r, c)
 
+    r.section = "StatusLine bridge"
+    let tmp = URL(fileURLWithPath: env["LMUX_STATE_DIR"]!).appendingPathComponent("statusline/settings.json")
+    do {
+        try FileManager.default.createDirectory(at: tmp.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let hookBin = paths.hookBinary ?? "/x/lmux-hook"
+        let originalStatusLine = #"{"statusLine":{"type":"command","command":"echo original"}}"#
+        let editedStatusLine = #"{"statusLine":{"type":"command","command":"echo replacement"}}"#
+        try Data(originalStatusLine.utf8).write(to: tmp)
+        let statusLinePreview = try HooksSetup.planStatusLineInstall(settingsPath: tmp.path, hookBinary: hookBin)
+        try Data(editedStatusLine.utf8).write(to: tmp)
+        let statusLineError = c.applyHooksChange(statusLinePreview, statusLine: true)
+        r.check("changing the statusLine command while the preview is open requires fresh consent",
+                (statusLineError as? HookInstaller.InstallError) == .changedSincePlanned(tmp.path)
+                    && (try? String(contentsOf: tmp, encoding: .utf8)) == editedStatusLine)
+    } catch {
+        r.check("StatusLine installer", false, "\(error)")
+    }
+
     // ---------------------------------------------------------- persistence
     r.section = "persistence"
     // Leave a known layout: workspace 2 split with a custom title and a Claude session.

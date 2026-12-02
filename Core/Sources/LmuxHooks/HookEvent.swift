@@ -68,6 +68,8 @@ public struct HookEvent: Sendable, Equatable {
     /// Present when the hook fired inside a subagent (common field) and on SubagentStart/Stop.
     public var agentID: String?
     public var agentType: String?
+    /// Claude SubagentStop supplies the child's transcript separately from the parent transcript.
+    public var subagentTranscriptPath: String?
     public var notificationType: String?
     public var message: String?
     public var toolName: String?
@@ -146,6 +148,7 @@ public struct HookEvent: Sendable, Equatable {
         cwd = s("cwd")
         agentID = s("agent_id")
         agentType = s("agent_type")
+        if kind == .subagentStop { subagentTranscriptPath = s("agent_transcript_path") }
         notificationType = s("notification_type")
         message = s("message")
         toolName = s("tool_name") ?? (toolCall?["name"] as? String)
@@ -296,6 +299,10 @@ public struct HookEvent: Sendable, Equatable {
     public static func parse(line: Data) throws -> HookEvent {
         guard let obj = try? JSONSerialization.jsonObject(with: line),
               let dict = obj as? [String: Any] else { throw ParseError.notJSONObject }
+        return try parse(envelope: dict)
+    }
+
+    static func parse(envelope dict: [String: Any]) throws -> HookEvent {
         guard let pane = dict["pane"] as? String, !pane.isEmpty else { throw ParseError.missingPane }
         guard let hook = dict["hook"] as? [String: Any] else { throw ParseError.missingHook }
         let envelopeEvent = (dict["event"] as? String).flatMap { $0.isEmpty ? nil : $0 }

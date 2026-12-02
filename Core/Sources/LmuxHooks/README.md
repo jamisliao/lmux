@@ -29,3 +29,13 @@
 - Outside lmux (`LMUX_PANE_ID` unset or binary missing), installed shell commands output JSON directly without launching `lmux-hook`.
 - Inside lmux, `exec lmux-hook agy <Event>` replaces `sh` so `getppid()` resolves directly to `agy`.
 - `PreToolUse` and `Stop` always emit `{"decision":"allow"}\n` (neutral pass-through / allow-stop per Antigravity's required `decision` schema, never `"auto_approve"`). All other Antigravity events (`SessionStart`, `PreInvocation`, `PostInvocation`, `PostToolUse`) emit `{}\n`.
+
+## Claude Code status line
+
+The optional status line bridge is installed separately from Claude lifecycle hooks. Settings offers a preview before writing Claude's settings file. The CLI equivalents are `lmux-hook statusline-status`, `lmux-hook statusline-install`, and `lmux-hook statusline-uninstall`. Install and uninstall accept `--settings <path>` and `--dry-run`.
+
+The bridge preserves the configured status line command's stdin and output while sending a bounded telemetry envelope to lmux. The App accepts the envelope only for its authenticated Claude pane and current session binding.
+
+## Subagent activity
+
+`PaneAgent.subagentActivities` keeps active child records and a limited number of recent completions within the parent session. Activity can still be known when a start or end time is missing. Claude's `SubagentStop` reports `agent_transcript_path` separately from the parent transcript. Usage is optional and can be recorded for the matching child after reading its attributable transcript.
