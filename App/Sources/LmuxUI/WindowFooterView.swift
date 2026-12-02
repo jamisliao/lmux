@@ -247,13 +247,16 @@ public struct WindowFooterView: View {
     }
 
     static func visibleFields(at width: CGFloat, presentation: FooterPresentation) -> [Field] {
-        // Reserve space for the session, status and trailing controls before showing metrics.
+        // Keep the session, status and reported quotas visible before fitting secondary details.
         var remaining = width - (presentation.sessionName == nil ? 148 : 318)
         var fields: [Field] = presentation.sessionName == nil ? [.status] : [.session, .status]
+        if presentation.quotaText != nil {
+            fields.append(.quota)
+            remaining -= 226
+        }
         let optionalFields: [(Field, Bool, CGFloat)] = [
             (.model, presentation.modelText != "—", 124),
             (.context, presentation.contextRatio != nil, 86),
-            (.quota, presentation.quotaText != nil, 226),
             (.elapsed, presentation.elapsedText != nil, 58),
             (.subagents, (presentation.runningSubagentCount ?? 0) > 0, 38),
             (.git, presentation.gitAddedText != nil, 108)
