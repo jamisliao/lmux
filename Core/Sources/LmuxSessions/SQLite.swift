@@ -96,7 +96,6 @@ final class Statement {
             case nil: rc = sqlite3_bind_null(stmt, idx)
             case let s as String: rc = sqlite3_bind_text(stmt, idx, s, -1, Self.transient)
             case let n as Int: rc = sqlite3_bind_int64(stmt, idx, Int64(n))
-            case let n as Int64: rc = sqlite3_bind_int64(stmt, idx, n)
             case let b as Bool: rc = sqlite3_bind_int64(stmt, idx, b ? 1 : 0)
             case let d as Double: rc = sqlite3_bind_double(stmt, idx, d)
             case let d as Data:
