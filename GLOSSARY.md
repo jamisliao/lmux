@@ -158,7 +158,7 @@ _Avoid_: rc snippet、shell integration（Ghostty 的 shell integration 是另�
 _Avoid_: 正式介面、mockup 網頁、preview 頁面
 
 **右側 Inspector**:
-視窗右側可收合與調寬（`⌥⌘B`）的輔助面板，提供「即時預覽」、「變更 (Diff)」、「執行記錄」與「終端機」分頁（最早見於 **UI 原型**，現已實作於正式 macOS App）。
+視窗右側可收合與調寬（`⌥⌘B`）的輔助面板，提供「即時預覽」、「變更 (Diff)」、「執行記錄」、「文件」與「終端機」分頁（最早見於 **UI 原型**，現已實作於正式 macOS App）。
 _Avoid_: 右側欄、預覽面板、預覽 tab
 
 **Inspector 終端機**:
@@ -167,6 +167,15 @@ _Avoid_: 右側欄、預覽面板、預覽 tab
 **底部狀態列**（原型稱 **視窗底部狀態列**）:
 橫跨視窗最底部的常駐狀態列，用來顯示目前 agent、工具活動、context 負載與 Git 變更並快速展開 **右側 Inspector**（現已實作於正式 macOS App）。
 _Avoid_: 底部 bar（這是指左側 **通知 bar**）、footer、狀態 bar
+
+**底部玻璃膠囊**:
+暗色工作台中置於中央終端機下方、**底部狀態列**上方的三個圖示捷徑。依序為 **待確認指令**、**Inspector 終端機**、**Session 文件**。
+
+**待確認指令**:
+Claude Code 在助理回覆中交給使用者執行的完整指令。標記為 `lmux-command` 的區塊可直接辨識。舊回覆依交接語句推斷出的文字稱為**指令候選**，仍要核對原文。
+
+**Session 文件**:
+目前 agent session 在其 **終端機 tab** 內新建或修改且仍存在的 Markdown／HTML 檔案，依最近變動排列，可在 **右側 Inspector** 的即時預覽分頁開啟。
 
 ## Relationships
 
