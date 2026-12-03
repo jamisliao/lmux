@@ -156,8 +156,9 @@ public final class Pane: Identifiable {
     var hudCodexQuotaSince = Date()
     /// An explicit clear or auth report invalidates quota even if a delayed binder proves an earlier start.
     @ObservationIgnored var hudCodexQuotaInvalidatedAt = Date.distantPast
-    enum HUDChildReadState { case loading, loaded }
+    enum HUDChildReadState: Equatable { case loading(token: UInt64, final: Bool), loaded }
     @ObservationIgnored var hudChildReads: [String: HUDChildReadState] = [:]
+    @ObservationIgnored var hudChildReadToken: UInt64 = 0
     /// Last main-agent tool name while running.
     public var lastTool: String?
     /// Detail text of the last alert (permission message, last reply, error).

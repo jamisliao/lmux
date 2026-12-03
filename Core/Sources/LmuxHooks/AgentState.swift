@@ -76,6 +76,8 @@ public struct PaneAgent: Sendable, Equatable {
     public private(set) var activeSubagents: Set<String> = []
     private var subagentActivity = SubagentActivities()
     public var subagentActivities: [SubagentActivity] { subagentActivity.activities }
+    public func hasSubagent(_ id: String) -> Bool { subagentActivity.hasTracked(id) }
+    public func isSubagentRunning(_ id: String) -> Bool { subagentActivity.isRunning(id) }
     public func hasSubagentCompletion(_ id: String) -> Bool { subagentActivity.hasCompletion(id) }
     public var runningSubagentCountForHUD: Int {
         subagentActivity.isTracking ? subagentActivity.runningCount : activeSubagents.count

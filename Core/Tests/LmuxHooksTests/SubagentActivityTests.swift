@@ -233,4 +233,45 @@ import Testing
         #expect(agent.subagentActivities.first?.isRunning == false)
         #expect(agent.subagentActivities.first?.endedAt == nil)
     }
+
+    @Test func runningSubagentRecordsLiveUsageWithoutFreezingDuration() throws {
+        var agent = PaneAgent()
+        agent.handle(try event("SessionStart", at: 1), focused: false)
+        agent.handle(try event("SubagentStart", at: 2, id: "live"), focused: false)
+        agent.recordSubagentUsage(sessionID: "parent", id: "live", inputTokens: 12, outputTokens: 34,
+                                  observedStart: Date(timeIntervalSince1970: 1),
+                                  observedEnd: Date(timeIntervalSince1970: 4))
+        let mid = try #require(agent.subagentActivities.first { $0.id == "live" })
+        #expect(mid.isRunning)
+        #expect(mid.endedAt == nil)
+        #expect(mid.startedAt == Date(timeIntervalSince1970: 2))
+        #expect(!mid.timingFromTranscript)
+        #expect(mid.inputTokens == 12 && mid.outputTokens == 34)
+        #expect(mid.elapsed(at: Date(timeIntervalSince1970: 8)) == 6)
+
+        agent.handle(try event("SubagentStop", at: 10, id: "live"), focused: false)
+        agent.recordSubagentUsage(sessionID: "parent", id: "live", inputTokens: 20, outputTokens: 55)
+        let done = try #require(agent.subagentActivities.first { $0.id == "live" })
+        #expect(!done.isRunning)
+        #expect(done.inputTokens == 20 && done.outputTokens == 55)
+        #expect(done.elapsed(at: Date(timeIntervalSince1970: 30)) == 8)
+    }
+
+    @Test func runningSubagentFromBackgroundListAdoptsTranscriptMetadataUntilStartArrives() throws {
+        var agent = PaneAgent()
+        agent.handle(try event("SessionStart", at: 1), focused: false)
+        agent.handle(try event("Stop", at: 5, running: ["bg"]), focused: false)
+        agent.recordSubagentUsage(sessionID: "parent", id: "bg", inputTokens: 4, outputTokens: 9,
+                                  observedStart: Date(timeIntervalSince1970: 3),
+                                  observedEnd: Date(timeIntervalSince1970: 4), agentType: "general-purpose")
+        let inferred = try #require(agent.subagentActivities.first { $0.id == "bg" })
+        #expect(inferred.isRunning && inferred.name == "general-purpose")
+        #expect(inferred.startedAt == Date(timeIntervalSince1970: 3) && inferred.endedAt == nil)
+        #expect(inferred.timingFromTranscript)
+        #expect(inferred.inputTokens == 4 && inferred.outputTokens == 9)
+
+        agent.handle(try event("SubagentStart", at: 2, id: "bg"), focused: false)
+        let exact = try #require(agent.subagentActivities.first { $0.id == "bg" })
+        #expect(exact.isRunning && exact.startedAt == Date(timeIntervalSince1970: 2) && !exact.timingFromTranscript)
+    }
 }

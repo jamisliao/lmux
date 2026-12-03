@@ -362,7 +362,8 @@ extension LmuxController {
             if agent.usageLimitResets != pane.agent.usageLimitResets { pane.usageLimitDeadline = nil }
             pane.agent = agent
         }
-        if e.kind == .subagentStop || (e.kind == .stop && !e.isSubagent) {
+        if e.kind == .subagentStop || (e.kind == .stop && !e.isSubagent)
+            || (e.isSubagent && [.preToolUse, .postToolUse, .postToolUseFailure, .permissionRequest].contains(e.kind)) {
             loadHUDChildUsage(pane, event: e, parentPath: parentTranscript)
         }
         // Background tool activity updates the sidebar through observed fields. The existing

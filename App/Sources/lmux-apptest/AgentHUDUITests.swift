@@ -378,6 +378,37 @@ func checkHUDChildTranscript(_ report: Report, controller c: LmuxController) asy
         }
         report.check("unpaired Claude stops stay out of the Inspector unless a child transcript confirms attribution",
                      verified && !store.display(for: pane).subagentActivities.contains { $0.id == "internal-stop" })
+
+        let liveChild = folder.appendingPathComponent("agent-live.jsonl")
+        let liveTurn1 = #"{"type":"assistant","sessionId":"hud-parent","agentId":"live","message":{"id":"live-1","model":"fixture","usage":{"input_tokens":5,"output_tokens":13}}}"#
+        try Data((liveTurn1 + "\n").utf8).write(to: liveChild)
+        try hook("SubagentStart", childID: "live")
+        try hook("PreToolUse", childID: "live")
+        let liveFirst = await waitFor(2) {
+            let row = store.display(for: pane).subagentActivities.first { $0.id == "live" }
+            return row?.isRunning == true && row?.inputTokens == 5 && row?.outputTokens == 13
+        }
+        let liveTurn2 = #"{"type":"assistant","sessionId":"hud-parent","agentId":"live","message":{"id":"live-2","model":"fixture","usage":{"input_tokens":7,"output_tokens":21}}}"#
+        try Data(([liveTurn1, liveTurn2].joined(separator: "\n") + "\n").utf8).write(to: liveChild)
+        try hook("PostToolUse", childID: "live")
+        let liveUpdated = await waitFor(2) {
+            let row = store.display(for: pane).subagentActivities.first { $0.id == "live" }
+            return row?.isRunning == true && row?.inputTokens == 12 && row?.outputTokens == 34
+        }
+        let liveGate = DispatchSemaphore(value: 0)
+        c.transcripts.queue.async { liveGate.wait() }
+        try hook("PreToolUse", childID: "live")
+        let liveTurn3 = #"{"type":"assistant","sessionId":"hud-parent","agentId":"live","message":{"id":"live-3","model":"fixture","usage":{"input_tokens":3,"output_tokens":6}}}"#
+        try Data(([liveTurn1, liveTurn2, liveTurn3].joined(separator: "\n") + "\n").utf8).write(to: liveChild)
+        try hook("SubagentStop", childID: "live", childPath: liveChild.path)
+        liveGate.signal()
+        let liveFinal = await waitFor(2) {
+            let row = store.display(for: pane).subagentActivities.first { $0.id == "live" }
+            return row?.isRunning == false && row?.inputTokens == 15 && row?.outputTokens == 40
+        }
+        report.check("running Claude subagent refreshes token usage on tool hooks and SubagentStop supersedes in-flight live reads",
+                     liveFirst && liveUpdated && liveFinal,
+                     "first=\(liveFirst) updated=\(liveUpdated) final=\(liveFinal)")
         let beforeClear = Date().addingTimeInterval(-1)
         c.clearStatus(pane)
         try hook("SubagentStart", childID: "sent-before-clear", sentAt: beforeClear)

@@ -101,19 +101,37 @@ extension LmuxController {
               let session = event.sessionID, session == pane.claudeSessionID,
               let parentPath, pane.transcriptPath == parentPath,
               event.transcriptPath == nil || event.transcriptPath == parentPath else { return }
-        pane.hudChildReads = pane.hudChildReads.filter { pane.agent.hasSubagentCompletion($0.key) }
-        if event.kind == .subagentStop, let id = event.agentID, pane.agent.hasSubagentCompletion(id),
-           pane.hudChildReads[id] == nil {
-            readHUDChildUsage(pane, parentPath: parentPath, session: session, id: id, child: event.subagentTranscriptPath)
+        pane.hudChildReads = pane.hudChildReads.filter { pane.agent.hasSubagent($0.key) }
+        if event.kind == .subagentStop, let id = event.agentID, pane.agent.hasSubagentCompletion(id) {
+            readHUDChildUsage(pane, parentPath: parentPath, session: session, id: id,
+                              child: event.subagentTranscriptPath, final: true)
         } else if event.kind == .stop && !event.isSubagent {
-            for activity in pane.agent.subagentActivities where !activity.isRunning && pane.hudChildReads[activity.id] == nil {
-                readHUDChildUsage(pane, parentPath: parentPath, session: session, id: activity.id, child: nil)
+            for activity in pane.agent.subagentActivities {
+                readHUDChildUsage(pane, parentPath: parentPath, session: session, id: activity.id,
+                                  child: nil, final: !activity.isRunning)
             }
+        } else if event.isSubagent, let id = event.agentID, pane.agent.isSubagentRunning(id),
+                  [.preToolUse, .postToolUse, .postToolUseFailure, .permissionRequest].contains(event.kind) {
+            readHUDChildUsage(pane, parentPath: parentPath, session: session, id: id,
+                              child: nil, final: false)
         }
     }
 
-    private func readHUDChildUsage(_ pane: Pane, parentPath: String, session: String, id: String, child: String?) {
-        pane.hudChildReads[id] = .loading
+    private func readHUDChildUsage(_ pane: Pane, parentPath: String, session: String, id: String,
+                                   child: String?, final: Bool) {
+        switch pane.hudChildReads[id] {
+        case .loaded:
+            return
+        case .loading(_, final: true):
+            return
+        case .loading(_, final: false):
+            guard final else { return }
+        case nil:
+            break
+        }
+        pane.hudChildReadToken &+= 1
+        let token = pane.hudChildReadToken
+        pane.hudChildReads[id] = .loading(token: token, final: final)
         let generation = telemetryGeneration[pane.id, default: 0]
         let queue = transcripts.queue
         Task { [weak self, weak pane] in
@@ -126,13 +144,18 @@ extension LmuxController {
             }
             guard let self, let pane, self.pane(id: pane.id) === pane,
                   pane.agentKind == .claude, pane.claudeSessionID == session,
-                  pane.transcriptPath == parentPath, self.telemetryGeneration[pane.id, default: 0] == generation
+                  pane.transcriptPath == parentPath, self.telemetryGeneration[pane.id, default: 0] == generation,
+                  pane.hudChildReads[id] == .loading(token: token, final: final)
             else { return }
             guard let usage else {
-                if pane.hudChildReads[id] == .loading { pane.hudChildReads.removeValue(forKey: id) }
+                pane.hudChildReads.removeValue(forKey: id)
                 return
             }
-            pane.hudChildReads[id] = .loaded
+            if final {
+                pane.hudChildReads[id] = .loaded
+            } else {
+                pane.hudChildReads.removeValue(forKey: id)
+            }
             pane.agent.recordSubagentUsage(sessionID: session, id: id, inputTokens: usage.inputTokens,
                                            outputTokens: usage.outputTokens, observedStart: usage.observedStart,
                                            observedEnd: usage.observedEnd, agentType: usage.agentType)

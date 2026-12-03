@@ -114,13 +114,28 @@ struct SubagentActivities: Sendable, Equatable {
         unpairedStops[id] != nil || entries[id]?.activity.isRunning == false
     }
 
+    func hasTracked(_ id: String) -> Bool {
+        entries[id] != nil || unpairedStops[id] != nil
+    }
+
+    func isRunning(_ id: String) -> Bool {
+        entries[id]?.activity.isRunning == true
+    }
+
     mutating func recordUsage(sessionID: String, id: String, inputTokens: Int?, outputTokens: Int?,
                               observedStart: Date?, observedEnd: Date?, agentType: String?) {
-        guard sessionID == self.sessionID, var entry = entries[id] ?? unpairedStops[id],
-              !entry.activity.isRunning else { return }
+        guard sessionID == self.sessionID, var entry = entries[id] ?? unpairedStops[id] else { return }
         if let inputTokens, inputTokens >= 0 { entry.activity.inputTokens = inputTokens }
         if let outputTokens, outputTokens >= 0 { entry.activity.outputTokens = outputTokens }
         if entry.activity.name == id, let agentType { entry.activity.name = agentType }
+        if entry.activity.isRunning {
+            if entry.activity.startedAt == nil, let observedStart {
+                entry.activity.startedAt = observedStart
+                entry.activity.timingFromTranscript = true
+            }
+            entries[id] = entry
+            return
+        }
         let start = entry.activity.startedAt ?? observedStart
         let end = entry.activity.endedAt ?? observedEnd
         if let start, let end, end >= start {
@@ -150,7 +165,7 @@ struct SubagentActivities: Sendable, Equatable {
             if entry.start == nil, let sent {
                 entry.start = sent
                 entry.activity.startedAt = Self.date(sent)
-                if entry.hasExactFinish { entry.activity.timingFromTranscript = false }
+                if entry.activity.isRunning || entry.hasExactFinish { entry.activity.timingFromTranscript = false }
             }
             if let name, !name.isEmpty { entry.activity.name = name }
             if unpairedStops[id] != nil {
