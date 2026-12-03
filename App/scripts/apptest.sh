@@ -12,6 +12,9 @@
 #   App/scripts/apptest.sh --preview        only the preview suite (preview-check, preview-webkit-check, --preview, --preview-restore)
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
 #   App/scripts/apptest.sh --agents         only the OSC 7501 agent status, wait and list suite
+#   App/scripts/apptest.sh --agy            only the Antigravity hooks and restore suite
+#   App/scripts/apptest.sh --codex          only the Codex hooks and restore suite
+#   App/scripts/apptest.sh --esc-idle       Esc / Ctrl+C interruption and subsequent idle cost
 #   App/scripts/apptest.sh --session-hooks  only the Claude session settings startup tests
 #   App/scripts/apptest.sh --history-isolation  real pane with a disposable home
 #   App/scripts/apptest.sh --gpu-idle       GPU release/rebuild checks with memory diagnostics on failure
@@ -138,15 +141,11 @@ SAVEHIST=1000
 printf '%s\n' 'home startup file read' >> "$HISTFILE"
 PROMPT='%~ %# '
 ZSH
-  cat > "$fixture/fixture-shell" <<'SH'
-#!/bin/sh
-export HOME="$LMUX_HISTORY_FIXTURE_HOME"
-exec "$LMUX_HISTORY_FIXTURE_SHELL"
-SH
-  chmod +x "$fixture/fixture-shell"
-  LMUX_STATE_DIR="$fixture/state" LMUX_IGNORE_GHOSTTY_CONFIG=1 \
-    LMUX_HISTORY_FIXTURE_HOME="$fixture/home" LMUX_HISTORY_FIXTURE_SHELL="$LMUX_PANE_COMMAND" \
-    LMUX_PANE_COMMAND="$fixture/fixture-shell" "$BIN/lmux-apptest" --history-isolation | filter || phase_failed $?
+  (
+    lmux_isolated_shell "$fixture/shell" "$fixture/home"
+    LMUX_STATE_DIR="$fixture/state" LMUX_IGNORE_GHOSTTY_CONFIG=1 \
+      LMUX_HISTORY_FIXTURE_HOME="$fixture/home" "$BIN/lmux-apptest" --history-isolation | filter
+  ) || phase_failed $?
   if cmp -s "$fixture/original" "$fixture/home/.zsh_history"; then
     echo "PASS  [history isolation] the disposable home's history stayed unchanged"
   else
@@ -161,10 +160,18 @@ run_gpu_idle() {
     "$BIN/lmux-apptest" "$1" 2>/dev/null | filter || phase_failed $?
 }
 
+run_esc_idle() {
+  mkdir -p "$T/escidle"
+  LMUX_STATE_DIR="$T/escidle" LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --esc-idle 2>/dev/null | filter || phase_failed $?
+}
+
 case "${1:-}" in
-  --history-isolation|--gpu-idle|--gpu-idle-control)
+  --history-isolation|--esc-idle|--gpu-idle|--gpu-idle-control)
     if [ "$1" = "--history-isolation" ]; then
       run_history_isolation
+    elif [ "$1" = "--esc-idle" ]; then
+      run_esc_idle
     else
       run_gpu_idle "$1"
     fi
@@ -232,6 +239,21 @@ run_agents_suite() {
 }
 if [ "${1:-}" = "--agents" ]; then
   run_agents_suite
+  leftovers || status=1
+  history_unchanged || status=1
+  windows_unseen || status=1
+  exit $status
+fi
+run_agent_session_suite() {
+  local agent="$1" phase
+  mkdir -p "$T/$agent-state"
+  for phase in "--$agent" "--$agent-restore"; do
+    LMUX_STATE_DIR="$T/$agent-state" LMUX_PANE_COMMAND="$T/sink.sh" \
+      "$BIN/lmux-apptest" "$phase" 2>/dev/null | filter || phase_failed $?
+  done
+}
+if [ "${1:-}" = "--agy" ] || [ "${1:-}" = "--codex" ]; then
+  run_agent_session_suite "${1#--}"
   leftovers || status=1
   history_unchanged || status=1
   windows_unseen || status=1
@@ -527,18 +549,13 @@ LMUX_STATE_DIR="$T/extras" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --
 mkdir -p "$T/bell"
 LMUX_STATE_DIR="$T/bell" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --bell 2>/dev/null | filter || phase_failed $?
 # Esc / Ctrl+C stops Claude with no hook: the transcript's interrupt marker turns the row idle.
-mkdir -p "$T/escidle"
-LMUX_STATE_DIR="$T/escidle" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --esc-idle 2>/dev/null | filter || phase_failed $?
+run_esc_idle
 # Any agent's own status (OSC 7501 app=), lmux wait, lmux list --json.
 run_agents_suite
 # Codex CLI: a fake codex in a pane (real payloads, real lmux-hook), then the restore of that pane.
-mkdir -p "$T/codex-state"
-LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex 2>/dev/null | filter || phase_failed $?
-LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex-restore 2>/dev/null | filter || phase_failed $?
+run_agent_session_suite codex
 # Antigravity (agy CLI): safe resume, setup, runtime isolation, UI routing, and restore.
-mkdir -p "$T/agy-state"
-LMUX_STATE_DIR="$T/agy-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --agy 2>/dev/null | filter || phase_failed $?
-LMUX_STATE_DIR="$T/agy-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --agy-restore 2>/dev/null | filter || phase_failed $?
+run_agent_session_suite agy
 # Security: pane tokens on both sockets, external send off by default, typed commands, transcript
 # paths, the state dir, link labels, socket read caps.
 mkdir -p "$T/security"

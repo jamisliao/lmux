@@ -304,13 +304,20 @@ def s_events():
     with Lmux(20, 1) as L:
         L.wait_shells(20); time.sleep(6)
         hidden = [ws[0] for ws in L.panes[1:]]
-        s = L.hook_socket(); L.start_claude(s, hidden); time.sleep(2)
+        s = L.hook_socket(); L.start_claude(s, hidden)
+
+        def send_tool_event(index, name):
+            L.hook(s, hidden[index], {"session_id": f"perf-{index}", "cwd": "/tmp", "tool_name": "Bash",
+                                      "tool_input": {"command": "npm test"}, "hook_event_name": name})
+
+        # Populate every row's tool label before timing repeated events with the same label.
+        for index in range(len(hidden)):
+            send_tool_event(index, "PreToolUse")
+        time.sleep(2)
         base, _ = cpu_pct(L.pid, 8)
         c0, _ = usage(L.pid); t0 = time.time(); n = 0
         while time.time() - t0 < 15:
-            p = hidden[n % len(hidden)]
-            L.hook(s, p, {"session_id": f"perf-{hidden.index(p)}", "cwd": "/tmp", "tool_name": "Bash",
-                          "tool_input": {"command": "npm test"}, "hook_event_name": "PreToolUse" if n % 2 == 0 else "PostToolUse"})
+            send_tool_event(n % len(hidden), "PreToolUse" if n % 2 == 0 else "PostToolUse")
             n += 1; time.sleep(0.1)
         wall = time.time() - t0; c1, _ = usage(L.pid); s.close()
         per = 1000 * ((c1 - c0) - base / 100 * wall) / n

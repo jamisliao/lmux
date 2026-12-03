@@ -23,12 +23,37 @@ logs="${LOGS:-$(mktemp -d -t lmux-test-local)}"
 mkdir -p "$logs"
 echo "Logs: $logs${DEVELOPER_DIR:+ (DEVELOPER_DIR=$DEVELOPER_DIR)}"
 
+source_fingerprint() {
+  local revision changes
+  revision="$(git rev-parse HEAD)" || return
+  changes="$(git diff --no-ext-diff --binary HEAD | git hash-object --stdin)" || return
+  printf '%s %s\n' "$revision" "$changes"
+}
+
+initial_source=""
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  initial_source="$(source_fingerprint)" || exit 2
+  printf 'Source revision and tracked diff: %s\n' "$initial_source" | tee "$logs/source.log"
+fi
+
+check_source() {
+  local stage="$1" current_source
+  [ -n "$initial_source" ] || return 0
+  if ! current_source="$(source_fingerprint)" || [ "$current_source" != "$initial_source" ]; then
+    echo "INVALID: checkout changed $stage. Results do not describe a single source revision." | tee -a "$logs/source.log" >&2
+    exit 2
+  fi
+}
+
 failed=()
 step() {
   local name="$1"; shift
+  check_source "before $name"
   printf '%-28s' "$name"
-  local start=$SECONDS
-  if "$@" > "$logs/$name.log" 2>&1; then
+  local start=$SECONDS status=0
+  "$@" > "$logs/$name.log" 2>&1 || status=$?
+  check_source "during $name"
+  if [ "$status" = 0 ]; then
     echo "PASS  $((SECONDS - start))s"
   else
     echo "FAIL  $((SECONDS - start))s  ($logs/$name.log)"
@@ -60,8 +85,7 @@ fi
 # apptest.sh, imetest.sh, measure_idle.sh and perf_budget.py go headless on their own, each with a
 # private LMUX_STATE_DIR. Don't export LMUX_HEADLESS here: lmux refuses it without a state dir.
 if [ "$core_only" = 0 ]; then
-  step bundle App/scripts/bundle.sh
-  if [ -d App/build/lmux.app ]; then
+  if step bundle App/scripts/bundle.sh; then
     if [ $quick = 1 ]; then step apptest App/scripts/apptest.sh --quick
     else step apptest App/scripts/apptest.sh; fi
     step imetest App/scripts/imetest.sh

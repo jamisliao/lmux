@@ -409,6 +409,13 @@ func runGpuIdle(control: Bool = false) async -> Int32 {
     samples.reserveCapacity(rounds)
     let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
     var wrong = 0
+    var deferredReleases = 0
+    func visibleResourcesReleased() -> Bool {
+        visible.allSatisfy { pane in
+            guard let state = resourceState(pane) else { return false }
+            return state & (swapChainBit | commandQueueBit) == 0
+        }
+    }
     for i in 0..<rounds {
         if !control {
             for p in visible { emit(p, "\u{1b}[H" + (i % 2 == 0 ? "\u{1b}[48;2;255;0;0m" : "\u{1b}[48;2;0;0;255m") + String(repeating: " ", count: 400) + "\u{1b}[0m") }
@@ -416,6 +423,12 @@ func runGpuIdle(control: Bool = false) async -> Int32 {
             if !drew || !visible.allSatisfy(frameFits) { wrong += 1 }
         }
         await sleepMs(idleRelease)
+        // The release timer can run a tick late under load. Sample once it has fired,
+        // with a bounded wait so a surface retaining resources still fails the round.
+        if !visibleResourcesReleased() {
+            deferredReleases += 1
+            _ = await waitFor(2) { visibleResourcesReleased() }
+        }
         if let memory = IdleSample(panes: visible) { samples.append((i + 1, memory)) }
     }
     let cycles = rounds * visible.count
@@ -441,7 +454,8 @@ func runGpuIdle(control: Bool = false) async -> Int32 {
     }
     r.check("one memory sample per round", complete, "\(samples.count)/\(rounds)")
     r.check("every sampled idle pane releases its swap chain and Metal command queue",
-            complete && retained == 0, "\(retained) rounds retained resources or could not be read")
+            complete && retained == 0,
+            "\(retained) rounds retained resources or could not be read, \(deferredReleases) needed the release wait")
     if !control {
         r.check("\(cycles) release / rebuild cycles: every frame drawn right (a band of the new color each time)", wrong == 0,
                 "\(wrong) rounds wrong")

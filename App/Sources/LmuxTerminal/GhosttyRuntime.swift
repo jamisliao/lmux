@@ -28,6 +28,7 @@ public final class GhosttyRuntime {
     public var actionHandler: ((ghostty_target_s, ghostty_action_s, SurfaceView?) -> Bool?)?
 
     private var appearanceObserver: NSKeyValueObservation?
+    private let wakeups: DispatchSourceUserDataAdd
 
     /// Terminal background of the app-level (theme-resolved) config. New
     /// surfaces start with this; per-surface changes arrive via CONFIG_CHANGE.
@@ -51,6 +52,9 @@ public final class GhosttyRuntime {
         guard let config = LmuxConfig.load(simulatedUserConfig: simulatedUserConfig,
                                            fontProfile: profile) else { return nil }
         self.config = config
+        wakeups = DispatchSource.makeUserDataAddSource(queue: .main)
+        wakeups.setEventHandler { [weak self] in self?.tick() }
+        wakeups.activate()
 
         var runtime_cfg = ghostty_runtime_config_s(
             userdata: Unmanaged.passUnretained(self).toOpaque(),
@@ -113,6 +117,7 @@ public final class GhosttyRuntime {
     deinit {
         NotificationCenter.default.removeObserver(self)
         if let app { ghostty_app_free(app) }
+        wakeups.cancel()
         if let config { ghostty_config_free(config) }
     }
 
@@ -125,8 +130,8 @@ public final class GhosttyRuntime {
 
     static func wakeup(_ userdata: UnsafeMutableRawPointer?) {
         let state = Unmanaged<GhosttyRuntime>.fromOpaque(userdata!).takeUnretainedValue()
-        // Wakeup can be called from any thread so we schedule the tick on main.
-        DispatchQueue.main.async { state.tick() }
+        // A tick drains the mailbox. Coalesce notifications already pending on main.
+        state.wakeups.add(data: 1)
     }
 
     private static func runtime(_ app: ghostty_app_t) -> GhosttyRuntime? {

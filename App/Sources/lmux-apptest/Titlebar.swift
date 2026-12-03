@@ -53,7 +53,12 @@ func runTitlebar() async -> Int32 {
     // + (mouse)
     let n0 = c.model.workspaces.count
     await click(root.cluster, at: point(2))
-    _ = await waitFor(2) { c.model.workspaces.count == n0 + 1 }
+    if !(await waitFor(2) { c.model.workspaces.count != n0 }) {
+        // The first synthetic press can land before the offscreen SwiftUI view
+        // handles input. Retry only while the model still has its original count.
+        await click(root.cluster, at: point(2))
+        _ = await waitFor(2) { c.model.workspaces.count != n0 }
+    }
     r.check("+ (clicked) adds a workspace and selects it",
             c.model.workspaces.count == n0 + 1 && c.model.selected === c.model.workspaces.last, "\(c.model.workspaces.count)")
     if let p = c.model.selected?.panes.first {

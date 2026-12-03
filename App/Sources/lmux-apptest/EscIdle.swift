@@ -171,6 +171,7 @@ func runEscIdle() async -> Int32 {
     // Idle cost: nothing runs once the keys are handled.
     for ws in made { c.closeWorkspace(ws) }
     await sleepMs(500)
+    r.check("the layout save completed before measuring idle", await waitFor(3) { c.saveWork == nil })
     let cost = await idleCost(5)
     print(String(format: "INFO  [esc idle] idle CPU over 5s: %.2f%% before, %.2f%% after the Esc checks; CVDisplayLink: %@",
                  base.cpu, cost.cpu, cost.links.text))

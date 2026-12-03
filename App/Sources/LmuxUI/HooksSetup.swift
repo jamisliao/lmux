@@ -925,7 +925,7 @@ struct HooksSheetView: View {
     }
 
     private var bodyText: Text {
-        if agent != .codex {
+        if agent == .claude {
             if !install {
                 return Text("lmux removes its Claude Code hooks block from the shell startup files shown below. Open a new tab to start a shell without the block.")
             }
@@ -945,24 +945,17 @@ struct HooksSheetView: View {
             return Text("This is the exact change to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
                 + Text(". Everything else in the file stays byte for byte the same.")
         }
-        switch agent {
-        case .codex:
+        if agent == .codex {
             return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
                 + Text(" so the sidebar can show when Codex is running, done, or waiting on you. Codex asks once to trust "
                        + "new hooks: choose “Trust all and continue” the next time it starts. "
                        + "Uninstalling the hooks restores the file byte for byte.")
-        case .agy:
-            return Text("lmux adds an ") + Text("\"lmux\"").font(.system(size: 11.5, design: .monospaced))
-                + Text(" hook group to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
-                + Text(" so the sidebar can show when Antigravity is running, done, or waiting on you. "
-                       + "Outside lmux, hooks pass through immediately with zero interference. "
-                       + "Uninstalling the hooks restores the file byte for byte.")
-        case .claude:
-            return Text("lmux adds a few hooks to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
-                + Text(" so the sidebar can show when Claude is running, done, or waiting on you. Claude runs exactly as before. "
-                       + "The first time an agent in another pane needs you, lmux sends a macOS notification, and macOS will ask you to allow it. "
-                       + "Uninstalling the hooks restores the file byte for byte.")
         }
+        return Text("lmux adds an ") + Text("\"lmux\"").font(.system(size: 11.5, design: .monospaced))
+            + Text(" hook group to ") + Text(shownPath).font(.system(size: 11.5, design: .monospaced))
+            + Text(" so the sidebar can show when Antigravity is running, done, or waiting on you. "
+                   + "Outside lmux, hooks pass through immediately with zero interference. "
+                   + "Uninstalling the hooks restores the file byte for byte.")
     }
 
     private func tint(_ line: Substring) -> Color {

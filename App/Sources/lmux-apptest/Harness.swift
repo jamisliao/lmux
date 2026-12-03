@@ -261,6 +261,12 @@ func waitFor(_ timeout: Double = 3, _ cond: () -> Bool) async -> Bool {
     return cond()
 }
 
+@MainActor
+func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+    let current = (view as? T).map { [$0] } ?? []
+    return current + view.subviews.flatMap { descendants(type, in: $0) }
+}
+
 /// Run a helper process off the main thread (the app answers its socket on main).
 func runProcess(_ path: String, _ args: [String], env: [String: String] = [:], stdin: Data? = nil)
     async -> (status: Int32, out: String, err: String) {

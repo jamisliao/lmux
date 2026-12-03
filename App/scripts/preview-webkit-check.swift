@@ -36,23 +36,21 @@ enum PreviewWebKitCheck {
 
     /// 最多等 `seconds` 秒，直到頁面第一個 `<h1>` 的文字是 `text`。
     @MainActor static func waitH1(_ web: WKWebView, _ text: String, _ seconds: Double = 6) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            if let s = await js(web, "document.querySelector('h1') && document.querySelector('h1').textContent") as? String,
-               s == text { return true }
-            try? await Task.sleep(for: .milliseconds(100))
+        await waitJS(web, "document.querySelector('h1')?.textContent ?? null", seconds) { value in
+            (value as? String) == text
         }
-        return false
     }
 
     @MainActor static func waitJS(_ web: WKWebView, _ code: String, _ seconds: Double = 6,
                                   where pred: (Any?) -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
+        let clock = ContinuousClock()
+        let end = clock.now.advanced(by: .seconds(seconds))
+        while clock.now < end {
             if pred(await js(web, code)) { return true }
-            try? await Task.sleep(for: .milliseconds(100))
+            try? await clock.sleep(until: min(end, clock.now.advanced(by: .milliseconds(100))))
         }
-        return false
+        // WebKit can become ready during the last sleep.
+        return pred(await js(web, code))
     }
 
     @MainActor static func waitBody(_ web: WKWebView, contains: String, also: String? = nil, excluding: String? = nil) async -> Bool {

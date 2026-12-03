@@ -429,11 +429,19 @@ private func agyHooksControlChecks(_ r: Report, c: LmuxController, appMenu: NSMe
         return
     }
     r.check("Antigravity install menu opens the hook confirmation without writing settings", unchanged())
-    let pressedCancel = await clickVisibleAgyButton("Not Now", in: preview)
-    let dismissed = await waitFor(2) { sheetHost == nil }
+    var pressedCancel = await pressAgyButton("Not Now", in: preview)
+    var dismissed = await waitFor(2) { sheetHost == nil }
+    // An offscreen hit can miss during the first layout. Act again only if this exact
+    // confirmation is still mounted, then verify the dismissal and unchanged settings.
+    if !dismissed, sheetHost === preview {
+        let clicked = await clickVisibleAgyButton("Not Now", in: preview)
+        pressedCancel = pressedCancel || clicked
+        dismissed = await waitFor(2) { sheetHost == nil }
+    }
     r.check("Dismissing the install sheet leaves existing hooks untouched",
             pressedCancel && dismissed && unchanged(),
-            "clicked: \(pressedCancel), dismissed: \(dismissed)")
+            "press attempted: \(pressedCancel), dismissed: \(dismissed)")
+    guard dismissed else { return }
 
     appMenu.performActionForItem(at: installIndex)
     guard let confirmation = sheetHost, confirmation !== preview else {
@@ -463,34 +471,26 @@ private func agyHooksControlChecks(_ r: Report, c: LmuxController, appMenu: NSMe
         r.check("Install menu opens the exact-change preview after uninstall", false)
         return
     }
-    r.check("Install sheet exposes the exact-change control", await pressAgyButton("Show the exact change", in: diffPreview))
-    func diffIsVisible() -> Bool {
+    var disclosure: NSButton?
+    let hasDisclosure = await waitFor(2) {
         diffPreview.layoutSubtreeIfNeeded()
-        return agyAXNodes(diffPreview).flatMap(agyAXText).contains { $0.hasPrefix("+") && $0.contains("\"lmux\"") }
+        disclosure = descendants(NSButton.self, in: diffPreview).first { $0.title == "Show file changes" }
+        return disclosure != nil
     }
-    var showsDiff = await waitFor(2) { diffIsVisible() }
-    // An offscreen click can miss during SwiftUI's first layout. Only retry while still collapsed.
-    if !showsDiff, agyAXNodes(diffPreview).flatMap(agyAXText).contains("Show the exact change"),
-       await pressAgyButton("Show the exact change", in: diffPreview) {
-        showsDiff = await waitFor(2) { diffIsVisible() }
-    }
-    let renderedDiff = showsDiff ? [] : agyRenderedText(diffPreview)
-    let diffLabels = showsDiff ? agyAXNodes(diffPreview).flatMap(agyAXText) : renderedDiff.map(\.text)
-    if !showsDiff {
-        let renderedGroup = diffLabels.contains { line in
-            guard let colon = line.firstIndex(of: ":") else { return false }
-            let key = line[..<colon].trimmingCharacters(in: CharacterSet(charactersIn: "+\"“” \t"))
-            return ["lmux", "Imux", "1mux"].contains(key)
+    r.check("Install sheet exposes the exact-change control", hasDisclosure)
+    guard let disclosure else { return }
+    disclosure.performClick(nil)
+    let showsDiff = await waitFor(2) {
+        diffPreview.layoutSubtreeIfNeeded()
+        let documents = descendants(NSScrollView.self, in: diffPreview)
+            .compactMap { $0.documentView as? NSTextView }
+        return disclosure.title == "Hide file changes" && documents.contains { document in
+            document.string.split(separator: "\n").contains { line in
+                line.hasPrefix("+") && line.dropFirst().trimmingCharacters(in: .whitespaces).hasPrefix("\"lmux\":")
+            }
         }
-        // The gutter may be recognized separately from the key. Verify the
-        // operation against the mounted view's diff and the key on the bitmap.
-        let addedGroup = diffPreview.rootView.diff.split(separator: "\n").contains { line in
-            line.hasPrefix("+") && line.dropFirst().trimmingCharacters(in: .whitespaces).hasPrefix("\"lmux\":")
-        }
-        showsDiff = diffLabels.contains { $0.contains("Hide the exact change") } && renderedGroup && addedGroup
     }
-    r.check("Install sheet renders the added lmux group in the diff", showsDiff && unchanged(),
-            diffLabels.joined(separator: " | "))
+    r.check("Install sheet renders the added lmux group in the diff", showsDiff && unchanged())
 }
 
 @MainActor
