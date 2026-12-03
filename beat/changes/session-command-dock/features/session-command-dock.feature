@@ -36,6 +36,29 @@
     那麼 這些文字應略過
 
   @e2e @happy-path
+  場景: 從 Beat Handoff 複製完整的下一步指令
+    假設 目前 Claude Code 回覆的 Beat Handoff 摘要有下一步指令
+    當 使用者在待確認指令清單複製該下一步指令
+    那麼 剪貼簿應包含完整的 Beat 斜線指令與所有參數
+    而且 目前終端機輸入應維持原樣
+
+  @behavior @happy-path
+  場景: 辨識 Beat Handoff 中的下一步指令
+    假設 完整 Claude Code 回覆包含下列 Beat Handoff 摘要
+      """
+      ## Beat Handoff
+      change: 2026-12-03-capacity-busy   phase: implement   preset: full
+      next: /beat:apply 2026-12-03-capacity-busy fix-from-verify
+      blocked-on: none (open: F1, F2, F7); archive 要等 Task 13a/13b 完成
+      """
+    那麼 Beat Handoff 的下一步應為「/beat:apply 2026-12-03-capacity-busy fix-from-verify」
+
+  @behavior @edge-case
+  場景: 略過區塊外或內容有歧義的下一步欄位
+    假設 Claude Code 回覆包含區塊外、無指令值或重複的下一步欄位
+    那麼 這些欄位不應出現在待確認指令清單
+
+  @e2e @happy-path
   場景: 把指令貼回來源 session 並停在草稿
     假設 目前終端機 tab 顯示該 Claude Code session 的空白輸入框
     而且 底部玻璃膠囊有待確認指令

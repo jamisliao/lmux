@@ -177,6 +177,9 @@ Claude Code 在助理回覆中交給使用者執行的完整指令。標記為 `
 **Session 文件**:
 目前 agent session 在其 **終端機 tab** 內新建或修改且仍存在的 Markdown／HTML 檔案，依最近變動排列，可在 **右側 Inspector** 的即時預覽分頁開啟。
 
+**Beat Handoff**:
+助理回覆中的 Beat 交接摘要。`next:` 列記載接續工作的 Beat 斜線指令與參數，可從 **待確認指令** 檢視並複製。
+
 ## Relationships
 
 - 一個 **workspace** 有一個或多個 **tab**；同一時間最多一個 **focused tab**。
