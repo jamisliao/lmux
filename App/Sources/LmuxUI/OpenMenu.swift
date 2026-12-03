@@ -54,11 +54,13 @@ extension LmuxController {
             }
             if ws === model.selected {
                 previewCoordinator.load(url: file, workspaceID: ws.id, approvedRoot: approvedRoot)
+                model.lastNonAskInspectorTab = .preview
                 model.inspectorTab = .preview
                 model.inspectorVisible = true
                 scheduleSave()
             }
         } else {
+            model.lastNonAskInspectorTab = .preview
             model.inspectorTab = .preview
             model.inspectorVisible = true
             scheduleSave()

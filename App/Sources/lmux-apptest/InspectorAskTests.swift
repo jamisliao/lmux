@@ -1280,11 +1280,12 @@ private func runInspectorTabAndSyncTests(_ r: Report, ctrl: LmuxController) asyn
     }
 
     // 1. Dynamic tabs helper & compact label thresholds
-    r.check("RightInspectorView hides .ask tab when focused pane has no ask and uses 3 tabs",
-            RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.visibleTabs(hasAsk: false) == [.preview, .diff, .trace, .terminal]
-            && RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.visibleTabs(hasAsk: true) == [.ask, .preview, .diff, .trace, .terminal])
-    r.check("RightInspectorView uses compact labels when 4 tabs or narrow width (<340pt)",
+    r.check("RightInspectorView hides .ask tab when focused pane has no ask and includes .documents",
+            RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.visibleTabs(hasAsk: false) == [.preview, .documents, .diff, .trace, .terminal]
+            && RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.visibleTabs(hasAsk: true) == [.ask, .preview, .documents, .diff, .trace, .terminal])
+    r.check("RightInspectorView uses compact labels when narrow",
             RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.tabLabel(.preview, compact: true) == "預覽"
+            && RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.tabLabel(.documents, compact: true) == "文件"
             && RightInspectorView<EmptyView, EmptyView, EmptyView, EmptyView>.tabLabel(.ask, compact: true) == "待確認")
 
     // 2. Collapsed Inspector on .diff auto-opens on ask and restores collapsed .diff when switching/resolving

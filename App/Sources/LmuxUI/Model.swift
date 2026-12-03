@@ -196,9 +196,12 @@ public final class Pane: Identifiable {
                 hudActivity = nil
                 hudCodexQuotaSince = Date()
                 hudChildReads.removeAll()
+                sessionDocuments = []
             }
         }
     }
+    /// Existing `.md` and `.html` files created or modified during this pane's active session.
+    public var sessionDocuments: [SessionDocument] = []
     @ObservationIgnored var statusLineBoundAtNanos: UInt64?
     /// Which agent that session belongs to (the hook events say; persisted).
     public var agentKind: AgentKind = .claude
@@ -856,6 +859,7 @@ public struct NotificationEntry: Identifiable, Equatable {
 public enum InspectorTab: String, Codable, CaseIterable {
     case ask
     case preview
+    case documents
     case diff
     case trace
     case terminal

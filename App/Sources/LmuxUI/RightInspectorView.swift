@@ -69,6 +69,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     var onSelectTab: ((InspectorTab) -> Void)?
     var onLeavePreview: (() -> Void)?
     @ViewBuilder let previewContent: () -> PreviewContent
+    let documentsContent: () -> AnyView
     @ViewBuilder let diffContent: () -> DiffContent
     @ViewBuilder let traceContent: () -> TraceContent
     let terminalContent: () -> AnyView
@@ -79,6 +80,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         onSelectTab: ((InspectorTab) -> Void)? = nil,
         onLeavePreview: (() -> Void)? = nil,
         @ViewBuilder previewContent: @escaping () -> PreviewContent,
+        documentsContent: @escaping () -> AnyView = { AnyView(EmptyView()) },
         @ViewBuilder diffContent: @escaping () -> DiffContent,
         @ViewBuilder traceContent: @escaping () -> TraceContent,
         terminalContent: @escaping () -> AnyView = { AnyView(EmptyView()) },
@@ -88,6 +90,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         self.onSelectTab = onSelectTab
         self.onLeavePreview = onLeavePreview
         self.previewContent = previewContent
+        self.documentsContent = documentsContent
         self.diffContent = diffContent
         self.traceContent = traceContent
         self.terminalContent = terminalContent
@@ -95,13 +98,14 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     }
 
     public static func visibleTabs(hasAsk: Bool) -> [InspectorTab] {
-        hasAsk ? [.ask, .preview, .diff, .trace, .terminal] : [.preview, .diff, .trace, .terminal]
+        hasAsk ? [.ask, .preview, .documents, .diff, .trace, .terminal] : [.preview, .documents, .diff, .trace, .terminal]
     }
 
     public static func tabLabel(_ tab: InspectorTab, compact: Bool) -> String {
         switch tab {
         case .ask: return "待確認"
         case .preview: return compact ? "預覽" : "即時預覽"
+        case .documents: return "文件"
         case .diff: return compact ? "Diff" : "變更 (Diff)"
         case .terminal: return "終端機"
         case .trace: return compact ? "記錄" : "執行記錄"
@@ -133,6 +137,8 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
                     }
                 case .preview:
                     previewContent()
+                case .documents:
+                    documentsContent()
                 case .diff:
                     diffContent()
                 case .terminal:
@@ -149,6 +155,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     @ViewBuilder
     private var nonAskFallbackContent: some View {
         switch model.lastNonAskInspectorTab {
+        case .documents: documentsContent()
         case .diff: diffContent()
         case .terminal: terminalContent()
         case .trace: traceContent()
@@ -159,12 +166,12 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
     private func headerBar(width: CGFloat) -> some View {
         let tabs = Self.visibleTabs(hasAsk: hasAsk)
         let unanswered = activeAskSession.map { max(0, $0.spec.questions.count - $0.answeredCount) } ?? 0
-        let narrow = width < 300
+        let narrow = width < 340
         return HStack(spacing: 2) {
             ForEach(tabs, id: \.self) { tab in
                 tabButton(
                     tab,
-                    label: Self.tabLabel(tab, compact: hasAsk || width < 440),
+                    label: Self.tabLabel(tab, compact: hasAsk || width < 480),
                     icon: iconName(for: tab),
                     badgeCount: tab == .ask ? unanswered : 0,
                     showIcon: !narrow && (!hasAsk || model.inspectorTab == tab),
@@ -189,6 +196,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         switch tab {
         case .ask: return "questionmark.bubble"
         case .preview: return "eye"
+        case .documents: return "doc.text"
         case .diff: return "doc.badge.plus"
         case .terminal: return "terminal"
         case .trace: return "list.bullet.rectangle"
@@ -228,6 +236,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
                 Text(label)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 if badgeCount > 0 {
                     Text("\(badgeCount)")
                         .font(.system(size: 9, weight: .bold).monospacedDigit())
@@ -237,7 +246,7 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
                         .foregroundColor(T.Colors.accent.color)
                 }
             }
-            .padding(.horizontal, compactMode ? 4 : 6)
+            .padding(.horizontal, compactMode ? 2 : 6)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity)
             .background(
@@ -318,6 +327,22 @@ public struct InspectorContainerView: View {
                 ) { [weak controller] url in
                     controller?.openScopedGitPreview(url, from: snapshot, workspace: workspace)
                 }
+            },
+            documentsContent: { [weak controller] in
+                let pane = model.hudPane
+                return AnyView(InspectorDocumentsView(
+                    documents: pane?.sessionDocuments ?? [],
+                    workspaceCwd: pane?.cwd ?? snapshot.repoRoot ?? snapshot.cwd,
+                    onOpenPreview: { [weak controller] doc in
+                        controller?.openSessionDocument(doc, in: pane, newTab: false)
+                    },
+                    onOpenInTab: { [weak controller] doc in
+                        controller?.openSessionDocument(doc, in: pane, newTab: true)
+                    },
+                    onRevealInFinder: { [weak controller] doc in
+                        controller?.revealSessionDocument(doc, in: pane)
+                    }
+                ))
             },
             diffContent: { [weak controller] in
                 if model.gitDiffService.isLoading && !snapshot.isGitRepo {

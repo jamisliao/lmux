@@ -218,4 +218,43 @@ import Testing
         #expect(CodexThreadNames.name(of: "filler-1500", in: b) == "filler 1500 padding padding")
         #expect(CodexThreadNames.name(of: "01a19afa-3664-79f1-b4d9-2fd9b2ca2250", in: b) == "Read note.txt")
     }
+
+    @Test func applyPatchTracksMoveToFunctionCallAndIgnoresContextLines() throws {
+        let customPatch = """
+        *** Begin Patch
+        *** Add File: docs/new.md
+        +# New
+        *** Update File: docs/old.md
+        *** Move to: docs/renamed.md
+        @@
+         *** Move to: docs/context-only.md
+        +updated
+        *** End Patch
+        """
+        let fnPatch = """
+        *** Begin Patch
+        *** Add File: preview/fn.html
+        +<h1>Hi</h1>
+        *** End Patch
+        """
+        func line(_ obj: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: obj), as: UTF8.self)
+        }
+        let lines = try [
+            line(["type": "session_meta", "payload": ["id": "patch-test", "cwd": "/tmp/work"]]),
+            line(["type": "event_msg", "payload": ["type": "user_message", "message": "patch files"]]),
+            line(["type": "response_item", "payload": ["type": "custom_tool_call", "name": "apply_patch", "input": customPatch]]),
+            line(["type": "response_item", "payload": [
+                "type": "function_call",
+                "name": "apply_patch",
+                "arguments": line(["input": fnPatch])
+            ]])
+        ]
+        let rollout = CodexRollout(url: try write(lines.joined(separator: "\n") + "\n"))
+        try rollout.update()
+        let turn = try #require(rollout.turns.first)
+        #expect(turn.createdFiles == ["docs/new.md", "preview/fn.html"])
+        #expect(turn.editedFiles == ["docs/old.md", "docs/renamed.md"])
+        #expect(!turn.editedFiles.contains("docs/context-only.md"))
+    }
 }

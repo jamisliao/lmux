@@ -162,6 +162,9 @@ extension LmuxController {
                 clearInspectorTextFocusIfNeeded()
             }
             refreshDiffHunksIfVisible()
+            if model.inspectorVisible && model.inspectorTab == .documents {
+                refreshSessionDocuments(for: model.hudPane)
+            }
         }
         root?.needsLayout = true
     }

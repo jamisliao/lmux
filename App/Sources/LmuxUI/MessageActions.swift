@@ -26,6 +26,7 @@ struct HoverCache {
     var promptTurns: [TurnLocator.PromptTurn] = []
     var stamp: FileStamp?
     var loadedPath: String?
+    var codexCwd: String?
     var loading = false
     var needsReload = false
     var pendingThens: [@MainActor () -> Void] = []
@@ -71,6 +72,7 @@ final class TranscriptCache: @unchecked Sendable {
         var weeklyQuotaAmbiguityAt: Date?
         var codexSessionID: String?
         var codexQuotaRead: Int?
+        var codexCwd: String?
     }
 
     let queue = DispatchQueue(label: "lmux.transcripts", qos: .userInitiated)
@@ -136,7 +138,8 @@ final class TranscriptCache: @unchecked Sendable {
                                              bytesParsed: r.bytesParsed, fullReads: r.fullReads,
                                              telemetry: r.telemetry, weeklyQuota: r.weeklyQuota,
                                              weeklyQuotaAmbiguityAt: r.weeklyQuotaAmbiguityAt,
-                                             codexSessionID: r.meta.id, codexQuotaRead: self.codexReads))
+                                             codexSessionID: r.meta.id, codexQuotaRead: self.codexReads,
+                                             codexCwd: r.meta.cwd))
             }
         }
     }
@@ -394,6 +397,9 @@ extension LmuxController {
         pane.hover.turns = turns
         pane.hover.stamp = snap.stamp
         pane.hover.loadedPath = path
+        pane.hover.codexCwd = snap.codexCwd
+        let docs = SessionDocument.extract(from: turns, cwd: snap.codexCwd ?? pane.cwd)
+        if pane.sessionDocuments != docs { pane.sessionDocuments = docs }
         transcriptReads[pane.id] = (snap.bytesParsed, snap.fullReads)
         if self.pane(id: pane.id) === pane {
             model.telemetryStore?.recordSnapshot(snap.telemetry, for: pane.id)

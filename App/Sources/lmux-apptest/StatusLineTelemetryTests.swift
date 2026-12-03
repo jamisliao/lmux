@@ -230,6 +230,7 @@ func runStatusLineTelemetryTests() async -> Int32 {
     await checkAgentHUDTrace(r, controller: c)
     await checkCodexRolloutQuota(r, controller: c)
     await checkHUDChildTranscript(r, controller: c)
+    await checkSessionDocuments(r, controller: c)
     await checkTurnTimingContinuity(r, controller: c)
     await checkAgentHUDWindow(r, controller: c)
     return finish(r, c)

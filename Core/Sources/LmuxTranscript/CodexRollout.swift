@@ -453,26 +453,35 @@ public final class CodexRollout: @unchecked Sendable {
             return value.doubleValue
         }
 
+        mutating func recordApplyPatch(_ input: String, into index: Int) {
+            for rawLine in input.split(whereSeparator: \.isNewline) {
+                let line = String(rawLine)
+                if line.hasPrefix("*** Update File: ") {
+                    let path = String(line.dropFirst("*** Update File: ".count)).trimmingCharacters(in: .whitespaces)
+                    if !path.isEmpty, !recs[index].editedFiles.contains(path) {
+                        recs[index].editedFiles.append(path)
+                    }
+                } else if line.hasPrefix("*** Add File: ") {
+                    let path = String(line.dropFirst("*** Add File: ".count)).trimmingCharacters(in: .whitespaces)
+                    if !path.isEmpty, !recs[index].createdFiles.contains(path) {
+                        recs[index].createdFiles.append(path)
+                    }
+                } else if line.hasPrefix("*** Move to: ") {
+                    let path = String(line.dropFirst("*** Move to: ".count)).trimmingCharacters(in: .whitespaces)
+                    if !path.isEmpty, !recs[index].editedFiles.contains(path) {
+                        recs[index].editedFiles.append(path)
+                    }
+                }
+            }
+        }
+
         mutating func recordResponseItemFiles(_ payload: [String: Any]) {
             guard !recs.isEmpty else { return }
             let lastIdx = recs.count - 1
             let itemType = payload["type"] as? String
             let name = payload["name"] as? String ?? ""
             if itemType == "custom_tool_call", name == "apply_patch", let input = payload["input"] as? String {
-                for rawLine in input.split(whereSeparator: \.isNewline) {
-                    let line = rawLine.trimmingCharacters(in: .whitespaces)
-                    if line.hasPrefix("*** Update File: ") {
-                        let path = String(line.dropFirst("*** Update File: ".count)).trimmingCharacters(in: .whitespaces)
-                        if !path.isEmpty, !recs[lastIdx].editedFiles.contains(path) {
-                            recs[lastIdx].editedFiles.append(path)
-                        }
-                    } else if line.hasPrefix("*** Add File: ") {
-                        let path = String(line.dropFirst("*** Add File: ".count)).trimmingCharacters(in: .whitespaces)
-                        if !path.isEmpty, !recs[lastIdx].createdFiles.contains(path) {
-                            recs[lastIdx].createdFiles.append(path)
-                        }
-                    }
-                }
+                recordApplyPatch(input, into: lastIdx)
                 return
             }
             if itemType == "function_call" {
@@ -483,6 +492,13 @@ public final class CodexRollout: @unchecked Sendable {
                     args = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 } else {
                     args = nil
+                }
+                if name == "apply_patch" {
+                    let patch = (args?["input"] as? String)
+                        ?? (args?["patch"] as? String)
+                        ?? (payload["arguments"] as? String)
+                    if let patch { recordApplyPatch(patch, into: lastIdx) }
+                    return
                 }
                 guard let path = (args?["file_path"] ?? args?["notebook_path"] ?? args?["target_file"]) as? String,
                       !path.isEmpty else { return }

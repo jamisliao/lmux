@@ -894,6 +894,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         }
         rebuildContent()
         syncInspectorForFocusedPane()
+        if model.inspectorVisible && model.inspectorTab == .documents {
+            refreshSessionDocuments(for: model.hudPane)
+        }
         focusCurrent()
         scheduleSave()
     }
@@ -980,9 +983,52 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         if !model.inspectorVisible { model.selected?.inspectorTerminal?.setOcclusion(visible: false) }
         model.inspectorAutoOpenedByAsk = false
         refreshDiffHunksIfVisible()
+        if model.inspectorVisible && model.inspectorTab == .documents {
+            refreshSessionDocuments(for: model.hudPane)
+        }
         root.needsLayout = true
         scheduleSave()
         focusCurrent()
+    }
+
+    public func refreshSessionDocuments(for pane: Pane?) {
+        guard let pane else { return }
+        guard let path = pane.transcriptPath else {
+            if !pane.sessionDocuments.isEmpty { pane.sessionDocuments = [] }
+            return
+        }
+        if pane.hover.loadedPath == path {
+            let docs = SessionDocument.extract(from: pane.hover.turns, cwd: pane.hover.codexCwd ?? pane.cwd)
+            if pane.sessionDocuments != docs { pane.sessionDocuments = docs }
+        } else if !pane.sessionDocuments.isEmpty {
+            pane.sessionDocuments = []
+        }
+        refreshTurns(pane)
+    }
+
+    public func openSessionDocument(_ doc: SessionDocument, in pane: Pane?, newTab: Bool) {
+        let targetPane = pane ?? model.hudPane
+        guard let resolved = PreviewTarget.resolve(doc.url.path, cwd: targetPane?.hover.codexCwd ?? targetPane?.cwd),
+              PreviewTarget.isMarkdown(resolved) || PreviewTarget.isHTML(resolved) else {
+            refreshSessionDocuments(for: targetPane)
+            return
+        }
+        if newTab, let targetPane {
+            _ = newPreviewTab(resolved, after: targetPane)
+        } else {
+            openInInspectorPreview(resolved, workspace: targetPane?.workspace ?? model.selected)
+            focusCurrent()
+        }
+    }
+
+    public func revealSessionDocument(_ doc: SessionDocument, in pane: Pane?) {
+        let targetPane = pane ?? model.hudPane
+        guard let resolved = PreviewTarget.resolve(doc.url.path, cwd: targetPane?.hover.codexCwd ?? targetPane?.cwd),
+              PreviewTarget.isMarkdown(resolved) || PreviewTarget.isHTML(resolved) else {
+            refreshSessionDocuments(for: targetPane)
+            return
+        }
+        Self.revealInFinder(resolved)
     }
 
     public func showInspectorTab(_ tab: InspectorTab) {
@@ -999,6 +1045,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             model.inspectorVisible = true
         }
         refreshDiffHunksIfVisible()
+        if tab == .documents {
+            refreshSessionDocuments(for: model.hudPane)
+        }
         root.needsLayout = true
         scheduleSave()
         if tab != .terminal, let terminal = model.selected?.inspectorTerminal, window.firstResponder === terminal {
@@ -1291,6 +1340,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             scheduleTelemetryRefresh(pane, delay: 0.02)
         }
         syncInspectorForFocusedPane()
+        if model.inspectorVisible && model.inspectorTab == .documents {
+            refreshSessionDocuments(for: model.hudPane)
+        }
         root.updateHeader()
     }
 
@@ -1710,6 +1762,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                     cwd: dir,
                     includeHunks: model.inspectorVisible && model.inspectorTab == .diff
                 )
+            }
+            if model.inspectorVisible && model.inspectorTab == .documents && pane === model.hudPane {
+                refreshSessionDocuments(for: pane)
             }
         }
         scheduleSave()

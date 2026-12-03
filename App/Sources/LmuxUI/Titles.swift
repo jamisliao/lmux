@@ -90,6 +90,10 @@ extension LmuxController {
         telemetryGeneration[pane.id, default: 0] &+= 1
         pane.hudCodexQuotaSince = max(codexQuotaSince, pane.hudCodexQuotaInvalidatedAt)
         pane.hudChildReads.removeAll()
+        if !pane.sessionDocuments.isEmpty { pane.sessionDocuments = [] }
+        pane.hover.loadedPath = nil
+        pane.hover.stamp = nil
+        pane.hover.codexCwd = nil
         telemetryWork.removeValue(forKey: pane.id)?.cancel()
         titleWork.removeValue(forKey: pane.id)?.cancel()
     }
