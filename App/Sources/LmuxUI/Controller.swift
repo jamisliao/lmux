@@ -483,17 +483,27 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
     }
 
+    /// The window is still drawn somewhere while it can't be seen: as a thumbnail in Mission
+    /// Control and Stage Manager, or minimized in the Dock. Not once closed (the red button
+    /// orders it out): then its panes let go of their frames like any pane out of the window.
+    var windowKeepsFrames: Bool { windowKeepsFramesOverride ?? (headless || window.isVisible || window.isMiniaturized) }
+    /// Tests: what `windowKeepsFrames` reports.
+    var windowKeepsFramesOverride: Bool?
+
     /// Only the selected workspace renders, and only while the window can be seen (like
     /// Ghostty's BaseTerminalController.syncSurfaceTreeOcclusionState).
     func syncOcclusion() {
         updatePulseMotion()
         updateAttention()  // (seen again: the selected row is being looked at)
-        let shown = windowShown
+        let shown = windowShown, keeps = windowKeepsFrames
         root?.hudClock.setWindowVisible(shown)
         for ws in model.workspaces {
-            // Zoomed: the other panes are out of the window and stay occluded.
+            // Zoomed: the other panes are out of the window and stay occluded. So do tabs behind
+            // another. The panes in the window keep their last frame while it can't be seen.
+            let onScreen = ws === model.selected ? ws.visiblePanes : []
             for p in ws.panes {
-                p.surface?.setOcclusion(visible: shown && ws === model.selected && (ws.zoomedPane == nil || p === ws.zoomedPane))
+                let inWindow = onScreen.contains { $0 === p } && (ws.zoomedPane == nil || p === ws.zoomedPane)
+                p.surface?.setOcclusion(visible: shown && inWindow, inWindow: inWindow && keeps)
             }
         }
         updateInspectorTerminalVisibility()
@@ -1302,7 +1312,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             let visible = isShown && (zoomed == nil || p === zoomed)
             p.view.showsHeader = ws.isSplit && zoomed == nil
             if let leaf, leaf.hasStrip, isShown { p.view.tabStrip = leaf.strip } else { p.view.tabStrip = nil }
-            p.surface?.setOcclusion(visible: windowShown && visible)
+            p.surface?.setOcclusion(visible: windowShown && visible, inWindow: visible && windowKeepsFrames)
             if visible { scheduleOverlayRefresh(p); showPendingRewindNote(p) }
         }
         root.updateHeader()

@@ -16,7 +16,9 @@ func dragRow(_ host: NSView, from: NSPoint, to: NSPoint, modifiers: NSEvent.Modi
 
 /// Mouse down on `from`, dragged to `to`, with no mouse up (the cancel test below ends the
 /// sequence with Esc instead): the same event construction as `click()` (Harness.swift), just
-/// without its final `leftMouseUp`.
+/// without its final `leftMouseUp`. Through `SyntheticEvents.roundTrip` like `click()`: the queue
+/// can hand our event back moved (#29: scaled ×1.0204 about the off-screen window's center, so
+/// a 76 pt drag arrived as 77.55), and the press must land where the test put it.
 @MainActor
 func dragBegin(_ view: NSView, from: NSPoint, to: NSPoint) async {
     guard let window = view.window else { return }

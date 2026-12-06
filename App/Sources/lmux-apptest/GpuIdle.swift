@@ -45,6 +45,16 @@ private func frame(_ p: Pane) -> IOSurfaceRef? {
     return unsafeBitCast(contents as AnyObject, to: IOSurfaceRef.self)
 }
 
+/// The frame's pixels were discarded (`kIOSurfacePurgeableEmpty`: libghostty empties the render
+/// targets it frees), so the layer shows nothing.
+@MainActor
+private func frameEmptied(_ p: Pane) -> Bool {
+    guard let s = frame(p) else { return true }
+    var state: UInt32 = 0
+    IOSurfaceSetPurgeable(s, 3 /* kIOSurfacePurgeableKeepCurrent: only asks */, &state)
+    return state == 2 /* kIOSurfacePurgeableEmpty */
+}
+
 /// The frame is the pane's size in pixels (a stale frame from before a resize isn't).
 @MainActor
 private func frameFits(_ p: Pane) -> Bool {
@@ -276,6 +286,46 @@ func runGpuIdle(control: Bool = false) async -> Int32 {
     r.check("occluded / shown 5 times (output in between): every frame back, the right size, 3 bands",
             await waitFor(3) { visible.allSatisfy { frameFits($0) && bands($0, perBand: perBand) >= 2.5 } },
             "\(visible.map { "\(frameFits($0)) \(bands($0, perBand: perBand))" })")
+
+    // A window that can't be seen (minimized, another Stage Manager stage) is still drawn, as a
+    // thumbnail in Mission Control and Stage Manager, from its layers: its panes keep the frame
+    // they showed. Hidden right after a frame (libghostty frees a live swap chain) and after the
+    // idle release (it lets go of the one target it kept).
+    func occlude(_ hidden: Bool) {
+        c.windowShownOverride = hidden ? false : nil
+        c.windowDidChangeOcclusionState(Notification(name: NSWindow.didChangeOcclusionStateNotification, object: c.window))
+    }
+    func heldFrames() -> String { "\(visible.map { frameEmptied($0) ? "emptied" : "\(frameFits($0)) kept \(bands($0, perBand: perBand))" })" }
+    for p in visible { emit(p, "\r\n") }  // a frame now: the swap chain is live
+    await sleepMs(300)
+    occlude(true)
+    await sleepMs(600)
+    r.check("window hidden right after a frame: every pane keeps it (3 bands), not emptied",
+            visible.allSatisfy { !frameEmptied($0) && frameFits($0) && bands($0, perBand: perBand) >= 2.5 }, heldFrames())
+    occlude(false); unfocusAll()
+    _ = await waitFor(3) { visible.allSatisfy(frameFits) }
+    await sleepMs(idleRelease)
+    occlude(true)
+    await sleepMs(600)
+    r.check("…and hidden after the idle release",
+            visible.allSatisfy { !frameEmptied($0) && frameFits($0) && bands($0, perBand: perBand) >= 2.5 }, heldFrames())
+    // Closed with the red button, the window is drawn nowhere: nothing to keep a frame for.
+    c.windowKeepsFramesOverride = false
+    occlude(true)
+    r.check("…but a closed window's panes let go of theirs", visible.allSatisfy { frame($0) == nil })
+    c.windowKeepsFramesOverride = nil
+    // Out of the window is different: a tab behind another holds no frame, hidden window or not,
+    // and the window coming back doesn't start it rendering.
+    let behind = c.newTab(a0, program: prog, select: false)
+    if let behind { _ = await sinks.waitReady(behind.id) }
+    occlude(false); unfocusAll()
+    await sleepMs(600)
+    r.check("a tab behind another: still occluded when the window is seen again, no frame held",
+            behind.map { $0.surface?.occlusionVisible == false && frame($0) == nil } == true && visible.allSatisfy(frameFits),
+            "visible \(String(describing: behind?.surface?.occlusionVisible)) frame \(behind.map { frame($0) != nil } ?? false)")
+    if let behind { c.closePane(behind) }
+    unfocusAll()
+    _ = await waitFor(3) { visible.allSatisfy(frameFits) }
 
     // ------------------------------------------------------------ appearance change while released
     r.section = "gpu idle: theme"
