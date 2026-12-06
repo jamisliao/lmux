@@ -357,6 +357,8 @@ public enum LmuxTokens {
         public static let rowInsetX: CGFloat = 8
         /// Padding inside the row pill.
         public static let rowPaddingX: CGFloat = 8
+        /// Leading padding inside a workspace row pill so the tab disclosure chevron sits inside the pill without overlapping its border or AccentStripe.
+        public static let workspaceRowLeadingPadding: CGFloat = 20
         public static let rowPaddingY: CGFloat = 9
         /// Polish: rows are 1 or 2 lines. 9 + 16 + 9 = 34; 9 + 16 + 3 + 15 + 9 = 52.
         public static let workspaceRowHeightSingle: CGFloat = 34
@@ -372,7 +374,7 @@ public enum LmuxTokens {
         /// Sidebar 的 Tab 子列（beat: sidebar-tab-tree.feature）：列高、標題相對 workspace 列內容的縮排，
         /// 以及展開箭頭的點擊範圍（箭頭本身 8pt）。
         public static let tabChildRowHeight: CGFloat = 26
-        public static let tabChildIndent: CGFloat = 18
+        public static let tabChildIndent: CGFloat = 23
         public static let tabDisclosureSize: CGFloat = 14
         /// Leading workspace chip (R7) and the gap to the title. Line 2 indents to the title.
         public static let accentChipSize: CGFloat = 8
