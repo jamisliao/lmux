@@ -69,10 +69,11 @@ func runSessionCommandDockInspectorTerminal() async -> Int32 {
 
     let dock = controller.root.content.commandDockView
 
-    // 1. Clicking middle dock button from another Inspector tab switches to `.terminal`.
+    // 1. Clicking middle dock button from another Inspector tab switches to `.terminal` and immediately launches a live shell.
     await click(dock.terminalButton, at: NSPoint(x: dock.terminalButton.bounds.midX, y: dock.terminalButton.bounds.midY))
-    await sleepMs(100)
+    _ = await waitFor(3) { ws1.inspectorTerminal != nil && (ws1.inspectorTerminal?.foregroundPID ?? 0) > 0 }
     controller.root.layoutSubtreeIfNeeded()
+    let shell1 = ws1.inspectorTerminal
     report.check("clicking terminalButton from .preview opens .terminal tab",
                  controller.model.inspectorVisible
                  && controller.model.inspectorTab == .terminal
@@ -80,17 +81,9 @@ func runSessionCommandDockInspectorTerminal() async -> Int32 {
     report.check("terminalButton reports expanded accessibilityValue",
                  (dock.terminalButton.accessibilityValue() as? String) == "已展開",
                  "val=\((dock.terminalButton.accessibilityValue() as? String) ?? "nil")")
-
-    // 2. Click the existing "開啟終端機" action in rightInspectorHost to launch a real shell.
-    var clickedLaunch = false
-    if let launchBtn = findInspectorButton(in: controller.root.rightInspectorHost, titled: "開啟終端機") {
-        clickedLaunch = await clickInspectorElement(launchBtn, in: controller.root.rightInspectorHost)
-    }
-    _ = await waitFor(3) { ws1.inspectorTerminal != nil && (ws1.inspectorTerminal?.foregroundPID ?? 0) > 0 }
-    let shell1 = ws1.inspectorTerminal
-    report.check("launch action starts live shell in Inspector terminal",
-                 clickedLaunch && shell1 != nil && (shell1?.foregroundPID ?? 0) > 0,
-                 "clicked=\(clickedLaunch) pid=\(shell1?.foregroundPID ?? 0)")
+    report.check("clicking terminalButton immediately launches live shell in Inspector terminal",
+                 shell1 != nil && (shell1?.foregroundPID ?? 0) > 0,
+                 "pid=\(shell1?.foregroundPID ?? 0)")
 
     // 3. Clicking middle dock button while `.terminal` is visible toggles Inspector closed and returns focus to pane1.
     await click(dock.terminalButton, at: NSPoint(x: dock.terminalButton.bounds.midX, y: dock.terminalButton.bounds.midY))

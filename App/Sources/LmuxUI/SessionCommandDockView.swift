@@ -164,7 +164,7 @@ public final class SessionCommandDockButton: NSView {
     }
 }
 
-/// Centered 3-icon liquid glass dock sitting between the terminal split tree and the Window Footer.
+/// Centered 3-icon liquid glass dock floating over the bottom of the central terminal canvas.
 @MainActor
 public final class SessionCommandDockView: NSView {
     public static let naturalSize = NSSize(
@@ -175,12 +175,25 @@ public final class SessionCommandDockView: NSView {
     )
 
     public let backdrop = GlassBackdropView(
-        materialStyle: .popover,
+        materialStyle: .hudWindow,
+        blendingMode: .withinWindow,
         translucentTint: T.Colors.commandDockTint,
         opaqueTint: T.Colors.commandDockOpaque
     )
     private let pillClipView = CapsuleClipView()
     private let borderView = CapsuleBorderView()
+    private let glassEffectView: NSView? = {
+        if #available(macOS 26.0, *) {
+            let v = NSGlassEffectView()
+            v.style = .clear
+            v.tintColor = T.Colors.commandDockGlassTint.nsColor
+            if #available(macOS 27.0, *) {
+                v.effectIsInteractive = true
+            }
+            return v
+        }
+        return nil
+    }()
 
     public let commandButton = SessionCommandDockButton(
         symbolName: "command",
@@ -229,15 +242,18 @@ public final class SessionCommandDockView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.35
-        layer?.shadowRadius = 10
-        layer?.shadowOffset = NSSize(width: 0, height: -4)
+        layer?.shadowOpacity = 0.55
+        layer?.shadowRadius = 16
+        layer?.shadowOffset = NSSize(width: 0, height: -5)
 
         setAccessibilityRole(.group)
         setAccessibilityLabel("工作台捷徑")
 
         pillClipView.addSubview(backdrop)
         addSubview(pillClipView)
+        if let glassEffectView {
+            addSubview(glassEffectView)
+        }
         addSubview(borderView)
         for btn in orderedButtons {
             addSubview(btn)
@@ -246,12 +262,43 @@ public final class SessionCommandDockView: NSView {
                 return self.handleButtonKeyDown(event, from: btn)
             }
         }
+        backdrop.onUpdate = { [weak self] in
+            self?.syncGlassPresentation()
+        }
+        syncGlassPresentation()
         wireActions()
     }
 
     public required init?(coder: NSCoder) { fatalError() }
 
     public var onExitDockFocus: (() -> Void)?
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        let pill = NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
+        guard pill.contains(local) else { return nil }
+        return super.hitTest(point)
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        syncGlassPresentation()
+    }
+
+    private func syncGlassPresentation() {
+        let useNativeGlass = glassEffectView != nil && !backdrop.isOpaqueFallback
+        pillClipView.isHidden = useNativeGlass
+        borderView.isOpaqueFallback = backdrop.isOpaqueFallback
+        borderView.isHidden = false
+        glassEffectView?.isHidden = !useNativeGlass
+        if #available(macOS 26.0, *), let gv = glassEffectView as? NSGlassEffectView {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                gv.tintColor = isDark ? nil : T.Colors.commandDockGlassTint.nsColor
+            }
+        }
+    }
 
     private func wireActions() {
         commandButton.action = { [weak self] in self?.actions.onCommand() }
@@ -319,6 +366,20 @@ public final class SessionCommandDockView: NSView {
         pillClipView.frame = bounds
         backdrop.frame = pillClipView.bounds
         borderView.frame = bounds
+        if let glassEffectView {
+            glassEffectView.frame = bounds
+            if #available(macOS 26.0, *), let gv = glassEffectView as? NSGlassEffectView {
+                gv.cornerRadius = bounds.height / 2
+            }
+        }
+        if bounds.width > 0, bounds.height > 0 {
+            layer?.shadowPath = CGPath(
+                roundedRect: bounds,
+                cornerWidth: bounds.height / 2,
+                cornerHeight: bounds.height / 2,
+                transform: nil
+            )
+        }
 
         let padX = T.Layout.commandDockPaddingX
         let padY = T.Layout.commandDockPaddingY
@@ -348,23 +409,95 @@ private final class CapsuleClipView: NSView {
 }
 
 private final class CapsuleBorderView: NSView {
+    var isOpaqueFallback = false {
+        didSet {
+            if isOpaqueFallback != oldValue { needsDisplay = true }
+        }
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 2, bounds.height > 2 else { return }
-        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
-        T.Colors.commandDockBorder.nsColor.setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let outerRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let outerPath = NSBezierPath(
+            roundedRect: outerRect,
+            xRadius: outerRect.height / 2,
+            yRadius: outerRect.height / 2
+        )
 
-        // Specular top arc accent matching Liquid Glass capsule rim.
-        let topArc = NSBezierPath()
-        let insetX = min(bounds.width * 0.25, bounds.height * 0.6)
-        topArc.move(to: NSPoint(x: insetX, y: bounds.height - 1))
-        topArc.line(to: NSPoint(x: bounds.width - insetX, y: bounds.height - 1))
+        if !isOpaqueFallback {
+            // Subtle curved-glass specular sheen inside the pill without adding milky opacity.
+            NSGraphicsContext.saveGraphicsState()
+            outerPath.addClip()
+            let sheen = isDark
+                ? NSGradient(
+                    colors: [
+                        NSColor.white.withAlphaComponent(0.10),
+                        NSColor.white.withAlphaComponent(0.02),
+                        NSColor.white.withAlphaComponent(0.00),
+                        NSColor.white.withAlphaComponent(0.04),
+                    ],
+                    atLocations: [0.0, 0.34, 0.70, 1.0],
+                    colorSpace: .sRGB
+                )
+                : NSGradient(
+                    colors: [
+                        NSColor.white.withAlphaComponent(0.32),
+                        NSColor.white.withAlphaComponent(0.06),
+                        NSColor.white.withAlphaComponent(0.00),
+                        NSColor.white.withAlphaComponent(0.14),
+                    ],
+                    atLocations: [0.0, 0.38, 0.75, 1.0],
+                    colorSpace: .sRGB
+                )
+            sheen?.draw(
+                from: NSPoint(x: bounds.midX, y: bounds.height),
+                to: NSPoint(x: bounds.midX, y: 0),
+                options: []
+            )
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        T.Colors.commandDockBorder.nsColor.setStroke()
+        outerPath.lineWidth = 1
+        outerPath.stroke()
+
+        // Specular top rim wrapping smoothly into the capsule shoulders.
+        let innerRect = bounds.insetBy(dx: 1.0, dy: 1.0)
+        let innerPath = NSBezierPath(
+            roundedRect: innerRect,
+            xRadius: innerRect.height / 2,
+            yRadius: innerRect.height / 2
+        )
+
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: NSRect(
+            x: 0,
+            y: bounds.height * 0.45,
+            width: bounds.width,
+            height: bounds.height * 0.55
+        )).addClip()
         T.Colors.commandDockTopRim.nsColor.setStroke()
-        topArc.lineWidth = 0.75
-        topArc.stroke()
+        innerPath.lineWidth = 1.0
+        innerPath.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+
+        if !isOpaqueFallback {
+            // Subtle bottom edge catchlight for thick lens depth.
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: NSRect(
+                x: 0,
+                y: 0,
+                width: bounds.width,
+                height: bounds.height * 0.35
+            )).addClip()
+            NSColor.white.withAlphaComponent(isDark ? 0.18 : 0.45).setStroke()
+            innerPath.lineWidth = 0.75
+            innerPath.stroke()
+            NSGraphicsContext.restoreGraphicsState()
+        }
     }
 }
 
@@ -399,7 +532,7 @@ extension LmuxController {
                 if terminalVisible {
                     self.toggleInspector()
                 } else {
-                    self.showInspectorTab(.terminal)
+                    self.revealAndLaunchInspectorTerminal()
                 }
                 self.syncCommandDockState()
             },

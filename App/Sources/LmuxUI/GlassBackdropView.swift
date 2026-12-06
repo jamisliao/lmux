@@ -64,12 +64,14 @@ public class GlassBackdropView: NSView {
     public var forceOpaque = false { didSet { update() } }
     /// Set while dragging resize handles / split dividers or during window live resize to pause blur recomputation.
     public var isResizing = false { didSet { if isResizing != oldValue { update() } } }
+    public var onUpdate: (() -> Void)?
 
     private var accessibilityObserver: NSObjectProtocol?
 
     public init(
         frame: NSRect = .zero,
         materialStyle: NSVisualEffectView.Material = .sidebar,
+        blendingMode: NSVisualEffectView.BlendingMode = .behindWindow,
         translucentTint: LmuxTokens.DynamicColor,
         opaqueTint: LmuxTokens.DynamicColor,
         showsBottomHairline: Bool = false
@@ -80,7 +82,7 @@ public class GlassBackdropView: NSView {
         self.bottomHairline = showsBottomHairline ? ColorView(T.Colors.glassBorder.nsColor) : nil
         super.init(frame: frame)
         self.material.material = materialStyle
-        self.material.blendingMode = .behindWindow
+        self.material.blendingMode = blendingMode
         self.material.state = .followsWindowActiveState
         addSubview(self.material)
         addSubview(self.tint)
@@ -117,6 +119,7 @@ public class GlassBackdropView: NSView {
         tint.color = (opaque ? opaqueTint : translucentTint).nsColor
         specular.color = T.Colors.specularHighlight.nsColor
         bottomHairline?.color = T.Colors.glassBorder.nsColor
+        onUpdate?()
     }
 
     public override func layout() {

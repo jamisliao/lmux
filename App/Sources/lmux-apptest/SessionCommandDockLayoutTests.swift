@@ -27,15 +27,18 @@ func runSessionCommandDockLayout() async -> Int32 {
     let dock = controller.root.content.commandDockView
     let content = controller.root.content
     let paneFrameDark = content.paneFrame
-    report.check("dark canvas uses 5pt inset",
-                 abs(paneFrameDark.minX - 5) <= 0.5 && abs(paneFrameDark.minY - 5) <= 0.5,
-                 "paneFrame=\(paneFrameDark)")
+    report.check("dark canvas uses 5pt symmetric inset",
+                 abs(paneFrameDark.minX - 5) <= 0.5
+                 && abs(paneFrameDark.minY - 5) <= 0.5
+                 && abs((content.bounds.maxY - paneFrameDark.maxY) - 5) <= 0.5,
+                 "paneFrame=\(paneFrameDark) content=\(content.bounds)")
     report.check("dock is visible on terminal tab", !dock.isHidden)
     report.check("dock is horizontally centered in content canvas",
                  abs(dock.frame.midX - content.bounds.midX) <= 1.5,
                  "dock=\(dock.frame) content=\(content.bounds)")
-    report.check("dock does not overlap terminal pane frame",
-                 dock.frame.minY >= paneFrameDark.maxY - 0.5,
+    report.check("dock floats over bottom of terminal pane frame",
+                 dock.frame.minY >= paneFrameDark.minY
+                 && dock.frame.maxY <= paneFrameDark.maxY - 0.5,
                  "dock=\(dock.frame) paneFrame=\(paneFrameDark)")
     report.check("content canvas stays above Footer",
                  content.frame.maxY <= controller.root.footerHost.frame.minY + 0.5,
@@ -54,8 +57,10 @@ func runSessionCommandDockLayout() async -> Int32 {
     controller.window.setFrame(NSRect(x: 0, y: 0, width: 520, height: 340), display: false)
     controller.root.layoutSubtreeIfNeeded()
     let narrowPane = content.paneFrame
-    report.check("narrow/short window keeps dock below terminal pane and above footer",
-                 !dock.isHidden && dock.frame.minY >= narrowPane.maxY - 0.5
+    report.check("narrow/short window keeps dock floating over terminal pane and above footer",
+                 !dock.isHidden
+                 && dock.frame.minY >= narrowPane.minY
+                 && dock.frame.maxY <= narrowPane.maxY - 0.5
                  && content.frame.maxY <= controller.root.footerHost.frame.minY + 0.5
                  && narrowPane.height >= 40,
                  "narrowPane=\(narrowPane) dock=\(dock.frame)")
@@ -76,13 +81,17 @@ func runSessionCommandDockLayout() async -> Int32 {
     let splitPane = controller.split(pane, .right)
     if let splitPane { _ = await sinks.waitReady(splitPane.id) }
     controller.root.layoutSubtreeIfNeeded()
-    report.check("dock stays visible and non-overlapping after split",
-                 !dock.isHidden && dock.frame.minY >= content.paneFrame.maxY - 0.5)
+    report.check("dock stays visible and floating inside pane after split",
+                 !dock.isHidden
+                 && dock.frame.minY >= content.paneFrame.minY
+                 && dock.frame.maxY <= content.paneFrame.maxY - 0.5)
 
     controller.menuToggleSplitZoom(nil)
     controller.root.layoutSubtreeIfNeeded()
     report.check("dock stays visible after split zoom",
-                 !dock.isHidden && dock.frame.minY >= content.paneFrame.maxY - 0.5)
+                 !dock.isHidden
+                 && dock.frame.minY >= content.paneFrame.minY
+                 && dock.frame.maxY <= content.paneFrame.maxY - 0.5)
     controller.menuToggleSplitZoom(nil)
 
     let ws1 = controller.model.selected

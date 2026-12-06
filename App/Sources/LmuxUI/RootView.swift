@@ -601,8 +601,8 @@ final class ContentHeaderView: TitlebarDragView {
 }
 
 /// Center canvas host: paints the subtle Liquid Glass canvas backdrop, insets the active
-/// split tree or pane view (`5pt` dark / `paneGap` light), and anchors the centered 3-icon
-/// Session Command Dock below the terminal split tree above the Window Footer.
+/// split tree or pane view (`5pt` dark / `paneGap` light), and floats the centered 3-icon
+/// Session Command Dock over the bottom of the terminal canvas above the Window Footer.
 final class ContentCanvasView: FlippedView {
     let canvasBackdrop = GlassBackdropView(
         materialStyle: .underWindowBackground,
@@ -639,17 +639,10 @@ final class ContentCanvasView: FlippedView {
         showsCommandDock && bounds.height >= 100 && bounds.width >= 100
     }
 
-    private var bottomReservedHeight: CGFloat {
-        guard dockVisibleForBounds else { return outerInset }
-        return T.Layout.commandDockMarginTop
-            + SessionCommandDockView.naturalSize.height
-            + T.Layout.commandDockMarginBottom
-    }
-
     var paneFrame: NSRect {
         let padX = bounds.width >= 32 ? outerInset : 0
         let padTop = bounds.height >= 32 ? outerInset : 0
-        let padBottom = bounds.height >= 32 ? bottomReservedHeight : 0
+        let padBottom = bounds.height >= 32 ? outerInset : 0
         return NSRect(
             x: padX,
             y: padTop,
@@ -689,8 +682,8 @@ final class ContentCanvasView: FlippedView {
             let dockH = natural.height
             let dockX = round((bounds.width - dockW) / 2)
             let dockY = max(
-                target.maxY + T.Layout.commandDockMarginTop,
-                bounds.height - T.Layout.commandDockMarginBottom - dockH
+                target.minY + 4,
+                target.maxY - T.Layout.commandDockFloatingMarginBottom - dockH
             )
             commandDockView.frame = NSRect(x: dockX, y: dockY, width: dockW, height: dockH)
         }

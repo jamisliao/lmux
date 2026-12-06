@@ -275,16 +275,19 @@ extension LmuxController {
     @objc func menuRename(_ s: Any?) { if let w = model.selected { promptRename(w) } }
     @objc func menuToggleSidebar(_ s: Any?) { toggleSidebar() }
     @objc func menuToggleInspector(_ s: Any?) { toggleInspector() }
-    @objc func menuOpenInspectorTerminal(_ s: Any?) {
+    func revealAndLaunchInspectorTerminal() {
         guard let workspace = model.selected else { return }
         showInspectorTab(.terminal)
-        root.layoutSubtreeIfNeeded()
-        guard !root.rightInspectorHost.isHidden else {
+        root?.layoutSubtreeIfNeeded()
+        guard root?.rightInspectorHost.isHidden == false else {
             pendingInspectorTerminalFocus = nil
             return
         }
         openInspectorTerminal(in: workspace)
         updateInspectorTerminalVisibility()
+    }
+    @objc func menuOpenInspectorTerminal(_ s: Any?) {
+        revealAndLaunchInspectorTerminal()
     }
     @objc func menuToggleSplitZoom(_ s: Any?) { toggleSplitZoom() }
     @objc func menuSearchHistory(_ s: Any?) { searchHistory() }
