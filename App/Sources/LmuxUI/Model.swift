@@ -202,6 +202,8 @@ public final class Pane: Identifiable {
     }
     /// Existing `.md` and `.html` files created or modified during this pane's active session.
     public var sessionDocuments: [SessionDocument] = []
+    /// Observable command handoffs for the active Claude session in this pane.
+    public var commandHandoffs = SessionCommandHandoffState()
     @ObservationIgnored var statusLineBoundAtNanos: UInt64?
     /// Which agent that session belongs to (the hook events say; persisted).
     public var agentKind: AgentKind = .claude

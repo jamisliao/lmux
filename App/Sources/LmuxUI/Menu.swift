@@ -126,6 +126,7 @@ extension LmuxController {
         win.addItem(.separator())
         add(win, "Next Pane", #selector(menuNextPane(_:)), ghostty: "goto_split:next", fallback: ("]", .command))
         add(win, "Previous Pane", #selector(menuPreviousPane(_:)), ghostty: "goto_split:previous", fallback: ("[", .command))
+        add(win, "Focus Command Dock", #selector(menuFocusCommandDock(_:)), fallback: ("k", [.command, .shift]), id: "focusCommandDock")
         add(win, "Next Tab", #selector(menuNextTab(_:)), ghostty: "next_tab", fallback: ("]", [.command, .shift]))
         add(win, "Previous Tab", #selector(menuPreviousTab(_:)), ghostty: "previous_tab", fallback: ("[", [.command, .shift]))
         add(win, "Move Tab Right", #selector(menuMoveTabRight(_:)), fallback: ("]", [.command, .shift, .option]), id: "moveTabRight")
@@ -315,6 +316,7 @@ extension LmuxController {
     @objc func menuNextNeedsInput(_ s: Any?) { jumpToNextNeedsInput() }
     @objc func menuNextPane(_ s: Any?) { moveFocus(.next) }
     @objc func menuPreviousPane(_ s: Any?) { moveFocus(.previous) }
+    @objc func menuFocusCommandDock(_ s: Any?) { focusCommandDock() }
     @objc func menuNextWorkspace(_ s: Any?) { selectRelative(1) }
     @objc func menuPreviousWorkspace(_ s: Any?) { selectRelative(-1) }
     @objc func menuSelectWorkspace(_ s: Any?) {

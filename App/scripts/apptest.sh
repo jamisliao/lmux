@@ -8,6 +8,7 @@
 #                                           temp ZDOTDIR / HISTFILE, see isolated-shell.sh)
 #   App/scripts/apptest.sh --quick          only the main pass (no restore / 50MB transcript / latency runs)
 #   App/scripts/apptest.sh --inspector-terminal [CASE ...]   all Inspector cases, or the named subset
+#   App/scripts/apptest.sh --session-command-dock [CASE ...] all Session Command Dock cases, or the named subset
 #   App/scripts/apptest.sh --rewind         only ✎ × ⌘Z on the fake rewind menu (part of the main pass too)
 #   App/scripts/apptest.sh --preview        only the preview suite (preview-check, preview-webkit-check, --preview, --preview-restore)
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
@@ -496,8 +497,26 @@ run_inspector_terminal_suite() {
       "$BIN/lmux-apptest" --inspector-terminal "$case_name" 2>/dev/null | filter || phase_failed $?
   done
 }
+run_session_command_dock_suite() {
+  local case_name state
+  if [ "$#" -eq 0 ]; then set -- smoke source-lifecycle source draft copy-fallback handoff-ui inspector-terminal documents-preview layout accessibility dock-focus canvas-material chrome-material; fi
+  for case_name in "$@"; do
+    state="$(mktemp -d "$T/session-command-dock.XXXXXX")"
+    echo 'command = /bin/sh' > "$state/lmux-config"
+    LMUX_STATE_DIR="$state" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+      LMUX_CONFIG_FILE="$state/lmux-config" LMUX_TEST_INTEGRATED_SHELL="$T/shell/pane-shell" \
+      "$BIN/lmux-apptest" --session-command-dock "$case_name" 2>/dev/null | filter || phase_failed $?
+  done
+}
 if [ "${1:-}" = "--inspector-terminal" ]; then
   run_inspector_terminal_suite "${@:2}"
+  windows_unseen || status=1
+  exit "$status"
+fi
+if [ "${1:-}" = "--session-command-dock" ]; then
+  run_session_command_dock_suite "${@:2}"
+  leftovers || status=1
+  history_unchanged || status=1
   windows_unseen || status=1
   exit "$status"
 fi
@@ -563,6 +582,7 @@ LMUX_STATE_DIR="$T/security" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" 
 # Right Inspector native Ask panel, CLI/socket flow, context extraction, security refs, focus & shortcuts.
 run_inspector_ask_suite
 run_inspector_terminal_suite
+run_session_command_dock_suite
 # Contrast: Claude Code's real output (its dark and light themes) and ls / git / ANSI samples stay
 # readable in every theme pair, measured from the renderer's pixels (fixtures: scripts/contrast).
 mkdir -p "$T/contrast"

@@ -192,6 +192,8 @@ final class RootView: FlippedView {
         titlebarBackdrop.isResizing = active
         rightInspectorBackdrop.isResizing = active
         footerBackdrop.isResizing = active
+        content.canvasBackdrop.isResizing = active
+        content.commandDockView.isResizing = active
     }
 
     /// Re-layout when the sidebar is toggled or resized (from anywhere).
@@ -327,6 +329,9 @@ final class RootView: FlippedView {
         hudClock.setSurfaceVisible(canFitInspector && model.showsHUDTrace, for: .trace)
         rightInspectorHandle.isHidden = !canFitInspector
 
+        if wasInspectorHidden != rightInspectorHost.isHidden {
+            controller?.syncCommandDockState()
+        }
         let inspectorJustHidden = !wasInspectorHidden && rightInspectorHost.isHidden
         let terminalJustShown = wasInspectorHidden && !rightInspectorHost.isHidden &&
             model.inspectorTab == .terminal && model.selected?.inspectorTerminal != nil
@@ -407,6 +412,8 @@ final class RootView: FlippedView {
         // so the full non-button titlebar area remains draggable / double-clickable)
         let contentX = visible ? effectiveSw : clusterX + cw + 8
         header.frame = NSRect(x: contentX, y: 0, width: max(0, rightClusterX - contentX), height: tb)
+        let activePane = model.selected?.zoomedPane ?? model.selected?.focusedPane
+        content.showsCommandDock = activePane?.surface != nil
         content.frame = NSRect(x: effectiveSw, y: tb, width: max(0, W - effectiveSw - rw), height: midH)
 
         // plugin 的 bar 放在 sidebar 最底部。集中寫在 layout() 最後：上面的版面計算怎麼改，
@@ -593,26 +600,100 @@ final class ContentHeaderView: TitlebarDragView {
     }
 }
 
-/// Center canvas host: paints the subtle Liquid Glass canvas backdrop and insets the active
-/// split tree or pane view by `paneGap` so floating `10pt` rounded pane cards breathe cleanly.
+/// Center canvas host: paints the subtle Liquid Glass canvas backdrop, insets the active
+/// split tree or pane view (`5pt` dark / `paneGap` light), and anchors the centered 3-icon
+/// Session Command Dock below the terminal split tree above the Window Footer.
 final class ContentCanvasView: FlippedView {
+    let canvasBackdrop = GlassBackdropView(
+        materialStyle: .underWindowBackground,
+        translucentTint: T.Colors.canvasTint,
+        opaqueTint: T.Colors.canvasBackdrop
+    )
+    let treeSlot = FlippedView()
+    let commandDockView = SessionCommandDockView()
+    var showsCommandDock = true {
+        didSet {
+            if showsCommandDock != oldValue {
+                commandDockView.isHidden = !showsCommandDock
+                needsLayout = true
+            }
+        }
+    }
+
+    override init(frame: NSRect = .zero) {
+        super.init(frame: frame)
+        addSubview(canvasBackdrop)
+        addSubview(treeSlot)
+        addSubview(commandDockView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var outerInset: CGFloat {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? T.Layout.commandDockCanvasInsetDark
+            : T.Layout.paneGap
+    }
+
+    private var dockVisibleForBounds: Bool {
+        showsCommandDock && bounds.height >= 100 && bounds.width >= 100
+    }
+
+    private var bottomReservedHeight: CGFloat {
+        guard dockVisibleForBounds else { return outerInset }
+        return T.Layout.commandDockMarginTop
+            + SessionCommandDockView.naturalSize.height
+            + T.Layout.commandDockMarginBottom
+    }
+
     var paneFrame: NSRect {
-        let padX = bounds.width >= 32 ? T.Layout.paneGap : 0
-        let padY = bounds.height >= 32 ? T.Layout.paneGap : 0
-        return bounds.insetBy(dx: padX, dy: padY)
+        let padX = bounds.width >= 32 ? outerInset : 0
+        let padTop = bounds.height >= 32 ? outerInset : 0
+        let padBottom = bounds.height >= 32 ? bottomReservedHeight : 0
+        return NSRect(
+            x: padX,
+            y: padTop,
+            width: max(0, bounds.width - padX * 2),
+            height: max(0, bounds.height - padTop - padBottom)
+        )
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .darkAqua {
+            T.Colors.canvasBackdrop.nsColor.setFill()
+            dirtyRect.fill()
+        }
     }
 
     override func layout() {
         super.layout()
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        canvasBackdrop.isHidden = !isDark
+        canvasBackdrop.frame = bounds
+        let dockVisible = dockVisibleForBounds
+        commandDockView.isHidden = !dockVisible
         let target = paneFrame
-        for sub in subviews where !(sub is TabDropPreview) {
-            sub.frame = target
+        treeSlot.frame = target
+        for sub in treeSlot.subviews {
+            sub.frame = treeSlot.bounds
         }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        T.Colors.canvasBackdrop.nsColor.setFill()
-        dirtyRect.fill()
+        if dockVisible {
+            let natural = SessionCommandDockView.naturalSize
+            let dockW = min(natural.width, max(0, bounds.width - 8))
+            let dockH = natural.height
+            let dockX = round((bounds.width - dockW) / 2)
+            let dockY = max(
+                target.maxY + T.Layout.commandDockMarginTop,
+                bounds.height - T.Layout.commandDockMarginBottom - dockH
+            )
+            commandDockView.frame = NSRect(x: dockX, y: dockY, width: dockW, height: dockH)
+        }
     }
 }
 

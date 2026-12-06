@@ -144,6 +144,7 @@ public final class PaneView: FlippedView {
     let header = PaneHeaderView()
     let ring = RingView()
     let overlay = PaneOverlayView(frame: .zero)
+    public let topHighlight = SpecularHighlightView(T.Colors.terminalTopHighlight.nsColor)
     /// The scrollback's overlay scroller (over the terminal, under lmux's overlays). 預覽 tab 沒有捲軸，是 nil。
     let scroller: SurfaceScroller?
     /// The workspace is split; the header shows only if the pane also has a title.
@@ -170,6 +171,8 @@ public final class PaneView: FlippedView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer.borderWidth = Self.borderWidth(isFocused: self.isFocused)
             layer.borderColor = Self.borderColor(isFocused: self.isFocused).nsColor.cgColor
+            layer.backgroundColor = T.Colors.windowBackground.nsColor.cgColor
+            self.topHighlight.color = T.Colors.terminalTopHighlight.nsColor
         }
     }
 
@@ -223,6 +226,7 @@ public final class PaneView: FlippedView {
             addSubview(preview)
         }
         addSubview(overlay)
+        addSubview(topHighlight)
         addSubview(ring)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -239,6 +243,8 @@ public final class PaneView: FlippedView {
         pane?.preview?.frame = sf
         scroller?.frame = sf
         overlay.frame = sf
+        topHighlight.isHidden = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .darkAqua
+        topHighlight.frame = NSRect(x: 0, y: 0, width: bounds.width, height: min(1, bounds.height))
         ring.frame = bounds
     }
 }

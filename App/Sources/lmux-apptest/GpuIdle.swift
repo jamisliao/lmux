@@ -222,7 +222,8 @@ func runGpuIdle(control: Bool = false) async -> Int32 {
     c.window.setFrame(NSRect(x: f0.minX, y: f0.minY, width: f0.width - 240, height: f0.height - 160), display: true)
     c.window.contentView?.layoutSubtreeIfNeeded()
     r.check("window resized while every pane is released: each frame is redrawn at the new size, bands kept",
-            await waitFor(3) { visible.allSatisfy { frameFits($0) && bands($0, perBand: perBand) >= 1.5 } },
+            // Account for the bottom command dock inset (~1 terminal row fewer per vertical split half at -160pt).
+            await waitFor(3) { visible.allSatisfy { frameFits($0) && bands($0, perBand: perBand) >= 1.4 } },
             "\(visible.map { "\(frameFits($0)) \(bands($0, perBand: perBand))" })")
     await sleepMs(idleRelease)
     c.window.setFrame(f0, display: true)

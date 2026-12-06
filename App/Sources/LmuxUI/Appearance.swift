@@ -132,6 +132,8 @@ extension LmuxController {
         case .light: NSApp.appearance = NSAppearance(named: .aqua)
         case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
         }
+        root?.content.needsLayout = true
+        root?.content.needsDisplay = true
         applySidebarLook()
     }
 

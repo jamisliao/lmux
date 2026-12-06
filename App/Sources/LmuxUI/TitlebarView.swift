@@ -39,6 +39,9 @@ public final class TitlebarChipState {
 }
 
 public struct TitlebarCenterChip: View {
+    public static let pillFillColor = T.Colors.chromeChipFill
+    public static let pillHighlightColor = T.Colors.chromeChipHighlight
+
     @Bindable var state: TitlebarChipState
     public var onDoubleClickTitle: (() -> Void)?
 
@@ -144,12 +147,12 @@ public struct TitlebarCenterChip: View {
         .background(
             GeometryReader { geo in
                 Capsule()
-                    .fill(T.Colors.glassCard.color)
+                    .fill(Self.pillFillColor.color)
                     .overlay(
                         Capsule()
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [T.Colors.glassHighlightBorder.color, T.Colors.glassBorder.color],
+                                    colors: [Self.pillHighlightColor.color, T.Colors.glassBorder.color],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),

@@ -82,7 +82,23 @@ class Handler(BaseHTTPRequestHandler):
         if 'ASKTOOL' in words and not after_tool:
             tool = {'type': 'tool_use', 'id': 'toolu_mock_%d' % int(time.time() * 1000), 'name': 'Bash',
                     'input': {'command': 'curl -s https://example.invalid/lmux-e2e', 'description': 'Fetch a page'}}
-        text = 'Wrote it.' if after_tool else 'OK ' + ''.join(ch for ch in prompt[:24] if ch.isalnum() or ch == ' ').strip()
+        if 'LMUX_DOCK_MULTI' in words and not after_tool:
+            text = (
+                "Run this multiline command manually:\n\n"
+                "```lmux-command\n"
+                "printf '%s\\n' \\\n"
+                "  multiline > draft-marker.txt\n"
+                "```"
+            )
+        elif 'LMUX_DOCK_DRAFT' in words and not after_tool:
+            text = (
+                "Please run this command manually:\n\n"
+                "```lmux-command\n"
+                "printf '%s\\n' original > draft-marker.txt\n"
+                "```"
+            )
+        else:
+            text = 'Wrote it.' if after_tool else 'OK ' + ''.join(ch for ch in prompt[:24] if ch.isalnum() or ch == ' ').strip()
         usage = {'input_tokens': 10, 'output_tokens': 5, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0}
         content = [tool] if tool else [{'type': 'text', 'text': text}]
         stop = 'tool_use' if tool else 'end_turn'

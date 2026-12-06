@@ -1,6 +1,6 @@
 # 單一 Backdrop Material 配半透明覆層模擬 Liquid Glass 卡片
 
-視覺上對齊 `preview-mockup.html` 的雙主題 Apple Liquid Glass（High-Key Crystal 淺色高透玻璃與 Obsidian Midnight 深色玻璃），但原生 AppKit/SwiftUI 端僅在 Titlebar、左側欄、**右側 Inspector** 與 **底部狀態列** 底層掛載單層 `NSVisualEffectView`，不在捲動中的每張 Workspace 卡片、通知卡片或 **Pane Tab Strip** 標籤上逐一疊加系統模糊材質；卡片層次改由高對比半透明覆層、物理高光細邊與陰影模擬，並配合全域 `isResizing` 拖曳降級，避免捲動或拉寬面板時因多重離屏高斯模糊造成 libghostty 終端機掉幀。
+視覺上對齊 `preview-mockup.html` 與 `session-command-dock/mockup.html` 的雙主題 Apple Liquid Glass（High-Key Crystal 淺色高透玻璃與 Obsidian Midnight 深色玻璃），但原生 AppKit/SwiftUI 端僅在 Titlebar、左側欄、**右側 Inspector**、**底部狀態列**、中央畫布底層（`ContentCanvasView.canvasBackdrop`）與 **底部玻璃膠囊**（`SessionCommandDockView.backdrop`）掛載單層 `NSVisualEffectView`（共 6 處），不在捲動中的每張 Workspace 卡片、通知卡片或 **Pane Tab Strip** 標籤上逐一疊加系統模糊材質；卡片層次改由高對比半透明覆層、物理高光細邊與陰影模擬，並配合全域 `isResizing` 拖曳降級，避免捲動或拉寬面板時因多重離屏高斯模糊造成 libghostty 終端機掉幀。
 
 ## Considered Options
 

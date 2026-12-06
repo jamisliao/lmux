@@ -9,5 +9,6 @@
 | [session-scoped-hooks](session-scoped-hooks/README.md) | [Claude Code hook](session-scoped-hooks/session-scoped-hooks.feature)的 tab 啟動、安裝與全域 hook 遷移 |
 | [sidebar-tab-tree](sidebar-tab-tree/README.md) | 在 sidebar 展開 workspace 的 tab：顯示每個 tab 的類型、標題與 agent 狀態，點一下切換或關閉 |
 | [inspector-ask](inspector-ask/README.md) | 右側 Inspector 原生 SwiftUI 待確認面板、零 Token Session 上下文補充與 `lmux ask` CLI |
+| [session-command-dock](session-command-dock/README.md) | 中央終端機底部三圖示玻璃膠囊：Claude Code 指令交接、Beat Handoff 複製、Inspector 終端機與 Session 文件捷徑 |
 
 用詞見 [`GLOSSARY.md`](../../GLOSSARY.md)。已封存的 change 在 `../changes/archive/`。

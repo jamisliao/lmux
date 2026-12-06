@@ -252,6 +252,24 @@ extension LmuxController {
         }
         if codexRebind { pane.hover.loadedPath = nil }
 
+        if !e.isSubagent, e.agent != .claude {
+            clearCommandHandoffTracking(for: pane.id)
+            if pane.commandHandoffs.hasAnyState {
+                pane.commandHandoffs.invalidate()
+            }
+        } else if !e.isSubagent, e.agent == .claude, e.kind != .sessionStart, e.kind != .sessionEnd,
+                  let tp = e.transcriptPath, !tp.isEmpty,
+                  pane.commandHandoffs.transcriptPath != tp {
+            let prevGen = pane.commandHandoffs.generation
+            pane.commandHandoffs.noteTranscriptPath(tp)
+            if pane.commandHandoffs.generation != prevGen {
+                clearCommandHandoffTracking(for: pane.id)
+            }
+        }
+
+        var shouldEvaluateResumeHandoffs = false
+        var shouldEvaluateMainStopHandoffs = false
+
         // Titles, message actions, History.
         switch e.kind {
         case .sessionStart:
@@ -259,10 +277,41 @@ extension LmuxController {
             if resetForStart { attended(pane) }
             pane.relaunchingSessionID = nil
             pane.rewoundFrom = nil
+            if !e.isSubagent, e.agent == .claude {
+                let nextSid = pane.claudeSessionID ?? e.sessionID
+                let nextTP = e.transcriptPath ?? pane.transcriptPath
+                let sameCompact = e.source == "compact"
+                    && nextSid != nil
+                    && nextSid == pane.commandHandoffs.sessionID
+                    && (nextTP == nil || nextTP == pane.commandHandoffs.transcriptPath)
+                if !sameCompact {
+                    let prevGen = pane.commandHandoffs.generation
+                    pane.commandHandoffs.noteSessionStart(
+                        sessionID: nextSid,
+                        transcriptPath: nextTP,
+                        source: e.source
+                    )
+                    if pane.commandHandoffs.generation != prevGen {
+                        clearCommandHandoffTracking(for: pane.id)
+                    }
+                }
+                if e.source == "resume" {
+                    noteCommandHandoffResumed(for: pane, sessionID: nextSid)
+                    shouldEvaluateResumeHandoffs = true
+                }
+            }
         case .userPromptSubmit:
             pane.promptAt = ProcessInfo.processInfo.systemUptime
             promptSubmitted(pane, prompt: e.prompt)
             attended(pane)
+            if !e.isSubagent, e.agent == .claude {
+                clearCommandHandoffTracking(for: pane.id)
+                pane.commandHandoffs.noteUserPromptSubmit(
+                    sessionID: pane.claudeSessionID ?? e.sessionID,
+                    transcriptPath: e.transcriptPath ?? pane.transcriptPath,
+                    existingLastTurnUUID: pane.hover.turns.last?.uuid
+                )
+            }
         case .preInvocation:
             if isNewAgyTurn {
                 pane.promptAt = ProcessInfo.processInfo.systemUptime
@@ -273,6 +322,9 @@ extension LmuxController {
             pane.lastReplyAt = ProcessInfo.processInfo.systemUptime
             scheduleTitleRefresh(pane)
             history.scheduleRefresh()
+            if e.agent == .claude {
+                shouldEvaluateMainStopHandoffs = true
+            }
         case .sessionEnd:
             hideHoverActions(pane)
             history.scheduleRefresh()
@@ -361,6 +413,19 @@ extension LmuxController {
             // A wait that ended or began: its deadline is computed afresh (even within one burst of events).
             if agent.usageLimitResets != pane.agent.usageLimitResets { pane.usageLimitDeadline = nil }
             pane.agent = agent
+        }
+        if shouldEvaluateResumeHandoffs {
+            evaluateCommandHandoffsAfterHook(pane)
+        }
+        if shouldEvaluateMainStopHandoffs && pane.agent.state == .done {
+            noteCommandHandoffMainStop(
+                for: pane,
+                sessionID: e.sessionID ?? pane.claudeSessionID,
+                transcriptPath: e.transcriptPath ?? pane.transcriptPath,
+                expectedReply: e.lastAssistantMessage,
+                at: pane.lastReplyAt ?? ProcessInfo.processInfo.systemUptime
+            )
+            evaluateCommandHandoffsAfterHook(pane)
         }
         if e.kind == .subagentStop || (e.kind == .stop && !e.isSubagent)
             || (e.isSubagent && [.preToolUse, .postToolUse, .postToolUseFailure, .permissionRequest].contains(e.kind)) {
@@ -490,6 +555,8 @@ extension LmuxController {
         if !pane.titleState.isManual { pane.titleState = TitleState() }
         pane.titleSession = nil
         pane.transcriptPath = nil
+        clearCommandHandoffTracking(for: pane.id)
+        pane.commandHandoffs.invalidate()
         hideHoverActions(pane)
         refreshInputLabel(pane)
         if let ws = pane.workspace { refreshHeaders(ws) }
