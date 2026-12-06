@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lmux · 暗色玻璃提案</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
+    color: #edf2fa;
+    background: #0c1018;
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; padding: clamp(18px, 4vw, 52px); min-width: 320px }
+  button { color: inherit; font: inherit; cursor: pointer }
+  button:focus-visible { outline: 2px solid #a2dcff; outline-offset: 3px }
+  h1, h2, p { margin: 0 }
+  main { max-width: 1360px; margin: auto }
+  .review { display: flex; align-items: end; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-bottom: 19px }
+  .review h1 { font-size: clamp(22px, 3.5vw, 34px); letter-spacing: -.04em; font-weight: 700 }
+  .review p { color: #adb9cc; margin-top: 5px; font-size: 13px }
+  .controls { display: flex; flex-wrap: wrap; gap: 9px }
+  .control-group { display: flex; gap: 2px; padding: 3px; border: 1px solid #ffffff20; border-radius: 11px; background: #ffffff06 }
+  .control-group button { background: none; border: 0; border-radius: 7px; padding: 5px 11px; color: #bbc6d8; font-size: 12px }
+  .control-group button[aria-pressed="true"] { color: #f5f8ff; background: #31415b; box-shadow: inset 0 1px #c2e1ff28 }
+  .desktop {
+    --top-tint: rgba(18,22,32,.35);
+    --side-tint: rgba(15,22,32,.59);
+    --foot-tint: rgba(12,16,24,.68);
+    --canvas-tint: linear-gradient(155deg, rgba(19,30,48,.52), rgba(10,16,28,.42));
+    --canvas-blur: blur(24px) saturate(135%);
+    --canvas-inset: 5px;
+    --terminal-fill: linear-gradient(158deg, rgba(26,34,49,.89), rgba(13,19,31,.95) 85%);
+    --terminal-edge: #bedaff37;
+    --terminal-highlight: #d7eaff63;
+    --terminal-shadow: 0 5px 15px #050a1566, inset 0 1px #cadfff12;
+    --pane-tab-fill: #c2dcff0b;
+    --long-edge: #e4f1ff25;
+    --chip-fill: linear-gradient(170deg,#c3e6ff33,#a4cbff13 52%,#080f2261);
+    --chip-border: #badfff44;
+    --chip-top: #e2f4ff95;
+    --chip-shadow: 0 4px 10px #02061162;
+    --selection: linear-gradient(165deg,#a8ccff28,#7fa6de12 65%,#13213b30);
+    --selection-border: #bad9ff33;
+    --selection-top: #dbf2ff50;
+    --tab-fill: linear-gradient(166deg,#a8ccff30,#a8ccff10 72%);
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding: clamp(12px, 3.8vw, 52px);
+    border: 1px solid #ffffff22;
+    border-radius: 22px;
+    background:
+      radial-gradient(ellipse at 80% -15%, #7c91d7 0%, transparent 52%),
+      radial-gradient(ellipse at 5% 43%, #406c98 0%, transparent 50%),
+      radial-gradient(ellipse at 97% 76%, #344fa4 0%, transparent 53%), #172840;
+  }
+  .desktop[data-wallpaper="bright"] {
+    background:
+      radial-gradient(ellipse at 78% -15%, #bdd3ef 0%, transparent 52%),
+      radial-gradient(ellipse at 5% 40%, #93b5dd 0%, transparent 55%),
+      radial-gradient(ellipse at 99% 79%, #789bcf 0%, transparent 56%), #4d6990;
+  }
+  .desktop::before, .desktop::after {
+    content: ""; position: absolute; z-index: -1; pointer-events: none;
+    width: 125%; height: 57%; left: -7%; top: -25%;
+    border-radius: 45%; transform: rotate(-15deg);
+    background: linear-gradient(174deg,#d8eaff04 46%,#9cc6fb4d 81%,#e4f0ff92 99%);
+    box-shadow: 0 18px 68px #17264d64;
+  }
+  .desktop::after { width: 118%; left: 15%; top: 72%; transform: rotate(-24deg); opacity: .43 }
+  .desktop[data-design="current"] {
+    --top-tint: rgba(18,22,32,.48);
+    --side-tint: rgba(20,24,34,.44);
+    --foot-tint: rgba(18,22,32,.50);
+    --canvas-tint: #10141c;
+    --canvas-blur: none;
+    --canvas-inset: 8px;
+    --terminal-fill: #1a202c;
+    --terminal-edge: #ffffff18;
+    --terminal-highlight: #ffffff18;
+    --terminal-shadow: none;
+    --pane-tab-fill: #222a38;
+    --long-edge: #ffffff4d;
+    --chip-fill: #ffffff0d;
+    --chip-border: #ffffff1f;
+    --chip-top: #ffffff2e;
+    --chip-shadow: 0 1px 3px #0000001f;
+    --selection: #ffffff24;
+    --selection-border: #ffffff1f;
+    --selection-top: #ffffff1f;
+    --tab-fill: #0b0e14e6;
+  }
+  .window {
+    overflow: hidden; border-radius: 15px; border: 1px solid #d5e7ff46;
+    box-shadow: 0 25px 56px #060d20a3, 0 4px 12px #050b1952;
+  }
+  .titlebar, .footer, .left, .inspector {
+    background: linear-gradient(#11182732,#11182732), var(--surface);
+    backdrop-filter: blur(25px) saturate(132%);
+    -webkit-backdrop-filter: blur(25px) saturate(132%);
+    position: relative;
+  }
+  .titlebar::before, .footer::before {
+    content: ""; pointer-events: none; position: absolute; inset: 0 0 auto; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--long-edge) 22%, var(--long-edge) 78%, transparent);
+  }
+  .titlebar {
+    --surface: var(--top-tint);
+    display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+    min-height: 54px; gap: 8px; padding: 7px 13px; border-bottom: 1px solid #050a1280;
+  }
+  .tools, .lights, .chip, .footer, .foot-right { display: flex; align-items: center }
+  .tools { gap: 12px; color: #d2deef; font-size: 16px; line-height: 1 }
+  .tools.right { justify-content: flex-end }
+  .lights { gap: 6px; margin-right: 3px }
+  .lights i { width: 10px; height: 10px; border-radius: 50%; display: block; background: #ff635e }
+  .lights i:nth-child(2) { background: #ffc252 }
+  .lights i:nth-child(3) { background: #53d774 }
+  .chip {
+    gap: 8px; max-width: 100%; border: 1px solid var(--chip-border);
+    border-top-color: var(--chip-top); border-radius: 999px; min-width: 0;
+    background: var(--chip-fill); box-shadow: var(--chip-shadow);
+    padding: 4px 12px; font-size: 12px; white-space: nowrap;
+  }
+  .chip code { color: #d3deee; font-size: 11px; overflow: hidden; text-overflow: ellipsis }
+  .dot { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #8bdaae }
+  .workspace { display: grid; grid-template-columns: minmax(157px, 20%) minmax(0,1fr) minmax(198px, 24%); min-height: 420px }
+  .left, .inspector { --surface: var(--side-tint); min-width: 0; padding: 12px }
+  .left { border-right: 1px solid #090d166e }
+  .inspector { border-left: 1px solid #090d167c }
+  .section-label { color: #c1cde0; font-size: 10px; font-weight: 600; letter-spacing: .05em; padding: 6px 4px 8px }
+  .row {
+    border: 1px solid transparent; border-radius: 9px; padding: 9px 8px; position: relative;
+    display: flex; align-items: flex-start; gap: 8px; margin-bottom: 4px;
+  }
+  .row.selected { background: var(--selection); border-color: var(--selection-border); border-top-color: var(--selection-top) }
+  .stripe { flex: none; width: 3px; height: 14px; border-radius: 3px; margin-top: 3px; background: #94c7ff }
+  .row:nth-of-type(3) .stripe { background: #b9a3f5 }
+  .row:nth-of-type(4) .stripe { background: #85cdb1 }
+  .row strong, .row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .row div { min-width: 0 }
+  .row strong { font-size: 12px }
+  .row small { font-size: 10px; color: #c5d0e0; margin-top: 2px }
+  .canvas {
+    padding: var(--canvas-inset); min-width: 0;
+    background: var(--canvas-tint);
+    -webkit-backdrop-filter: var(--canvas-blur);
+    backdrop-filter: var(--canvas-blur);
+  }
+  .terminal {
+    height: 100%; overflow: hidden; border: 1px solid var(--terminal-edge);
+    border-top-color: var(--terminal-highlight); border-radius: 10px;
+    background: var(--terminal-fill); box-shadow: var(--terminal-shadow);
+    display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto;
+  }
+  .dock {
+    justify-self: center; display: flex; align-items: center; gap: 3px;
+    margin: 3px 0 10px; padding: 2px 5px;
+    border: 1px solid #a8cafa46; border-top-color: #d2e8ff8c;
+    border-bottom-color: #5685c244; border-radius: 999px;
+    background:
+      radial-gradient(ellipse at 34% 0%, #c0deff32, transparent 72%),
+      linear-gradient(168deg, #344a68c9, #162337c9 73%);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(12px) saturate(135%);
+    box-shadow: 0 5px 12px #0307108a, inset 0 -1px #7eb4fc15;
+  }
+  .desktop[data-design="current"] :is(.dock, .composer) { display: none }
+  .dock button {
+    position: relative; display: grid; place-items: center;
+    width: 35px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 999px;
+    background: transparent; color: #d7e7fa;
+  }
+  .dock button:hover { background: #c0daff20 }
+  .dock button:active { background: #c0daff38 }
+  .dock button[aria-pressed="true"] {
+    background: #b5d4ff22; border-color: #c7e2ff28; color: #eaf5ff;
+  }
+  .dock button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round }
+  .command-dot {
+    position: absolute; top: 4px; right: 6px; width: 5px; height: 5px; border-radius: 50%;
+    background: #a6ddff; box-shadow: 0 0 5px #90c4f67a;
+  }
+  .composer {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px;
+    margin: 0 9px 4px; padding: 5px 9px; border: 1px solid #c0d9ff27; border-radius: 7px;
+    background: #080e19a8; color: #b5c8e4;
+  }
+  .composer:focus-within { border-color: #a8d3ff75 }
+  .composer label { font-size: 10px; white-space: nowrap }
+  .composer input {
+    width: 100%; min-width: 0; padding: 3px 0; border: 0; outline: 0;
+    background: transparent; color: #e8f3ff; font: 11px ui-monospace, monospace;
+  }
+  .composer input::placeholder { color: #8d9cb4 }
+  .pane-tabs { padding: 6px; background: var(--pane-tab-fill); border-bottom: 1px solid #ffffff12; display: flex; align-items: center; gap: 5px; font-size: 11px; color: #bdcbe0 }
+  .pane-tab { padding: 3px 9px; border-radius: 6px; white-space: nowrap }
+  .pane-tab.active { background: #344053; box-shadow: inset 0 1px #ffffff16; color: #ecf2ff }
+  .pane-tab .dot { margin-right: 4px; width: 5px; height: 5px; background: #92baf5 }
+  pre { margin: 0; padding: 16px; overflow: auto; color: #dce5f4; font: 12px/1.75 ui-monospace, SFMono-Regular, Menlo, monospace }
+  .path { color: #a6c8ff }
+  .ok { color: #a4e0bd }
+  .muted { color: #a0aec5 }
+  .cursor { display: inline-block; width: 7px; height: 12px; background: #90b5df; vertical-align: -2px; border-radius: 1px }
+  .tabs { display: flex; gap: 3px; border: 1px solid #b5cfff2b; background: #11182373; border-radius: 8px; padding: 3px }
+  .tabs button { flex: 1; min-width: 0; padding: 4px 2px; white-space: nowrap; border-radius: 5px; border: 1px solid transparent; background: none; font-size: 11px; color: #cbd7e9 }
+  .tabs button[aria-selected="true"] { background: var(--tab-fill); border-color: var(--selection-border); border-top-color: var(--selection-top); color: #f6faff }
+  .inspector-content { margin-top: 11px; padding: 11px; border-radius: 9px; border: 1px solid #c7dcff1c; background: #141c2bdd }
+  .inspector-content h2 { font-size: 13px; margin-bottom: 8px }
+  .inspector-content p { font-size: 11px; color: #c2cfe0 }
+  .inspector-content p + p { margin-top: 8px }
+  .inspector-content code { color: #a6c8ff }
+  .inspector-content h2 small { font-size: 10px; font-weight: 400; color: #adbdd4 }
+  .document-list { display: grid; gap: 4px }
+  .document-row {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 7px;
+    width: 100%; padding: 7px 5px; border: 1px solid transparent; border-radius: 6px;
+    text-align: start; background: transparent;
+  }
+  .document-row:hover { background: #abc9ff12; border-color: #b2d4ff22 }
+  .document-row strong, .document-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .document-row strong { font-size: 11px }
+  .document-row small { font-size: 10px; color: #b4c1d6 }
+  .file-kind { background: #9bc7ff1b; color: #b4dbff; border-radius: 4px; padding: 2px 4px; font: 9px ui-monospace, monospace }
+  .side-shell { padding: 8px; border: 1px solid #c7dcff1c; border-radius: 5px; background: #0e1521; font-size: 11px }
+  .footer {
+    --surface: var(--foot-tint); min-height: 32px; justify-content: space-between;
+    padding: 5px 12px; gap: 9px; color: #d0dbed; font-size: 10px;
+  }
+  .foot-right { gap: 9px; white-space: nowrap }
+  .foot-control { border-radius: 5px; padding: 1px 5px; background: #a2c4fe19; box-shadow: inset 0 1px #d7e9ff3c }
+  .caption { margin-top: 12px; color: #aab9d0; font-size: 12px }
+  @media (max-width: 780px) {
+    .workspace { grid-template-columns: 135px minmax(0, 1fr) }
+    .inspector { grid-column: 1 / -1; border: 0; border-top: 1px solid #090d167c }
+    .canvas { min-height: 345px }
+    .chip code { display: none }
+    .titlebar { min-height: 45px }
+  }
+  @media (max-width: 490px) {
+    .workspace { grid-template-columns: 1fr }
+    .left { display: none }
+    .desktop { border-radius: 15px }
+    .tools > span { display: none }
+    .lights { gap: 4px }
+    .lights i { width: 8px; height: 8px }
+    .chip { padding-inline: 9px }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .titlebar, .footer, .left, .inspector { background: #1a2332; backdrop-filter: none; -webkit-backdrop-filter: none }
+    .canvas { background: #172032; backdrop-filter: none; -webkit-backdrop-filter: none }
+    .terminal { background: #1a202c }
+    .dock { background: #263750; backdrop-filter: none; -webkit-backdrop-filter: none }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="review">
+    <div>
+      <h1>lmux 暗色玻璃提案</h1>
+      <p>切換材質與桌布，對照中央畫布的透光與終端機的厚玻璃。</p>
+    </div>
+    <div class="controls">
+      <div class="control-group" role="group" aria-label="材質">
+        <button type="button" data-control="design" data-value="current" aria-pressed="false">現況參考</button>
+        <button type="button" data-control="design" data-value="proposal" aria-pressed="true">玻璃提案</button>
+      </div>
+      <div class="control-group" role="group" aria-label="桌布">
+        <button type="button" data-control="wallpaper" data-value="dim" aria-pressed="true">暗桌布</button>
+        <button type="button" data-control="wallpaper" data-value="bright" aria-pressed="false">亮桌布</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="desktop" id="desktop" data-design="proposal" data-wallpaper="dim">
+    <div class="window">
+      <div class="titlebar">
+        <div class="tools" aria-hidden="true"><div class="lights"><i></i><i></i><i></i></div><span>◧</span><span>＋</span></div>
+        <div class="chip"><span class="dot"></span><strong>lmux</strong><code>⎇ feat/preview-liquid-glass</code></div>
+        <div class="tools right" aria-hidden="true"><span>⊞</span><span>◨</span></div>
+      </div>
+      <div class="workspace">
+        <aside class="left" aria-label="工作區">
+          <div class="section-label">WORKSPACES</div>
+          <div class="row selected"><span class="stripe"></span><div><strong>lmux</strong><small>feat/preview-liquid-glass</small></div></div>
+          <div class="row"><span class="stripe"></span><div><strong>docs</strong><small>main</small></div></div>
+          <div class="row"><span class="stripe"></span><div><strong>tooling</strong><small>fix/local-baseline</small></div></div>
+        </aside>
+        <section class="canvas" aria-label="終端機">
+          <div class="terminal">
+            <div class="pane-tabs"><span class="pane-tab active"><span class="dot"></span> Claude Code</span><span class="pane-tab">build</span><span aria-hidden="true">＋</span></div>
+            <pre><span class="path">~/opensource/lmux</span> <span class="muted">❯</span> git status --short
+ M App/Sources/LmuxTokens/Tokens.swift
+ M App/Sources/LmuxUI/TitlebarView.swift
+
+<span class="path">~/opensource/lmux</span> <span class="muted">❯</span> git diff --stat
+ App/Sources/LmuxTokens/Tokens.swift  |  4 <span class="ok">++</span>--
+ App/Sources/LmuxUI/TitlebarView.swift |  6 <span class="ok">++++</span>--
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+<span class="path">~/opensource/lmux</span> <span class="muted">❯</span> <span class="cursor"></span></pre>
+            <div class="composer">
+              <label for="claude-draft">Claude Code</label>
+              <input id="claude-draft" type="text" placeholder="輸入或貼入指令" spellcheck="false">
+            </div>
+            <div class="dock" role="group" aria-label="工作台捷徑">
+              <button type="button" id="command-shortcut" aria-controls="claude-draft" aria-label="貼入 1 條待確認指令" title="貼入待確認指令">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5.5A1.5 1.5 0 1 0 5.5 7h9A1.5 1.5 0 1 0 13 5.5v9a1.5 1.5 0 1 0 1.5-1.5h-9A1.5 1.5 0 1 0 7 14.5z"/></svg>
+                <span class="command-dot" aria-hidden="true"></span>
+              </button>
+              <button type="button" data-inspect="terminal-tab" aria-controls="terminal-panel" aria-pressed="false" aria-label="側欄終端機" title="側欄終端機">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="m5.5 7.5 2.5 2.5-2.5 2.5m5 0h3.5"/></svg>
+              </button>
+              <button type="button" data-inspect="documents-tab" aria-controls="documents-panel" aria-pressed="false" aria-label="本 Session 文件" title="本 Session 文件">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 4H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h2.5"/><rect x="6.5" y="2.5" width="10.5" height="15" rx="2"/><path d="M9.5 7h4.5m-4.5 3h4.5m-4.5 3h3"/></svg>
+              </button>
+            </div>
+          </div>
+        </section>
+        <aside class="inspector" aria-label="Inspector">
+          <div class="tabs" role="tablist" aria-label="Inspector 分頁">
+            <button type="button" id="preview-tab" role="tab" aria-controls="preview-panel" aria-selected="true">預覽</button>
+            <button type="button" id="diff-tab" role="tab" aria-controls="diff-panel" aria-selected="false" tabindex="-1">變更</button>
+            <button type="button" id="activity-tab" role="tab" aria-controls="activity-panel" aria-selected="false" tabindex="-1">執行記錄</button>
+            <button type="button" id="documents-tab" role="tab" aria-controls="documents-panel" aria-selected="false" tabindex="-1">文件</button>
+            <button type="button" id="terminal-tab" role="tab" aria-controls="terminal-panel" aria-selected="false" tabindex="-1">終端機</button>
+          </div>
+          <div id="preview-panel" class="inspector-content" role="tabpanel" aria-labelledby="preview-tab" tabindex="0">
+            <h2>README.md</h2><p>lmux · macOS 終端機工作台</p><p>在工作區中切換終端機，從 Inspector 預覽檔案、檢視變更和執行記錄。</p>
+          </div>
+          <div id="diff-panel" class="inspector-content" role="tabpanel" aria-labelledby="diff-tab" tabindex="0" hidden>
+            <h2>Working Tree</h2><p><code>Tokens.swift</code></p><p><code>TitlebarView.swift</code></p>
+          </div>
+          <div id="activity-panel" class="inspector-content" role="tabpanel" aria-labelledby="activity-tab" tabindex="0" hidden>
+            <h2>最近執行</h2><p><code>git status --short</code></p><p><code>git diff --stat</code></p>
+          </div>
+          <div id="documents-panel" class="inspector-content" role="tabpanel" aria-labelledby="documents-tab" tabindex="0" hidden>
+            <h2>本 Session 文件 <small>2 檔案</small></h2>
+            <div class="document-list">
+              <button type="button" class="document-row" data-document="dark-glass-mockup.html" data-description="暗色玻璃、桌面材質和三個底部膠囊入口。">
+                <span class="file-kind">HTML</span><span><strong>dark-glass-mockup.html</strong><small>新建 · 工作區根目錄</small></span>
+              </button>
+              <button type="button" class="document-row" data-document="README.md" data-description="lmux 的安裝方式、快捷鍵和工作區操作。">
+                <span class="file-kind">MD</span><span><strong>README.md</strong><small>修改 · 工作區根目錄</small></span>
+              </button>
+            </div>
+          </div>
+          <div id="terminal-panel" class="inspector-content" role="tabpanel" aria-labelledby="terminal-tab" tabindex="0" hidden>
+            <h2>側欄終端機 <small>zsh</small></h2>
+            <pre class="side-shell"><span class="path">~/opensource/lmux</span>
+<span class="muted">❯</span> <span class="cursor"></span></pre>
+          </div>
+        </aside>
+      </div>
+      <div class="footer">
+        <span>● &nbsp; zsh &nbsp; · &nbsp; lmux</span>
+        <span class="foot-right"><span>⎇ feat/preview-liquid-glass</span><span class="foot-control">◨ Inspector</span></span>
+      </div>
+    </div>
+  </div>
+  <p class="caption">現況參考依分支色彩數值以 CSS 重現。終端機、指令草稿與文件預覽為互動示意。</p>
+</main>
+<script>
+  const desktop = document.querySelector("#desktop");
+  const controls = [...document.querySelectorAll("[data-control]")];
+
+  for (const button of controls) {
+    button.addEventListener("click", () => {
+      const { control, value } = button.dataset;
+      desktop.dataset[control] = value;
+      for (const peer of controls.filter(item => item.dataset.control === control)) {
+        peer.setAttribute("aria-pressed", String(peer === button));
+      }
+    });
+  }
+
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  const shortcuts = [...document.querySelectorAll("[data-inspect]")];
+  function selectTab(selected) {
+    for (const tab of tabs) {
+      const active = tab === selected;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
+    }
+    for (const button of shortcuts) {
+      button.setAttribute("aria-pressed", String(button.dataset.inspect === selected.id));
+    }
+  }
+
+  for (const button of shortcuts) {
+    button.addEventListener("click", () => {
+      const tab = document.getElementById(button.dataset.inspect);
+      selectTab(tab.getAttribute("aria-selected") === "true" ? document.querySelector("#preview-tab") : tab);
+    });
+  }
+
+  const draft = document.querySelector("#claude-draft");
+  document.querySelector("#command-shortcut").addEventListener("click", () => {
+    if (!draft.value) draft.value = "! git status --short";
+    draft.focus();
+  });
+
+  const preview = document.querySelector("#preview-panel");
+  for (const documentButton of document.querySelectorAll("[data-document]")) {
+    documentButton.addEventListener("click", () => {
+      preview.querySelector("h2").textContent = documentButton.dataset.document;
+      preview.querySelector("p").textContent = documentButton.dataset.description;
+      preview.querySelector("p + p").hidden = true;
+      selectTab(document.querySelector("#preview-tab"));
+      preview.focus();
+    });
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => selectTab(tab));
+    tab.addEventListener("keydown", event => {
+      const index = tabs.indexOf(tab);
+      const nextIndex = {
+        ArrowLeft: (index - 1 + tabs.length) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1
+      }[event.key];
+      if (nextIndex === undefined) return;
+      event.preventDefault();
+      selectTab(tabs[nextIndex]);
+      tabs[nextIndex].focus();
+    });
+  }
+</script>
+</body>
+</html>

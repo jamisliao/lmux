@@ -4,6 +4,7 @@ import GhosttyKit
 import LmuxHooks
 import LmuxTerminal
 import LmuxTokens
+import LmuxTranscript
 import Security
 import SwiftUI
 
@@ -108,6 +109,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     var sharedCodexServers: [Int32: Bool] = [:]
     var overlayWork: [String: DispatchWorkItem] = [:]
     var telemetryWork: [String: DispatchWorkItem] = [:]
+    var commandHandoffReloadWork: [String: DispatchWorkItem] = [:]
+    var commandHandoffTrackers: [String: CommandHandoffTracker] = [:]
+    var commandHandoffInFlightReads: [String: CommandHandoffReadKey] = [:]
+    var commandHandoffReplyLoaderForTests: ((Pane, TranscriptIndex.Turn) async -> String?)?
+    var pendingCommandDraft: [String: PendingCommandDraftDelivery] = [:]
     var telemetryGeneration: [String: UInt64] = [:]
     /// Per pane: the pending look at the transcript after Esc / Ctrl+C (`interruptKeyPressed`).
     var interruptChecks: [String: UUID] = [:]
@@ -155,6 +161,17 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     var lastSelectionAnnouncement: String?
     /// The pane a left-button press started in (a drag there selects text: no hover pill).
     weak var pressedPane: Pane?
+    /// Callbacks for the bottom-center Session Command Dock (overridable in tests).
+    public var commandDockActions = SessionCommandDockActions() {
+        didSet {
+            root?.content.commandDockView.actions = commandDockActions
+        }
+    }
+    public let commandHandoffPanel = CommandHandoffPanel()
+    var commandHandoffPopover: NSPopover?
+    public internal(set) var commandHandoffView: SessionCommandHandoffHostingView?
+    public internal(set) var lastCommandHandoffAnnouncement: String?
+    var isCommandHandoffPopoverShown = false
     /// Where a tab dragged out of its strip would land (shown while it's dragged).
     var tabDropPreview: TabDropPreview?
     /// The window was closed in full screen: it hides once full screen has ended (`windowShouldClose`).
@@ -322,6 +339,13 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         hookServer?.stop()
         controlServer?.stop()
         previewCoordinator.reset()
+        for work in commandHandoffReloadWork.values { work.cancel() }
+        commandHandoffReloadWork.removeAll()
+        commandHandoffTrackers.removeAll()
+        commandHandoffInFlightReads.removeAll()
+        pendingCommandDraft.removeAll()
+        commandHandoffPopover?.performClose(nil)
+        commandHandoffView?.window?.orderOut(nil)
         retirePaneTokens(paneIDByToken.filter { pane(id: $0.value)?.ranCodex == true }.map { ($0.key, $0.value) })
         for p in model.workspaces.flatMap(\.panes) {
             let fg = p.foregroundPID
@@ -371,6 +395,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         root.titlebarBackdrop.forceOpaque = headless
         root.rightInspectorBackdrop.forceOpaque = headless
         root.footerBackdrop.forceOpaque = headless
+        root.content.canvasBackdrop.forceOpaque = headless
+        root.content.commandDockView.backdrop.forceOpaque = headless
+        configureCommandDock()
         window = w
         previewCoordinator.window = w
         if headless {
@@ -808,6 +835,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         titleWork.removeValue(forKey: pane.id)?.cancel()
         overlayWork.removeValue(forKey: pane.id)?.cancel()
         telemetryWork.removeValue(forKey: pane.id)?.cancel()
+        clearCommandHandoffTracking(for: pane.id)
         telemetryGeneration[pane.id] = nil
         model.telemetryStore?.clear(paneID: pane.id)
         interruptChecks[pane.id] = nil
@@ -1252,15 +1280,20 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     }
 
     func rebuildContent() {
-        root.content.subviews.forEach { $0.removeFromSuperview() }
+        showTabDrop(nil)
+        root.content.treeSlot.subviews.forEach { $0.removeFromSuperview() }
         guard let ws = model.selected else { return }
         // Zoomed: only the zoomed pane's own view is in the tree, filling the content area; the
         // rest stay out of the hierarchy (and occluded, below) exactly like a hidden workspace.
         let zoomed = ws.zoomedPane
         let v: NSView = zoomed?.view ?? buildView(ws.root)
-        v.frame = root.content.paneFrame
+        let activePane = zoomed ?? ws.focusedPane
+        root.content.showsCommandDock = activePane?.surface != nil
+        v.frame = root.content.treeSlot.bounds
         v.autoresizingMask = []
-        root.content.addSubview(v)
+        root.content.treeSlot.addSubview(v)
+        root.needsLayout = true
+        syncCommandDockState()
         refreshHeaders(ws)
         let shown = ws.visiblePanes
         for p in ws.panes {
@@ -1389,6 +1422,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             }
         }
         if let terminal = visibleInspectorTerminal, fr === terminal { return }
+        if isCommandHandoffPopoverShown { return }
+        if let dock = root?.content.commandDockView, !dock.isHidden,
+           let view = fr as? NSView, view.isDescendant(of: dock) {
+            return
+        }
         if let s = fr as? SurfaceView, ws.visiblePanes.contains(where: { $0.surface === s }) { return }
         if let v = fr as? NSView, ws.visiblePanes.contains(where: { $0.preview.map { v.isDescendant(of: $0) } == true }) { return }
         if let v = fr as? NSView,

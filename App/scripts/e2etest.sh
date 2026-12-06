@@ -23,6 +23,7 @@ source "$APP_DIR/scripts/swift-sdk.sh"
 cd "$APP_DIR"
 if [ "$#" -eq 0 ]; then
   "$APP_DIR/scripts/e2etest.sh" --session-hooks
+  "$APP_DIR/scripts/e2etest.sh" --command-dock
 fi
 
 # The claude binary itself (a version manager's shim would need the real HOME).
@@ -133,6 +134,8 @@ MODE=--e2e
 [ "${1:-}" = "--bench" ] && MODE=--e2e-bench
 [ "${1:-}" = "--hover" ] && MODE=--e2e-hover
 [ "${1:-}" = "--running" ] && MODE=--e2e-running
+[ "${1:-}" = "--command-dock-transport" ] && MODE=--command-dock-transport
+[ "${1:-}" = "--command-dock" ] && MODE=--command-dock
 if [ "$#" -gt 0 ] && [ "$1" = "--session-hooks" ]; then
   MODE=--newuser
   export LMUX_APPTEST_SESSION_HOOKS=real-claude

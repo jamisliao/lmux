@@ -23,7 +23,7 @@ graph LR
 | Module | Purpose | Docs / Reference |
 |---|---|---|
 | `Core/LmuxHooks` | Hook IPC socket, Claude/Codex/Antigravity state machine & live tool stream | [README.md](../Core/Sources/LmuxHooks/README.md) |
-| `Core/LmuxTranscript` | Incremental Claude JSONL & Codex rollout parser (turns, usage telemetry) | [FORMAT.md](../Core/Sources/LmuxTranscript/FORMAT.md) |
+| `Core/LmuxTranscript` | Incremental Claude JSONL & Codex rollout parser (turns, usage telemetry, local Markdown command handoff & Beat Handoff extraction) | [FORMAT.md](../Core/Sources/LmuxTranscript/FORMAT.md) |
 | `Core/LmuxSessions` | SQLite session FTS index & archive cleanup protection | [SessionIndex.swift](../Core/Sources/LmuxSessions/SessionIndex.swift) |
 | `App/LmuxTokens` | Dual-theme Liquid Glass colors, typography, layout & contrast tokens | [App README](../App/README.md) |
 | `App/LmuxTerminal` | libghostty Metal runtime & terminal surface wrapper | [GhosttyRuntime.swift](../App/Sources/LmuxTerminal/GhosttyRuntime.swift) |
@@ -34,5 +34,5 @@ graph LR
 
 - **Never wrap agents**: `Core/` observes via opt-in hooks and read-only incremental file parsing (`docs/adr/0004-hybrid-hook-and-jsonl-telemetry.md`).
 - **Dual-track preview**: Right Inspector serves instant preview by default while `Pane.Content` keeps split preview tabs (`docs/adr/0001-pane-surface-optional.md`, `docs/adr/0002-dual-track-inspector-preview.md`).
-- **Single-layer panel blur**: Only chrome panels mount `NSVisualEffectView`, pausing blur during drags (`docs/adr/0003-single-backdrop-glass-simulation.md`).
+- **Single-layer panel blur**: Only chrome panels, central canvas backdrop, and floating command dock mount `NSVisualEffectView`, pausing blur during drags (`docs/adr/0003-single-backdrop-glass-simulation.md`).
 - **Isolated tests**: `apptest` runs offscreen/isolated; Ghostty terminal rendering never embeds SwiftUI.

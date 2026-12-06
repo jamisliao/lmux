@@ -60,6 +60,14 @@ _Avoid_: context summary, auto intro, transcript digest
 跨越整個視窗底部的系統列，即時顯示目前 **workspace** 的 **Agent 遙測**、Git 變更統計與 **右側 Inspector** 快捷控制。
 _Avoid_: footer bar, status strip, telemetry bar
 
+**底部玻璃膠囊**:
+位於中央 **終端機 tab** 下方、**底部狀態列** 上方的置中三圖示懸浮控制列，依序提供 Claude Code 待確認指令交接、**右側 Inspector** 終端機切換與 Session 文件捷徑。
+_Avoid_: floating bar, command pill, bottom dock
+
+**Beat Handoff**:
+Claude Code 回覆中的 `## Beat Handoff` 結構化交接摘要（可為一般 Markdown 標題或純文字圍欄），其中的 `next:` 欄位標示下一步 `/beat:` 斜線指令，供使用者於 **底部玻璃膠囊** 檢視並完整複製。
+_Avoid_: handoff card, beat summary block
+
 **Pane Tab Strip**:
 位於中央每個分割格頂部的圓角分頁與分割操作列，管理該格內的所有 **終端機 tab** 與 **預覽 tab**。
 _Avoid_: inline tab bar, pane header

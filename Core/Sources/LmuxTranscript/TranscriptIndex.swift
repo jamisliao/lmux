@@ -41,6 +41,11 @@ public final class TranscriptIndex: @unchecked Sendable {
         let replyLines: [Range<Int>]
         /// Byte offset of the prompt's line in the file (newer turns sit further down).
         public var promptOffset: Int { promptLine.lowerBound }
+        /// Fingerprint of the reply chunks on disk (count + trailing chunk byte range), used to detect appends past `replyHeadCap`.
+        public var replySignature: String {
+            guard let last = replyLines.last else { return "0:0-0" }
+            return "\(replyLines.count):\(last.lowerBound)-\(last.upperBound)"
+        }
     }
 
     public static let promptCap = 4096

@@ -401,6 +401,7 @@ extension LmuxController {
         let docs = SessionDocument.extract(from: turns, cwd: snap.codexCwd ?? pane.cwd)
         if pane.sessionDocuments != docs { pane.sessionDocuments = docs }
         transcriptReads[pane.id] = (snap.bytesParsed, snap.fullReads)
+        refreshCommandHandoffs(pane, path: path)
         if self.pane(id: pane.id) === pane {
             model.telemetryStore?.recordSnapshot(snap.telemetry, for: pane.id)
             if let sessionID = snap.codexSessionID, let read = snap.codexQuotaRead {

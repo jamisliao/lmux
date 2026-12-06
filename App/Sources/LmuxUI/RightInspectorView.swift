@@ -251,14 +251,14 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
             .frame(maxWidth: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isSelected ? T.Colors.glassSurfaceRecessed.color : Color.clear)
+                    .fill(isSelected ? Self.tabPillFillColor(selected: true).color : Color.clear)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: isSelected
-                                ? [T.Colors.glassHighlightBorder.color, T.Colors.glassBorder.color]
+                                ? [T.Colors.chromeChipHighlight.color, T.Colors.glassBorder.color]
                                 : [.clear, .clear],
                             startPoint: .top,
                             endPoint: .bottom
@@ -271,6 +271,10 @@ public struct RightInspectorView<PreviewContent: View, DiffContent: View, TraceC
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    public static func tabPillFillColor(selected: Bool) -> LmuxTokens.DynamicColor {
+        selected ? T.Colors.chromeChipFill : T.Colors.glassCard
     }
 }
 

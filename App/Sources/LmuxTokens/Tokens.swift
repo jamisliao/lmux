@@ -114,7 +114,7 @@ public enum LmuxTokens {
         public static let sidebarBackground = DynamicColor(light: 0xF3F5F9, dark: 0x141822)
         /// Translucent sidebar glass tint drawn over NSVisualEffectView (.sidebar, .behindWindow).
         /// Tuned so native macOS vibrancy shines through while matching High-Key Crystal (light) and Obsidian Midnight (dark).
-        public static let sidebarTint = DynamicColor(light: 0xFFFFFF, dark: 0x141822, lightAlpha: 0.34, darkAlpha: 0.44)
+        public static let sidebarTint = DynamicColor(light: 0xFFFFFF, dark: 0x141822, lightAlpha: 0.34, darkAlpha: 0.48)
         /// Toasts, the History search field. Light: derived, a hair above nord6.
         public static let elevatedBackground = DynamicColor(light: 0xF5F7FA, dark: Nord.nord1)
         /// Hairlines: sidebar edge, pane split, content header bottom, History panel top.
@@ -134,12 +134,29 @@ public enum LmuxTokens {
 
         // Liquid Glass Surfaces & Chrome
         public static let canvasBackdrop = DynamicColor(light: 0xEFF4FB, dark: 0x10141C)
-        public static let titlebarBackground = DynamicColor(light: 0xFFFFFF, dark: 0x121620, lightAlpha: 0.38, darkAlpha: 0.48)
-        public static let rightSidebarTint = DynamicColor(light: 0xFFFFFF, dark: 0x141822, lightAlpha: 0.34, darkAlpha: 0.44)
+        public static let canvasTint = DynamicColor(light: 0xEFF4FB, dark: 0x111927, lightAlpha: 0.90, darkAlpha: 0.62)
+        public static let terminalEdge = DynamicColor(light: Nord.nord0, dark: 0x99BAEE, lightAlpha: 0.12, darkAlpha: 0.22)
+        public static let terminalTopHighlight = DynamicColor(light: 0xFFFFFF, dark: 0xD2E8FF, lightAlpha: 0.85, darkAlpha: 0.36)
+        public static let titlebarBackground = DynamicColor(light: 0xFFFFFF, dark: 0x131B29, lightAlpha: 0.38, darkAlpha: 0.56)
+        public static let rightSidebarTint = DynamicColor(light: 0xFFFFFF, dark: 0x121926, lightAlpha: 0.34, darkAlpha: 0.50)
         public static let footerBackground = DynamicColor(light: 0xFFFFFF, dark: 0x121620, lightAlpha: 0.40, darkAlpha: 0.50)
         public static let glassCard = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.36, darkAlpha: 0.05)
+        public static let chromeChipFill = DynamicColor(light: 0xFFFFFF, dark: 0x263854, lightAlpha: 0.48, darkAlpha: 0.42)
+        public static let chromeChipHighlight = DynamicColor(light: 0xFFFFFF, dark: 0xCBE2FF, lightAlpha: 0.80, darkAlpha: 0.28)
+
+        // Session Command Dock
+        public static let commandDockTint = DynamicColor(light: 0xF7FAFF, dark: 0x223349, lightAlpha: 0.72, darkAlpha: 0.79)
+        public static let commandDockOpaque = DynamicColor(light: 0xEFF4FB, dark: 0x263750)
+        public static let commandDockBorder = DynamicColor(light: 0x46658E, dark: 0xA8CAFA, lightAlpha: 0.22, darkAlpha: 0.27)
+        public static let commandDockTopRim = DynamicColor(light: 0xFFFFFF, dark: 0xD2E8FF, lightAlpha: 0.90, darkAlpha: 0.55)
+        public static let commandDockIcon = DynamicColor(light: Nord.nord0, dark: 0xD7E7FA)
+        public static let commandDockIconPressed = DynamicColor(light: 0x2E4B70, dark: 0xEAF5FF)
+        public static let commandDockButtonHover = DynamicColor(light: 0x46658E, dark: 0xC0DAFF, lightAlpha: 0.12, darkAlpha: 0.13)
+        public static let commandDockButtonActive = DynamicColor(light: 0x46658E, dark: 0xC0DAFF, lightAlpha: 0.20, darkAlpha: 0.22)
+        public static let commandDockButtonPressed = DynamicColor(light: 0x46658E, dark: 0xB5D4FF, lightAlpha: 0.16, darkAlpha: 0.13)
+        public static let commandDockBadgeDot = DynamicColor(light: 0x37628A, dark: 0xA6DDFF)
         public static let glassCardHover = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.54, darkAlpha: 0.09)
-        public static let glassCardSelected = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.75, darkAlpha: 0.14)
+        public static let glassCardSelected = DynamicColor(light: 0xFFFFFF, dark: 0x8DB7F0, lightAlpha: 0.75, darkAlpha: 0.16)
         public static let glassSurfaceRecessed = DynamicColor(light: 0xFFFFFF, dark: 0x0B0E14, lightAlpha: 0.48, darkAlpha: 0.90)
         public static let activePaneRing = DynamicColor(light: 0x0A84FF, dark: 0x0A84FF)
         /// Amber ring drawn over an unfocused pane that needs user input (distinct from blue `activePaneRing`).
@@ -400,6 +417,16 @@ public enum LmuxTokens {
         public static let paneGap: CGFloat = 8
         public static let paneTabStripHeight: CGFloat = 30
         public static let workspaceFilterHeaderHeight: CGFloat = 30
+
+        // Session Command Dock
+        public static let commandDockCanvasInsetDark: CGFloat = 5
+        public static let commandDockButtonWidth: CGFloat = 35
+        public static let commandDockButtonHeight: CGFloat = 30
+        public static let commandDockButtonGap: CGFloat = 3
+        public static let commandDockPaddingX: CGFloat = 5
+        public static let commandDockPaddingY: CGFloat = 2
+        public static let commandDockMarginTop: CGFloat = 4
+        public static let commandDockMarginBottom: CGFloat = 6
     }
 
     // MARK: - Motion (minimal: ring fade, spinner, toast, hover)

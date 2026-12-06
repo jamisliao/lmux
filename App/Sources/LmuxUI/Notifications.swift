@@ -130,6 +130,13 @@ extension LmuxController {
 
 extension LmuxController: NSPopoverDelegate {
     public func popoverDidClose(_ notification: Notification) {
+        if let pop = notification.object as? NSPopover, pop === commandHandoffPopover {
+            commandHandoffPanel.isOpen = false
+            commandHandoffPanel.selectedItemID = nil
+            isCommandHandoffPopoverShown = false
+            syncCommandDockState()
+            return
+        }
         notificationsPanel.isOpen = false
     }
 }

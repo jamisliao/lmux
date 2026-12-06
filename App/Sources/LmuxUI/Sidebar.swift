@@ -405,7 +405,7 @@ public struct WorkspaceRowContent: View {
                     RoundedRectangle(cornerRadius: T.Radius.row, style: .continuous)
                         .strokeBorder(
                             LinearGradient(
-                                colors: [T.Colors.specularHighlight.color, T.Colors.glassBorder.color],
+                                colors: [T.Colors.chromeChipHighlight.color, T.Colors.glassBorder.color],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),

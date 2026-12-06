@@ -73,7 +73,7 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   splitting while zoomed unzooms first; each workspace's zoom is saved in `layout.json` and comes back on relaunch).
   lmux's own: **⇧⌘J next pane that needs input** (cycles; Ghostty's default ⇧⌘J binding is unbound unless your
   config binds it), ⇧⌘U latest unread (= bell), ⌘B / ⌃⌘S sidebar, ⌥⌘B Right Inspector,
-  ⌃⌘T opens or focuses the Inspector Terminal when the window is wide enough to show it, ⌘W closes it when focused, ⇧⌘H History search,
+  ⌃⌘T opens or focuses the Inspector Terminal when the window is wide enough to show it, ⌘W closes it when focused, ⇧⌘K focuses the bottom-center Session Command Dock (command handoffs, Inspector terminal toggle, Session documents), ⇧⌘H History search,
   ⌥⌘C copy Claude's last reply as markdown, ⌘Z undo send (while the toast is up; Ghostty's `undo` routes here).
   Ghostty's own: ⌘F find in scrollback (⌘G / ⇧⌘G next / previous, esc closes), Secure Keyboard Entry (app menu).
   With a non-Latin input source (Korean 2-Set: ⌃⌘S arrives as ㄴ), a ⌘/⌃ key the menus miss is retried as the

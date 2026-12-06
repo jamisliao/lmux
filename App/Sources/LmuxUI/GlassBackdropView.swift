@@ -23,6 +23,8 @@ public final class SpecularHighlightView: NSView {
 
     public required init?(coder: NSCoder) { fatalError() }
 
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     public override func layout() {
         super.layout()
         CATransaction.begin()

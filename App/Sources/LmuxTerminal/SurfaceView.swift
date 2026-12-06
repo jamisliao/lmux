@@ -359,6 +359,21 @@ open class SurfaceView: NSView, NSTextInputClient {
         return y
     }
 
+    /// lmux: the cursor's IME point (x, y) and 0-based grid column in view points.
+    public var cursorPoint: (x: Double, y: Double, column: Int?) {
+        var x = 0.0, y = 0.0, w = 0.0, h = 0.0
+        if let surface { ghostty_surface_ime_point(surface, &x, &y, &w, &h) }
+        if let sz = surfaceSize, sz.columns > 0, sz.cell_width_px > 0 {
+            let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+            let cellW = Double(sz.cell_width_px) / max(1.0, scale)
+            let gridW = Double(sz.columns) * cellW
+            let padX = max(0.0, (Double(bounds.width) - gridW) / 2.0)
+            let col = max(0, Int(round((x - padX) / max(1.0, cellW))))
+            return (x, y, col)
+        }
+        return (x, y, nil)
+    }
+
     /// lmux: the last value given to `setOcclusion` (surfaces start visible).
     public private(set) var occlusionVisible = true
 
@@ -644,8 +659,14 @@ open class SurfaceView: NSView, NSTextInputClient {
     public static var keyDownProbe: (() -> Void)?
     /// lmux: the user typed or pasted here at least once (an untouched first shell can give way to imported workspaces).
     public private(set) var hadUserInput = false
+    /// lmux: suppresses key-repeat Return events until keyUp after a popover Return paste hands focus back.
+    public var suppressReturnRepeatsUntilKeyUp = false
 
     open override func keyDown(with event: NSEvent) {
+        if suppressReturnRepeatsUntilKeyUp {
+            if event.isARepeat && (event.keyCode == 0x24 || event.keyCode == 0x4C) { return }
+            if !event.isARepeat { suppressReturnRepeatsUntilKeyUp = false }
+        }
         Self.keyDownProbe?()
         hadUserInput = true
         if inputHeld { NSSound.beep(); return }
@@ -899,6 +920,9 @@ open class SurfaceView: NSView, NSTextInputClient {
     private var commandsDispatchedDuringKeyDown: [Selector] = []
 
     open override func keyUp(with event: NSEvent) {
+        if suppressReturnRepeatsUntilKeyUp && (event.keyCode == 0x24 || event.keyCode == 0x4C) {
+            suppressReturnRepeatsUntilKeyUp = false
+        }
         if inputHeld { return }
         _ = keyAction(GHOSTTY_ACTION_RELEASE, event: event)
     }
@@ -1135,14 +1159,20 @@ open class SurfaceView: NSView, NSTextInputClient {
         _ = ghostty_surface_key(surface, ev)
     }
 
+    public var isScrolledToBottom: Bool {
+        scrollbar.map { $0.offset + $0.len >= $0.total } ?? true
+    }
+
     /// lmux: insert text as a paste (bracketed when the program asked for it).
-    public func pasteText(_ text: String) {
+    @discardableResult
+    public func pasteText(_ text: String) -> Bool {
         // A drop's text arrives a moment later: held input drops it too.
-        guard let surface, !inputHeld else { return }
+        guard let surface, !inputHeld, !processExited else { return false }
         hadUserInput = true
         let len = text.utf8CString.count
-        guard len > 0 else { return }
+        guard len > 1 else { return false }
         text.withCString { ptr in ghostty_surface_text(surface, ptr, UInt(len - 1)) }
+        return true
     }
 
     /// lmux: pid of the pty's foreground process group (0 if unknown).

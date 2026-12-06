@@ -115,6 +115,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runE2EHover()
             } else if args.contains("--e2e-running") {
                 code = await runE2ERunning()
+            } else if args.contains("--command-dock-transport") {
+                code = await runCommandDockTransportE2E()
+            } else if args.contains("--command-dock") {
+                code = await runCommandDockE2E()
             } else if args.contains("--e2e") {
                 code = await runE2E()
             } else if args.contains("--rewind") {
@@ -193,6 +197,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runScreenshots(URL(fileURLWithPath: args[i + 1]))
             } else if let index = args.firstIndex(of: "--inspector-terminal") {
                 code = await runInspectorTerminal(args.dropFirst(index + 1).first)
+            } else if let index = args.firstIndex(of: "--session-command-dock") {
+                code = await runSessionCommandDock(Array(args.dropFirst(index + 1)))
             } else if args.contains("--inspector-ask") {
                 code = await runInspectorAsk()
             } else {
