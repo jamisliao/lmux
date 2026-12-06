@@ -1,0 +1,33 @@
+name: Nightly retry
+
+# GitHub sometimes never hands a Nightly job to a macOS arm64 runner ("The job was not acquired by
+# Runner of type hosted even after multiple attempts"): the job ends cancelled with no steps run and
+# the night shows red with nothing tested. Rerun those jobs once. A job that ran and failed is left
+# alone: that red is real.
+on:
+  workflow_run:
+    workflows: [Nightly]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Rerun jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          read -r failed unstarted < <(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100" --jq \
+            '[([.jobs[] | select(.conclusion == "failure")] | length),
+              ([.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0)] | length)] | @tsv')
+          echo "failed: $failed, cancelled before any step: $unstarted"
+          if [ "$failed" = 0 ] && [ "$unstarted" -gt 0 ]; then
+            gh run rerun "$RUN" --repo "$REPO" --failed
+          fi

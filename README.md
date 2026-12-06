@@ -61,6 +61,8 @@ Terminal apps these days ship with a browser, SSH workspaces, even PR badges. Wi
 - **Know which agent needs you.**<br>
   Status comes straight from Claude Code's hooks and from Codex itself: running, needs you, done or failed. You get a ring on the pane, a badge on the row and one notification per event, and `⇧⌘J` jumps to whoever is waiting. Any other agent can join with one escape sequence. lmux never wraps `claude` or `codex`; it only listens.
 
+  <img src="assets/gifs/needs-input.gif" alt="Five workspaces in the sidebar; two agents stop on a permission prompt, their rows get a badge and the pane a ring, and ⇧⌘J jumps to each one" width="700">
+
 - **Take back a prompt.**<br>
   You hit Enter, see which pane it went to, and think, "oh, fuck." Hover the turn and press `×`, and Claude rewinds to just before it, without restarting, like it never happened. `✎` does the same but hands you the prompt back to fix and resend. (Claude Code only.)
 
