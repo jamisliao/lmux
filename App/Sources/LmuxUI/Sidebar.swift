@@ -260,7 +260,7 @@ struct WorkspaceRow: View {
                 }
             }
             // 展開箭頭（beat: sidebar-tab-tree.feature）：和 × 一樣在列的點擊手勢之外，點它不會先選取這一列。
-            // 放在列左邊的留白，不動列的內容。
+            // 放在膠囊左側內距之中，避免壓到圓角邊框或色條。
             .overlay(alignment: .topLeading) {
                 if ws.showsTabDisclosure {
                     TabDisclosureButton(expanded: ws.tabsExpanded) { controller.toggleTabsExpanded(ws) }
@@ -283,8 +283,8 @@ struct WorkspaceRow: View {
     /// "Close Workspace (⇧⌘W)": the Close Workspace shortcut (Ghostty's `close_window`, ⇧⌘W by default).
     static func closeHelp(_ title: String) -> String { "\(title) (⇧⌘W)" }
 
-    /// 展開箭頭左邊的留白：14pt 的點擊範圍落在 x 1…15，在色塊（x 16 起）的左邊。
-    static let disclosureLeading: CGFloat = 1
+    /// 展開箭頭左邊的留白：落在膠囊左邊框（rowInsetX = 8）內側 x 12…26，與 AccentStripe（x = 28）不重疊。
+    static let disclosureLeading: CGFloat = T.Layout.rowInsetX + 4
     /// The × centered on line 1's trailing 12pt slot, its hit target `rowCloseButtonSize` square.
     static let closeTrailing = T.Layout.rowInsetX + T.Layout.rowPaddingX + 6 - T.Layout.rowCloseButtonSize / 2
     static func closeTop(_ twoLines: Bool) -> CGFloat {
@@ -396,7 +396,8 @@ public struct WorkspaceRowContent: View {
                 .frame(height: T.Typography.rowSubtitle.lineHeight)
             }
         }
-        .padding(.horizontal, T.Layout.rowPaddingX)
+        .padding(.leading, T.Layout.workspaceRowLeadingPadding)
+        .padding(.trailing, T.Layout.rowPaddingX)
         .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: T.Radius.row, style: .continuous)

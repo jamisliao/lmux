@@ -612,10 +612,11 @@ func runLiquidGlass() async -> Int32 {
     }
     r.check("Mounted WorkspaceFilterHeader realizes interactive filter menu control", filterUIOK, filterUIDetail)
 
-    // (c) TabDisclosureButton hit rect x: 1..<15 vs AccentStripe x: >=16 safe inset
-    r.check("TabDisclosureButton hit target x: 1..<15 does not overlap AccentStripe at x >= 16",
-            WorkspaceRow.disclosureLeading + LmuxTokens.Layout.tabDisclosureSize <=
-            LmuxTokens.Layout.rowInsetX + LmuxTokens.Layout.rowPaddingX)
+    // (c) TabDisclosureButton hit rect x: 12..<26 inside pill (x >= 8) vs AccentStripe x: >= 28 safe inset
+    r.check("TabDisclosureButton hit target stays inside pill and does not overlap AccentStripe",
+            WorkspaceRow.disclosureLeading >= LmuxTokens.Layout.rowInsetX + 2
+            && WorkspaceRow.disclosureLeading + LmuxTokens.Layout.tabDisclosureSize <=
+            LmuxTokens.Layout.rowInsetX + LmuxTokens.Layout.workspaceRowLeadingPadding)
 
     // (c2) Mounted sidebar row double-click rename (unmodified clickCount == 2 vs Cmd-double-click) & real mounted drag-reorder + unread NotificationBar
     c.root.layoutSubtreeIfNeeded()
