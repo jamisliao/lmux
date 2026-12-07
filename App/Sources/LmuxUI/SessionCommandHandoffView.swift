@@ -67,6 +67,40 @@ extension LmuxController {
         return pane.commandHandoffs.items
     }
 
+    public func handleCommandDockButtonTap() {
+        if commandHandoffPanel.isOpen {
+            closeCommandHandoffPopover(returnFocusToDock: true)
+            return
+        }
+        let items = renderedCommandHandoffItems
+        if items.count == 1,
+           let item = items.first,
+           Self.isCommandPasteable(item.handoff.kind),
+           let pane = activeCommandHandoffSourcePane {
+            switch deliverCommandHandoff(item, on: pane) {
+            case .pasted:
+                let msg = "已貼入 Claude Code 草稿，按 Enter 才會送出"
+                announceCommandHandoff(msg)
+                exitCommandDockFocus()
+                return
+            case .copyOnly:
+                openCommandHandoffPopover()
+                let msg = "目前無法直接貼入，已複製到剪貼簿（可用 ⌘V 貼上）"
+                commandHandoffPanel.statusMessage = msg
+                announceCommandHandoff(msg)
+                return
+            case .ignoredStale:
+                openCommandHandoffPopover()
+                syncOpenCommandHandoffSourceIfNeeded()
+                let msg = "候選已隨最新對話更新，請重新確認"
+                commandHandoffPanel.statusMessage = msg
+                announceCommandHandoff(msg)
+                return
+            }
+        }
+        openCommandHandoffPopover()
+    }
+
     public func toggleCommandHandoffPopover() {
         if commandHandoffPanel.isOpen {
             closeCommandHandoffPopover(returnFocusToDock: true)
@@ -95,6 +129,11 @@ extension LmuxController {
             turnUUID: state?.completedTurnUUID,
             replyVersion: state?.replyVersion
         )
+        let items = state?.items ?? []
+        if let firstIdx = items.firstIndex(where: { Self.isCommandPasteable($0.handoff.kind) }) {
+            commandHandoffPanel.highlightedIndex = firstIdx
+            commandHandoffPanel.selectedItemID = items[firstIdx].id
+        }
         commandHandoffPanel.isOpen = true
         isCommandHandoffPopoverShown = true
         syncCommandDockState()
@@ -217,7 +256,7 @@ extension LmuxController {
         announceCommandHandoff(msg)
     }
 
-    func pasteCommandHandoffFromPanel(_ item: SessionCommandItem) {
+    public func pasteCommandHandoffFromPanel(_ item: SessionCommandItem) {
         guard Self.isCommandPasteable(item.handoff.kind),
               let pane = activeCommandHandoffSourcePane else {
             return
@@ -233,7 +272,7 @@ extension LmuxController {
             announceCommandHandoff(msg)
         case .ignoredStale:
             syncOpenCommandHandoffSourceIfNeeded()
-            let msg = "候選已隨最新對話更新，請重新選擇"
+            let msg = "候選已隨最新對話更新，請重新確認"
             commandHandoffPanel.statusMessage = msg
             announceCommandHandoff(msg)
         }
@@ -427,12 +466,12 @@ public struct SessionCommandHandoffView: View {
                 Spacer()
 
                 if pasteable {
-                    Button(selected ? "已選取" : "選取") {
-                        controller?.selectCommandHandoffItem(item)
+                    Button("貼入") {
+                        controller?.pasteCommandHandoffFromPanel(item)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .accessibilityIdentifier("handoff-select-\(item.id)")
+                    .accessibilityIdentifier("handoff-paste-\(item.id)")
                 }
 
                 Button("複製") {
@@ -494,22 +533,13 @@ public struct SessionCommandHandoffView: View {
 
     private var footerActions: some View {
         HStack {
-            Text(selectedPasteableItem != nil ? "將以 Shell 草稿貼回（不自動送出）" : "請先選取一筆候選指令")
+            Text("貼入為 Shell 草稿，按 Enter 才會送出")
                 .font(.system(size: 11))
                 .foregroundStyle(T.Colors.textSecondary.color)
             Spacer()
-            Button("貼入 Claude Code") {
-                if let item = selectedPasteableItem {
-                    controller?.pasteCommandHandoffFromPanel(item)
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(selectedPasteableItem == nil)
-            .accessibilityIdentifier("handoff-paste")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
     }
 
     private func kindLabel(_ kind: CommandHandoff.Kind) -> String {

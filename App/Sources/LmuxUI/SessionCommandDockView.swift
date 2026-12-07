@@ -342,9 +342,12 @@ public final class SessionCommandDockView: NSView {
         }
     }
 
-    public func updateCandidateState(count: Int) {
+    public func updateCandidateState(count: Int, oneClickPasteable: Bool = false) {
         commandButton.showsBadgeDot = count > 0
         commandButton.setAccessibilityValue(count > 0 ? "\(count) 個待確認指令" : "無待確認指令")
+        commandButton.toolTip = oneClickPasteable
+            ? "點擊一次直接貼入待確認指令草稿 (⌘⇧K 開啟清單)"
+            : "待確認指令 (⌘⇧K)"
     }
 
     public func updateInspectorState(
@@ -522,7 +525,7 @@ extension LmuxController {
         commandDockActions = SessionCommandDockActions(
             onCommand: { [weak self] in
                 guard let self else { return }
-                self.toggleCommandHandoffPopover()
+                self.handleCommandDockButtonTap()
             },
             onTerminal: { [weak self] in
                 guard let self else { return }
@@ -557,12 +560,14 @@ extension LmuxController {
             root?.needsLayout = true
         }
         let sourcePane = model.commandDockPane
-        let count = sourcePane?.commandHandoffs.items.count ?? 0
+        let items = sourcePane?.commandHandoffs.items ?? []
+        let count = items.count
         if commandHandoffPanel.isOpen && sourcePane == nil && dock.isHidden {
             closeCommandHandoffPopover(returnFocusToDock: false)
             return
         }
-        dock.updateCandidateState(count: count)
+        let oneClickPasteable = count == 1 && items.first.map { Self.isCommandPasteable($0.handoff.kind) } == true
+        dock.updateCandidateState(count: count, oneClickPasteable: oneClickPasteable)
         dock.updateInspectorState(
             inspectorVisible: model.inspectorVisible && !(root?.rightInspectorHost.isHidden ?? true),
             activeTab: model.inspectorTab,
