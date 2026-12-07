@@ -423,8 +423,8 @@ public enum LmuxTokens {
 
         // Session Command Dock
         public static let commandDockCanvasInsetDark: CGFloat = 5
-        public static let commandDockButtonWidth: CGFloat = 35
-        public static let commandDockButtonHeight: CGFloat = 30
+        public static let commandDockButtonWidth: CGFloat = 44
+        public static let commandDockButtonHeight: CGFloat = 28
         public static let commandDockButtonGap: CGFloat = 3
         public static let commandDockPaddingX: CGFloat = 5
         public static let commandDockPaddingY: CGFloat = 2

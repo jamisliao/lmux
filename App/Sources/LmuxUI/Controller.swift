@@ -286,6 +286,12 @@ public final class LmuxController: NSObject, NSWindowDelegate {
                 log("Claude hooks settings at \(paths.claudeHooksSettings.path): \(error.localizedDescription)")
             }
         }
+        // Apply saved appearance before building the window and restoring surfaces so Ghostty
+        // loads the matching dark/light theme background before the sidebar adopts it.
+        if settings.appearance != .system {
+            applyAppearance()
+            runtime.reloadConfig()
+        }
         SplitNode.stripWithOneTab = settings.tabBarWithOneTab
         buildWindow(frame: windowFrame)
         loadRetiredPaneTokens()
@@ -308,8 +314,6 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated { self?.applySecureInput() }
         }
         if !headless { secureKeyboardEntry = UserDefaults.standard.bool(forKey: "secureKeyboardEntry") }
-        // lmux's own settings (Settings window, cmux import). System appearance leaves NSApp's alone.
-        if settings.appearance != .system { applyAppearance() }
         notifier.sound = settings.notificationSound
         applySidebarLook()
         // A display unplugged, rearranged or woken can leave the window where no screen is.
