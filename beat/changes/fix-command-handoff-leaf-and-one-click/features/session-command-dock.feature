@@ -40,6 +40,7 @@
     那麼 這些文字應略過
 
   @behavior @edge-case
+  # @covered-by: Core/Tests/LmuxTranscriptTests/CommandHandoffTests.swift
   場景: 平行工具呼叫造成對話鏈分岔時仍辨識最終回覆中的待確認指令
     假設 Claude Code 在同一回合觸發平行工具呼叫，且非明確的最後提示指標停在較早的兄弟工具結果
     而且 該回合後續從另一條兄弟分支繼續並產生包含完整 lmux-command 區塊的最終助理回覆

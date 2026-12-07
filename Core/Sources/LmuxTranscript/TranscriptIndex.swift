@@ -315,7 +315,25 @@ public final class TranscriptIndex: @unchecked Sendable {
         if explicit { return prompt.flatMap(branch) ?? target }
         if let last = lastChain, descends(last, from: target) { return last }
         if let prompt, !descends(prompt, from: target) { return branch(prompt) }
+        if let last = lastChain, last > at,
+           let targetPrompt = enclosingHumanPrompt(of: target),
+           enclosingHumanPrompt(of: last) == targetPrompt {
+            return last
+        }
         return target
+    }
+
+    /// Nearest enclosing human prompt above `i` (stopping at compact boundary or root).
+    private func enclosingHumanPrompt(of i: Int) -> Int? {
+        var cur: Int? = i
+        var seen = Set<Int>()
+        while let j = cur, seen.insert(j).inserted {
+            let n = nodes[j]
+            if n.isHumanPrompt { return j }
+            if n.isCompactBoundary { return nil }
+            cur = n.parent.flatMap { byUuid[$0] }
+        }
+        return nil
     }
 
     /// `i` is `ancestor` or below it in the parentUuid chain.

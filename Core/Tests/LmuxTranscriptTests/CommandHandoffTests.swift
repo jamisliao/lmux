@@ -492,4 +492,90 @@ final class CommandHandoffTests: XCTestCase {
         """
         XCTAssertTrue(CommandHandoff.extract(from: punctuationBeat).isEmpty)
     }
+
+    // @feature: session-command-dock.feature
+    // @scenario: 平行工具呼叫造成對話鏈分岔時仍辨識最終回覆中的待確認指令
+    func testParallelToolCallSiblingLastPromptStillExtractsFinalReplyCommand() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lmux-parallel-leaf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("session.jsonl")
+        let part1 = [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"load model"}}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+            #"{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{}}]}}"#,
+            #"{"type":"user","uuid":"r1","parentUuid":"a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok1"}]}}"#,
+            #"{"type":"last-prompt","lastPrompt":"load model","leafUuid":"r1"}"#,
+        ].joined(separator: "\n") + "\n"
+
+        try Data(part1.utf8).write(to: url)
+
+        // 1. Incremental update: write lines 1-5 first, call update(), then append lines 6-7 and call update() again.
+        let incrementalIndex = TranscriptIndex(url: url)
+        _ = try incrementalIndex.update()
+        XCTAssertEqual(incrementalIndex.turns.count, 1)
+        XCTAssertEqual(incrementalIndex.turns.last?.hasReply, false)
+
+        let part2 = [
+            #"{"type":"user","uuid":"r2","parentUuid":"a2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok2"}]}}"#,
+            #"{"type":"assistant","uuid":"a3","parentUuid":"r2","message":{"role":"assistant","content":[{"type":"text","text":"請執行：\n\n```lmux-command\nlms load gemma-4-31b-mlx-mtp-bridge\n```"}]}}"#,
+        ].joined(separator: "\n") + "\n"
+
+        let fh = try FileHandle(forWritingTo: url)
+        defer { try? fh.close() }
+        try fh.seekToEnd()
+        try fh.write(contentsOf: Data(part2.utf8))
+
+        _ = try incrementalIndex.update()
+        XCTAssertEqual(incrementalIndex.turns.count, 1)
+        XCTAssertEqual(incrementalIndex.turns.last?.hasReply, true)
+        let incrementalReply = try XCTUnwrap(try incrementalIndex.turns.last.flatMap { try incrementalIndex.reply($0) })
+        XCTAssertEqual(
+            CommandHandoff.extract(from: incrementalReply).map(\.command),
+            ["lms load gemma-4-31b-mlx-mtp-bridge"]
+        )
+
+        // 2. Full-file parse on both TranscriptIndex and Transcript.load(_:).
+        let freshIndex = TranscriptIndex(url: url)
+        _ = try freshIndex.update()
+        XCTAssertEqual(freshIndex.turns.count, 1)
+        XCTAssertEqual(freshIndex.turns.last?.hasReply, true)
+        let freshReply = try XCTUnwrap(try freshIndex.turns.last.flatMap { try freshIndex.reply($0) })
+        XCTAssertEqual(
+            CommandHandoff.extract(from: freshReply).map(\.command),
+            ["lms load gemma-4-31b-mlx-mtp-bridge"]
+        )
+
+        let transcript = try Transcript.load(url)
+        let turns = transcript.turns()
+        XCTAssertEqual(turns.count, 1)
+        let fullReply = try XCTUnwrap(turns.last?.assistantText)
+        XCTAssertEqual(
+            CommandHandoff.extract(from: fullReply).map(\.command),
+            ["lms load gemma-4-31b-mlx-mtp-bridge"]
+        )
+
+        // 3. Negative control: non-explicit last-prompt pointing to Turn 1 when Turn 2 (sibling branch)
+        // was written BEFORE the last-prompt must still stay on Turn 1 (rewind preserved).
+        let rewindURL = dir.appendingPathComponent("rewind.jsonl")
+        let rewindContent = [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"turn one"}}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"reply one"}]}}"#,
+            #"{"type":"user","uuid":"u2","parentUuid":"u1","message":{"role":"user","content":"turn two"}}"#,
+            #"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"role":"assistant","content":[{"type":"text","text":"reply two"}]}}"#,
+            #"{"type":"last-prompt","lastPrompt":"turn one","leafUuid":"a1"}"#,
+        ].joined(separator: "\n") + "\n"
+        try Data(rewindContent.utf8).write(to: rewindURL)
+
+        let rewindIndex = TranscriptIndex(url: rewindURL)
+        _ = try rewindIndex.update()
+        XCTAssertEqual(rewindIndex.turns.count, 1)
+        XCTAssertEqual(rewindIndex.turns.first?.prompt, "turn one")
+
+        let rewindTranscript = try Transcript.load(rewindURL)
+        XCTAssertEqual(rewindTranscript.turns().count, 1)
+        XCTAssertEqual(rewindTranscript.turns().first?.prompt, "turn one")
+    }
 }
