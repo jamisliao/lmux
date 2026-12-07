@@ -37,7 +37,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
 - Consumes: `TranscriptIndex.update()`, `TranscriptIndex.turns`, `TranscriptIndex.reply(_:)`, `Transcript.turns()`, `CommandHandoff.extract(from:)`
 - Produces: Accurate `leafIndex` resolution in both `TranscriptIndex` and `Transcript` (including incremental `update()` appends) so parallel tool-call sibling branches after a non-explicit `last-prompt` still resolve to the turn's final assistant reply.
 
-- [ ] **Step 1: Write the failing unit tests in `Core/Tests/LmuxTranscriptTests/CommandHandoffTests.swift`**
+- [x] **Step 1: Write the failing unit tests in `Core/Tests/LmuxTranscriptTests/CommandHandoffTests.swift`**
 
 Add `testParallelToolCallSiblingLastPromptStillExtractsFinalReplyCommand()` (annotated with `// @feature: session-command-dock.feature` and `// @scenario: 平行工具呼叫造成對話鏈分岔時仍辨識最終回覆中的待確認指令`) covering:
 1. Full-file parse AND incremental `TranscriptIndex.update()` (write lines 1–5 with non-explicit `last-prompt` pointing to sibling `r1`, call `update()`, then append lines 6–7 with `r2` + final assistant reply `a3` containing ```` ```lmux-command\nlms load gemma-4-31b-mlx-mtp-bridge\n``` ````, call `update()` again).
@@ -46,12 +46,12 @@ Add `testParallelToolCallSiblingLastPromptStillExtractsFinalReplyCommand()` (ann
 
 Also add `# @covered-by: Core/Tests/LmuxTranscriptTests/CommandHandoffTests.swift` above `平行工具呼叫造成對話鏈分岔時仍辨識最終回覆中的待確認指令` in `beat/changes/fix-command-handoff-leaf-and-one-click/features/session-command-dock.feature`.
 
-- [ ] **Step 2: Run `swift test --package-path Core --filter CommandHandoffTests` to verify it fails**
+- [x] **Step 2: Run `swift test --package-path Core --filter CommandHandoffTests` to verify it fails**
 
 Run: `swift test --package-path Core --filter CommandHandoffTests`
 Expected: FAIL (`hasReply` is `false` on Turn 1 because `leafIndex` stops at `r1`).
 
-- [ ] **Step 3: Implement the minimal `leafIndex` fix in `TranscriptIndex.swift` and `Transcript.swift`**
+- [x] **Step 3: Implement the minimal `leafIndex` fix in `TranscriptIndex.swift` and `Transcript.swift`**
 
 In `Core/Sources/LmuxTranscript/TranscriptIndex.swift`:
 ```swift
@@ -79,12 +79,12 @@ And in `leafIndex` right before `return target`:
 ```
 Mirror the exact same `enclosingHumanPrompt(of:)` check in `Core/Sources/LmuxTranscript/Transcript.swift` right before `return target` (`last > at`, `Self.isHumanPrompt(entries[j])`, `entries[j].isCompactBoundary`).
 
-- [ ] **Step 4: Run full `Core` test suite to verify pass and no rewind regressions**
+- [x] **Step 4: Run full `Core` test suite to verify pass and no rewind regressions**
 
 Run: `swift test --package-path Core`
 Expected: ALL tests PASS (including existing rewind tests and new parallel tool-call tests).
 
-- [ ] **Step 5: Commit Task 1**
+- [x] **Step 5: Commit Task 1**
 
 ```bash
 git add Core/Sources/LmuxTranscript/TranscriptIndex.swift Core/Sources/LmuxTranscript/Transcript.swift Core/Tests/LmuxTranscriptTests/CommandHandoffTests.swift beat/changes/fix-command-handoff-leaf-and-one-click/features/session-command-dock.feature
@@ -120,7 +120,7 @@ git commit -m "fix(transcript): follow same-turn sibling continuation after non-
     - Preserves `commandHandoffPanel.statusMessage` banner (for `.copyOnly` / `.ignoredStale` / copy feedback).
     - Simplifies bottom footer to a single hint line `"貼入為 Shell 草稿，按 Enter 才會送出"` gated strictly on `items.contains(where: { LmuxController.isCommandPasteable($0.handoff.kind) })`.
 
-- [ ] **Step 1: Implement `handleCommandDockButtonTap()`, auto-selection, and verify `pasteCommandHandoffFromPanel(_:)` + keyboard `↑`/`↓`/`Enter`/`Esc` in `SessionCommandHandoffView.swift`**
+- [x] **Step 1: Implement `handleCommandDockButtonTap()`, auto-selection, and verify `pasteCommandHandoffFromPanel(_:)` + keyboard `↑`/`↓`/`Enter`/`Esc` in `SessionCommandHandoffView.swift`**
 
 Add `public func handleCommandDockButtonTap()` on `LmuxController`:
 ```swift
@@ -168,13 +168,13 @@ In `openCommandHandoffPopover()`, after `resetTransientSelection(...)`, auto-sel
 ```
 Update stale message in `pasteCommandHandoffFromPanel(_:)` from `"候選已隨最新對話更新，請重新選擇"` to `"候選已隨最新對話更新，請重新確認"`, and verify `pasteCommandHandoffFromPanel(_:)` uses its `item` parameter directly (not `selectedItemID`).
 
-- [ ] **Step 2: Wire `SessionCommandDockView.swift` `onCommand` to `handleCommandDockButtonTap()` and update accessibility hint**
+- [x] **Step 2: Wire `SessionCommandDockView.swift` `onCommand` to `handleCommandDockButtonTap()` and update accessibility hint**
 
 In `App/Sources/LmuxUI/SessionCommandDockView.swift`:
 - Line 525: replace `self.toggleCommandHandoffPopover()` with `self.handleCommandDockButtonTap()`.
 - In `updateCommandCount` / `syncCommandDockState`: when `items.count == 1` and pasteable, set `commandButton.toolTip` to reflect 1-click paste (e.g., `"點擊一次直接貼入待確認指令草稿 (⌘⇧K 開啟清單)"`).
 
-- [ ] **Step 3: Replace per-card `"選取"` + bottom `"貼入 Claude Code"` with direct per-card `"貼入"` in `SessionCommandHandoffView.swift`**
+- [x] **Step 3: Replace per-card `"選取"` + bottom `"貼入 Claude Code"` with direct per-card `"貼入"` in `SessionCommandHandoffView.swift`**
 
 In `rowView(_:isHighlighted:)`:
 ```swift
@@ -201,12 +201,12 @@ Verify `commandHandoffPanel.statusMessage` banner (lines 317–324) remains visi
     }
 ```
 
-- [ ] **Step 4: Build `lmux` debug target to verify compilation**
+- [x] **Step 4: Build `lmux` debug target to verify compilation**
 
 Run: `swift build --package-path App --product lmux`
 Expected: `Build complete!` with 0 errors.
 
-- [ ] **Step 5: Commit Task 2**
+- [x] **Step 5: Commit Task 2**
 
 ```bash
 git add App/Sources/LmuxUI/SessionCommandHandoffView.swift App/Sources/LmuxUI/SessionCommandDockView.swift
@@ -226,7 +226,7 @@ git commit -m "feat(command-dock): one-click paste for single handoff command an
 - Consumes: `LmuxController.handleCommandDockButtonTap()`, `LmuxController.toggleCommandHandoffPopover()`, `LmuxController.pasteCommandHandoffFromPanel(_:)`, `LmuxController.isCommandHandoffPopoverShown`, `SessionCommandDockView.commandButton`, `TranscriptIndex` → `LmuxUI` incremental hook/refresh pipeline.
 - Produces: Updated `@e2e` and cross-boundary integration tests covering all new/modified scenarios and edge cases.
 
-- [ ] **Step 1: Update `SessionCommandDraftTests.swift`, `SessionCommandDraftE2E.swift`, and `@covered-by` annotations**
+- [x] **Step 1: Update `SessionCommandDraftTests.swift`, `SessionCommandDraftE2E.swift`, and `@covered-by` annotations**
 
 1. Update header `// @scenario:` comments in `SessionCommandDraftTests.swift` and `SessionCommandDraftE2E.swift` to match the updated scenario name `單筆待確認指令點一次底部玻璃膠囊即貼回來源 session 並停在草稿` and add `// @scenario: 多筆待確認指令開啟清單並從卡片直接貼入`.
 2. Add `# @covered-by:` lines above `多筆待確認指令開啟清單並從卡片直接貼入` in `beat/changes/fix-command-handoff-leaf-and-one-click/features/session-command-dock.feature`.
@@ -240,12 +240,12 @@ git commit -m "feat(command-dock): one-click paste for single handoff command an
    - **Cross-boundary incremental parallel tool-call test**: write lines 1–5 (with `last-prompt` at sibling `r1`) to the pane's transcript, refresh turns, then append lines 6–7 (`r2` + `a3` with ```` ```lmux-command ````), refresh turns + handoffs, and assert `renderedCommandHandoffItems` contains the command and `handleCommandDockButtonTap()` delivers it to PTY stdin.
 4. Update `SessionCommandDraftE2E.swift` so its E2E assertions exercise the new 1-click dock tap and per-card `handoff-paste-<id>` button instead of the removed `"選取"` / `"貼入 Claude Code"` buttons.
 
-- [ ] **Step 2: Run full `Core` test suite and execute App E2E / integration verification**
+- [x] **Step 2: Run full `Core` test suite and execute App E2E / integration verification**
 
 1. Run `swift test --package-path Core` (all tests must pass).
 2. Attempt `swift build --package-path App --product lmux-apptest` and run the session-command-dock test suites. (If the pre-existing unrelated `GpuIdle.swift:107` compile error on this branch blocks `lmux-apptest`, explicitly report it and verify `SessionCommandDraftTests` + cross-boundary incremental parallel tool-call + 1-click/multi-card/keyboard/mixed-item assertions via a compiled harness against `App/.build/out/Products/Debug/*.o` so every single assertion executes against the real compiled `LmuxUI` + `LmuxTranscript` binaries.)
 
-- [ ] **Step 3: Commit Task 3**
+- [x] **Step 3: Commit Task 3**
 
 ```bash
 git add App/Sources/lmux-apptest/SessionCommandDraftTests.swift App/Sources/lmux-apptest/SessionCommandDraftE2E.swift beat/changes/fix-command-handoff-leaf-and-one-click/features/session-command-dock.feature
@@ -263,7 +263,7 @@ git commit -m "test(command-dock): update e2e and integration tests for one-clic
 - Consumes: Completed Tasks 1–3
 - Produces: Code-signed `App/build/lmux.app` verified with `codesign -d -r-`.
 
-- [ ] **Step 1: Build and sign `App/build/lmux.app`**
+- [x] **Step 1: Build and sign `App/build/lmux.app`**
 
 Run:
 ```bash

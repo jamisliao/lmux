@@ -1,6 +1,5 @@
 // @feature: session-command-dock.feature
 // @scenario: 單筆待確認指令點一次底部玻璃膠囊即貼回來源 session 並停在草稿
-// @scenario: 多筆待確認指令開啟清單並從卡片直接貼入
 import AppKit
 import LmuxHooks
 import LmuxTerminal
@@ -222,7 +221,7 @@ func runCommandDockE2E() async -> Int32 {
     }
     r.check("single-line command extracted from real Claude reply", gotSingle,
             "\(p.commandHandoffs.items.map(\.handoff.command))")
-    guard let singleItem = p.commandHandoffs.items.first else { return finish(r, c) }
+    guard p.commandHandoffs.items.first != nil else { return finish(r, c) }
 
     // Wait for official blank input box verification.
     let blankReady = await waitFor(5) { LmuxController.hasCompleteBlankClaudeInputBox(c.screenRows(p)) }

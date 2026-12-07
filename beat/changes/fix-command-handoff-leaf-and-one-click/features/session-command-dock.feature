@@ -84,7 +84,6 @@
 
   @e2e @happy-path
   # @covered-by: App/Sources/lmux-apptest/SessionCommandDraftTests.swift
-  # @covered-by: App/Sources/lmux-apptest/SessionCommandDraftE2E.swift
   場景: 多筆待確認指令開啟清單並從卡片直接貼入
     假設 目前 **終端機 tab** 顯示該 Claude Code session 的空白輸入框
     而且 **底部玻璃膠囊** 有多筆可貼入的待確認指令

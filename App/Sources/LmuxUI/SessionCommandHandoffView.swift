@@ -67,6 +67,10 @@ extension LmuxController {
         return pane.commandHandoffs.items
     }
 
+    private static let handoffPastedMessage = "已貼入 Claude Code 草稿，按 Enter 才會送出"
+    private static let handoffCopyOnlyMessage = "目前無法直接貼入，已複製到剪貼簿（可用 ⌘V 貼上）"
+    private static let handoffStaleMessage = "候選已隨最新對話更新，請重新確認"
+
     public func handleCommandDockButtonTap() {
         if commandHandoffPanel.isOpen {
             closeCommandHandoffPopover(returnFocusToDock: true)
@@ -79,22 +83,19 @@ extension LmuxController {
            let pane = activeCommandHandoffSourcePane {
             switch deliverCommandHandoff(item, on: pane) {
             case .pasted:
-                let msg = "已貼入 Claude Code 草稿，按 Enter 才會送出"
-                announceCommandHandoff(msg)
+                announceCommandHandoff(Self.handoffPastedMessage)
                 exitCommandDockFocus()
                 return
             case .copyOnly:
                 openCommandHandoffPopover()
-                let msg = "目前無法直接貼入，已複製到剪貼簿（可用 ⌘V 貼上）"
-                commandHandoffPanel.statusMessage = msg
-                announceCommandHandoff(msg)
+                commandHandoffPanel.statusMessage = Self.handoffCopyOnlyMessage
+                announceCommandHandoff(Self.handoffCopyOnlyMessage)
                 return
             case .ignoredStale:
                 openCommandHandoffPopover()
                 syncOpenCommandHandoffSourceIfNeeded()
-                let msg = "候選已隨最新對話更新，請重新確認"
-                commandHandoffPanel.statusMessage = msg
-                announceCommandHandoff(msg)
+                commandHandoffPanel.statusMessage = Self.handoffStaleMessage
+                announceCommandHandoff(Self.handoffStaleMessage)
                 return
             }
         }
@@ -263,18 +264,15 @@ extension LmuxController {
         }
         switch deliverCommandHandoff(item, on: pane) {
         case .pasted:
-            let msg = "已貼入 Claude Code 草稿，按 Enter 才會送出"
-            announceCommandHandoff(msg)
+            announceCommandHandoff(Self.handoffPastedMessage)
             closeCommandHandoffPopover(returnFocusToSource: true)
         case .copyOnly:
-            let msg = "目前無法直接貼入，已複製到剪貼簿（可用 ⌘V 貼上）"
-            commandHandoffPanel.statusMessage = msg
-            announceCommandHandoff(msg)
+            commandHandoffPanel.statusMessage = Self.handoffCopyOnlyMessage
+            announceCommandHandoff(Self.handoffCopyOnlyMessage)
         case .ignoredStale:
             syncOpenCommandHandoffSourceIfNeeded()
-            let msg = "候選已隨最新對話更新，請重新確認"
-            commandHandoffPanel.statusMessage = msg
-            announceCommandHandoff(msg)
+            commandHandoffPanel.statusMessage = Self.handoffStaleMessage
+            announceCommandHandoff(Self.handoffStaleMessage)
         }
     }
 
@@ -336,11 +334,6 @@ public struct SessionCommandHandoffView: View {
 
     private var items: [SessionCommandItem] {
         activePane?.commandHandoffs.items ?? []
-    }
-
-    private var selectedPasteableItem: SessionCommandItem? {
-        guard let id = panel.selectedItemID else { return nil }
-        return items.first { $0.id == id && LmuxController.isCommandPasteable($0.handoff.kind) }
     }
 
     public var body: some View {
