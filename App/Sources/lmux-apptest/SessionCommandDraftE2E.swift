@@ -1,5 +1,6 @@
 // @feature: session-command-dock.feature
-// @scenario: 把指令貼回來源 session 並停在草稿
+// @scenario: 單筆待確認指令點一次底部玻璃膠囊即貼回來源 session 並停在草稿
+// @scenario: 多筆待確認指令開啟清單並從卡片直接貼入
 import AppKit
 import LmuxHooks
 import LmuxTerminal
@@ -232,10 +233,10 @@ func runCommandDockE2E() async -> Int32 {
     try? FileManager.default.removeItem(atPath: originalMarker)
     try? FileManager.default.removeItem(atPath: editedMarker)
 
-    // Trigger manual paste action (no Enter).
-    let pasteOutcome = c.deliverCommandHandoff(singleItem, on: p)
-    r.check("deliverCommandHandoff pasted single-line '! ' draft",
-            pasteOutcome == .pasted("! printf '%s\\n' original > draft-marker.txt"))
+    // Trigger 1-click dock tap (no popover, no Enter).
+    c.handleCommandDockButtonTap()
+    r.check("1-click dock tap keeps popover closed for single pasteable command",
+            !c.isCommandHandoffPopoverShown)
 
     let enteredShellMode = await waitFor(4) {
         let cur = rows(p)

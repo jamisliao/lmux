@@ -1,6 +1,7 @@
 // @feature: session-command-dock.feature
 // @scenario: 從 Beat Handoff 複製完整的下一步指令
-// @scenario: 把指令貼回來源 session 並停在草稿
+// @scenario: 單筆待確認指令點一次底部玻璃膠囊即貼回來源 session 並停在草稿
+// @scenario: 多筆待確認指令開啟清單並從卡片直接貼入
 // @scenario: 保留既有草稿或輸入狀態無法確認時提供複製
 import AppKit
 import Darwin
@@ -603,31 +604,15 @@ func runSessionCommandDockHandoffUI() async -> Int32 {
         controller.commandHandoffPanel.highlightedIndex = -1
     }
 
-    // 4. Explicit selection required before pasting `.marked`; existing draft forces copyOnly fallback & keeps Copy available.
+    // 4. Direct per-card paste on `.marked`; existing draft forces copyOnly fallback & keeps Copy available.
     if let panelView = controller.commandHandoffView, let markedItem {
         let rule = String(repeating: "─", count: 40)
         writeFixtureScreen("\r\n\(rule)\r\n❯ keep-my-draft\r\n\(rule)\r\n", dir: fixtureDir)
         _ = await waitFor(2) { LmuxController.idleInput(controller.screenRows(pane)) == "keep-my-draft" }
 
-        report.check("nothing selected before explicit row selection",
-                     controller.commandHandoffPanel.selectedItemID == nil)
-
-        let selectBtn = findAccessibilityElement(in: panelView) { el in
-            el.accessibilityIdentifier?() == "handoff-select-\(markedItem.id)"
-        }
-        let selectedRow: Bool
-        if let selectBtn {
-            selectedRow = await clickAccessibilityElement(selectBtn, in: panelView)
-        } else {
-            selectedRow = false
-        }
-        await sleepMs(60)
-        report.check("explicitly selecting marked row stores selectedItemID without writing to PTY",
-                     selectedRow && controller.commandHandoffPanel.selectedItemID == markedItem.id && ptyBytes(in: fixtureDir).isEmpty)
-
         controller.pasteboard.clearContents()
         let pasteBtn = findAccessibilityElement(in: panelView) { el in
-            el.accessibilityIdentifier?() == "handoff-paste"
+            el.accessibilityIdentifier?() == "handoff-paste-\(markedItem.id)"
         }
         let clickedFallback: Bool
         if let pasteBtn {
@@ -639,7 +624,7 @@ func runSessionCommandDockHandoffUI() async -> Int32 {
         let copyBtnStillPresent = findAccessibilityElement(in: panelView) { el in
             el.accessibilityIdentifier?() == "handoff-copy-\(markedItem.id)"
         } != nil
-        report.check("existing draft triggers copyOnly fallback on paste, keeps Copy available, announces via VoiceOver, 0 PTY bytes",
+        report.check("existing draft triggers copyOnly fallback on per-card paste, keeps Copy available, announces via VoiceOver, 0 PTY bytes",
                      clickedFallback
                      && controller.pasteboard.string(forType: .string) == markedItem.handoff.command
                      && ptyBytes(in: fixtureDir).isEmpty
@@ -649,22 +634,18 @@ func runSessionCommandDockHandoffUI() async -> Int32 {
                      && !(controller.lastCommandHandoffAnnouncement ?? "").isEmpty)
     }
 
-    // 5. Blank screen + paste -> closes panel, returns focus to terminal SurfaceView, immediately editable via keyboard.
+    // 5. Blank screen + direct per-card paste -> closes panel, returns focus to terminal SurfaceView, immediately editable via keyboard.
     writeFixtureScreen(blankClaudeScreen(), dir: fixtureDir)
     _ = await waitFor(2) { LmuxController.idleBox(controller.screenRows(pane)) == [""] }
     clearPTYLog(in: fixtureDir)
     if let panelView = controller.commandHandoffView, let markedItem {
-        if controller.commandHandoffPanel.selectedItemID != markedItem.id,
-           let selectBtn = findAccessibilityElement(in: panelView, matching: { $0.accessibilityIdentifier?() == "handoff-select-\(markedItem.id)" }) {
-            _ = await clickAccessibilityElement(selectBtn, in: panelView)
-        }
-        if let pasteBtn = findAccessibilityElement(in: panelView, matching: { $0.accessibilityIdentifier?() == "handoff-paste" }) {
+        if let pasteBtn = findAccessibilityElement(in: panelView, matching: { $0.accessibilityIdentifier?() == "handoff-paste-\(markedItem.id)" }) {
             _ = await clickAccessibilityElement(pasteBtn, in: panelView)
         }
     }
     _ = await waitFor(2) { !controller.commandHandoffPanel.isOpen && !ptyBytes(in: fixtureDir).isEmpty }
     let pasted = String(decoding: ptyBytes(in: fixtureDir), as: UTF8.self)
-    report.check("successful paste closes panel, pastes '! echo handoff-ui-ok', returns focus to terminal SurfaceView",
+    report.check("successful per-card paste closes panel, pastes '! echo handoff-ui-ok', returns focus to terminal SurfaceView",
                  !controller.commandHandoffPanel.isOpen
                  && pasted.contains("! echo handoff-ui-ok")
                  && controller.window.firstResponder === pane.surface,
@@ -676,13 +657,146 @@ func runSessionCommandDockHandoffUI() async -> Int32 {
     report.check("terminal immediately accepts keyboard edits after paste without extra focus clicks",
                  String(decoding: ptyBytes(in: fixtureDir), as: UTF8.self).contains("xyz"))
 
-    // 6. Live updates & clearing selection when UserPromptSubmit arrives or tab switches while open.
-    await click(dock.commandButton, at: NSPoint(x: dock.commandButton.bounds.midX, y: dock.commandButton.bounds.midY))
-    _ = await waitFor(2) { controller.commandHandoffPanel.isOpen }
-    if let panelView = controller.commandHandoffView, let markedItem,
-       let selectBtn = findAccessibilityElement(in: panelView, matching: { $0.accessibilityIdentifier?() == "handoff-select-\(markedItem.id)" }) {
-        _ = await clickAccessibilityElement(selectBtn, in: panelView)
+    // 5b. One-click dock tap, multi-item direct paste, keyboard ⌘⇧K+Enter, mixed/beatNext, and incremental parallel tool-call leaf.
+    // Single pasteable item -> 1-click paste without opening popover.
+    let singleTranscript = fixtureDir.appendingPathComponent("single-one-click.jsonl")
+    let singleLines = [
+        #"{"type":"user","uuid":"s-u1","parentUuid":null,"message":{"role":"user","content":"run one"}}"#,
+        #"{"type":"assistant","uuid":"s-a1","parentUuid":"s-u1","message":{"role":"assistant","content":[{"type":"text","text":"```lmux-command\necho one-click-ok\n```"}]}}"#,
+    ].joined(separator: "\n") + "\n"
+    try? Data(singleLines.utf8).write(to: singleTranscript)
+    _ = sendHook(pane: pane.id, hook("Stop", session: pane.claudeSessionID ?? "sess-draft", "\"transcript_path\":\"\(singleTranscript.path)\""))
+    _ = await waitFor(2) { controller.renderedCommandHandoffItems.map(\.handoff.command) == ["echo one-click-ok"] }
+    writeFixtureScreen(blankClaudeScreen(), dir: fixtureDir)
+    _ = await waitFor(2) { LmuxController.idleBox(controller.screenRows(pane)) == [""] }
+    clearPTYLog(in: fixtureDir)
+    controller.handleCommandDockButtonTap()
+    _ = await waitFor(2) { !ptyBytes(in: fixtureDir).isEmpty }
+    let oneClickPasted = String(decoding: ptyBytes(in: fixtureDir), as: UTF8.self)
+    report.check("single pasteable item: 1-click dock tap pastes '! echo one-click-ok' without opening popover",
+                 !controller.isCommandHandoffPopoverShown
+                 && oneClickPasted.contains("! echo one-click-ok")
+                 && !oneClickPasted.contains("\r") && !oneClickPasted.contains("\n"))
+
+    // Single pasteable item with existing draft -> 1-click falls back to copyOnly and opens popover with statusMessage.
+    let ruleLine = String(repeating: "─", count: 40)
+    writeFixtureScreen("\r\n\(ruleLine)\r\n❯ existing-draft\r\n\(ruleLine)\r\n", dir: fixtureDir)
+    _ = await waitFor(2) { LmuxController.idleInput(controller.screenRows(pane)) == "existing-draft" }
+    clearPTYLog(in: fixtureDir)
+    controller.pasteboard.clearContents()
+    controller.handleCommandDockButtonTap()
+    await sleepMs(60)
+    report.check("single pasteable item with existing draft: 1-click copies to clipboard, writes 0 PTY bytes, opens popover with statusMessage",
+                 controller.isCommandHandoffPopoverShown
+                 && controller.pasteboard.string(forType: .string) == "echo one-click-ok"
+                 && ptyBytes(in: fixtureDir).isEmpty
+                 && !(controller.commandHandoffPanel.statusMessage ?? "").isEmpty)
+    controller.closeCommandHandoffPopover(returnFocusToDock: false)
+
+    // Keyboard ⌘⇧K (toggleCommandHandoffPopover) opens popover with first pasteable pre-selected, Return pastes and closes.
+    writeFixtureScreen(blankClaudeScreen(), dir: fixtureDir)
+    _ = await waitFor(2) { LmuxController.idleBox(controller.screenRows(pane)) == [""] }
+    clearPTYLog(in: fixtureDir)
+    controller.toggleCommandHandoffPopover()
+    _ = await waitFor(2) { controller.isCommandHandoffPopoverShown }
+    let firstPreselected = controller.commandHandoffPanel.selectedItemID == controller.renderedCommandHandoffItems.first?.id
+    if let panelWindow = controller.commandHandoffView?.window {
+        await sendPanelKey(code: 36, chars: "\r", window: panelWindow)
     }
+    _ = await waitFor(2) { !controller.isCommandHandoffPopoverShown && !ptyBytes(in: fixtureDir).isEmpty }
+    report.check("keyboard Cmd+Shift+K pre-selects first pasteable item and Return pastes and closes",
+                 firstPreselected
+                 && !controller.isCommandHandoffPopoverShown
+                 && String(decoding: ptyBytes(in: fixtureDir), as: UTF8.self).contains("! echo one-click-ok"))
+
+    // Multi-item (2 pasteable) -> dock tap opens popover; pasteCommandHandoffFromPanel(second) pastes directly.
+    let multiTranscript = fixtureDir.appendingPathComponent("multi-items.jsonl")
+    let multiLines = [
+        #"{"type":"user","uuid":"m-u1","parentUuid":null,"message":{"role":"user","content":"run two"}}"#,
+        #"{"type":"assistant","uuid":"m-a1","parentUuid":"m-u1","message":{"role":"assistant","content":[{"type":"text","text":"```lmux-command\necho first-cmd\n```\n\n```lmux-command\necho second-cmd\n```"}]}}"#,
+    ].joined(separator: "\n") + "\n"
+    try? Data(multiLines.utf8).write(to: multiTranscript)
+    _ = sendHook(pane: pane.id, hook("Stop", session: pane.claudeSessionID ?? "sess-draft", "\"transcript_path\":\"\(multiTranscript.path)\""))
+    _ = await waitFor(2) { controller.renderedCommandHandoffItems.count == 2 }
+    clearPTYLog(in: fixtureDir)
+    controller.handleCommandDockButtonTap()
+    _ = await waitFor(2) { controller.isCommandHandoffPopoverShown }
+    if controller.renderedCommandHandoffItems.count == 2 {
+        let second = controller.renderedCommandHandoffItems[1]
+        controller.pasteCommandHandoffFromPanel(second)
+    }
+    _ = await waitFor(2) { !controller.isCommandHandoffPopoverShown && !ptyBytes(in: fixtureDir).isEmpty }
+    report.check("multi-item: dock tap opens popover and direct per-card paste delivers second command without prior selection",
+                 !controller.isCommandHandoffPopoverShown
+                 && String(decoding: ptyBytes(in: fixtureDir), as: UTF8.self).contains("! echo second-cmd"))
+
+    // Single beatNext item -> dock tap opens popover, 0 PTY bytes.
+    let beatOnlyTranscript = fixtureDir.appendingPathComponent("beat-only.jsonl")
+    let beatOnlyLines = [
+        #"{"type":"user","uuid":"b-u1","parentUuid":null,"message":{"role":"user","content":"handoff"}}"#,
+        ###"{"type":"assistant","uuid":"b-a1","parentUuid":"b-u1","message":{"role":"assistant","content":[{"type":"text","text":"## Beat Handoff\nnext: /beat:verify demo"}]}}"###,
+    ].joined(separator: "\n") + "\n"
+    try? Data(beatOnlyLines.utf8).write(to: beatOnlyTranscript)
+    _ = sendHook(pane: pane.id, hook("Stop", session: pane.claudeSessionID ?? "sess-draft", "\"transcript_path\":\"\(beatOnlyTranscript.path)\""))
+    _ = await waitFor(2) { controller.renderedCommandHandoffItems.map(\.handoff.kind) == [.beatNext] }
+    clearPTYLog(in: fixtureDir)
+    controller.handleCommandDockButtonTap()
+    await sleepMs(60)
+    report.check("single beatNext item: dock tap opens popover and writes 0 PTY bytes",
+                 controller.isCommandHandoffPopoverShown && ptyBytes(in: fixtureDir).isEmpty)
+    controller.closeCommandHandoffPopover(returnFocusToDock: false)
+
+    // Mixed (1 pasteable + 1 beatNext) -> dock tap opens popover so Beat Handoff stays reachable.
+    let mixedTranscript = fixtureDir.appendingPathComponent("mixed-items.jsonl")
+    let mixedLines = [
+        #"{"type":"user","uuid":"x-u1","parentUuid":null,"message":{"role":"user","content":"mixed"}}"#,
+        ###"{"type":"assistant","uuid":"x-a1","parentUuid":"x-u1","message":{"role":"assistant","content":[{"type":"text","text":"```lmux-command\necho mixed-cmd\n```\n\n## Beat Handoff\nnext: /beat:verify demo"}]}}"###,
+    ].joined(separator: "\n") + "\n"
+    try? Data(mixedLines.utf8).write(to: mixedTranscript)
+    _ = sendHook(pane: pane.id, hook("Stop", session: pane.claudeSessionID ?? "sess-draft", "\"transcript_path\":\"\(mixedTranscript.path)\""))
+    _ = await waitFor(2) { controller.renderedCommandHandoffItems.count == 2 }
+    clearPTYLog(in: fixtureDir)
+    controller.handleCommandDockButtonTap()
+    await sleepMs(60)
+    report.check("mixed 1 pasteable + 1 beatNext: dock tap opens popover instead of 1-click pasting",
+                 controller.isCommandHandoffPopoverShown && ptyBytes(in: fixtureDir).isEmpty)
+    controller.closeCommandHandoffPopover(returnFocusToDock: false)
+
+    // Cross-boundary incremental parallel tool-call leaf test.
+    let parallelTranscript = fixtureDir.appendingPathComponent("parallel-leaf.jsonl")
+    let parallelPart1 = [
+        #"{"type":"user","uuid":"p-u1","parentUuid":null,"message":{"role":"user","content":"load model"}}"#,
+        #"{"type":"assistant","uuid":"p-a1","parentUuid":"p-u1","message":{"role":"assistant","content":[{"type":"tool_use","id":"pt1","name":"Bash","input":{}}]}}"#,
+        #"{"type":"assistant","uuid":"p-a2","parentUuid":"p-a1","message":{"role":"assistant","content":[{"type":"tool_use","id":"pt2","name":"Bash","input":{}}]}}"#,
+        #"{"type":"user","uuid":"p-r1","parentUuid":"p-a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"pt1","content":"ok1"}]}}"#,
+        #"{"type":"last-prompt","lastPrompt":"load model","leafUuid":"p-r1"}"#,
+    ].joined(separator: "\n") + "\n"
+    try? Data(parallelPart1.utf8).write(to: parallelTranscript)
+    _ = sendHook(pane: pane.id, hook("Stop", session: pane.claudeSessionID ?? "sess-draft", "\"transcript_path\":\"\(parallelTranscript.path)\""))
+    await sleepMs(80)
+    let parallelPart2 = [
+        #"{"type":"user","uuid":"p-r2","parentUuid":"p-a2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"pt2","content":"ok2"}]}}"#,
+        #"{"type":"assistant","uuid":"p-a3","parentUuid":"p-r2","message":{"role":"assistant","content":[{"type":"text","text":"```lmux-command\nlms load gemma-4-31b-mlx-mtp-bridge\n```"}]}}"#,
+    ].joined(separator: "\n") + "\n"
+    if let fh = try? FileHandle(forWritingTo: parallelTranscript) {
+        try? fh.seekToEnd()
+        try? fh.write(contentsOf: Data(parallelPart2.utf8))
+        try? fh.close()
+    }
+    _ = sendHook(pane: pane.id, hook("Stop", session: pane.claudeSessionID ?? "sess-draft", "\"transcript_path\":\"\(parallelTranscript.path)\""))
+    let parallelExtracted = await waitFor(2) {
+        controller.renderedCommandHandoffItems.map(\.handoff.command) == ["lms load gemma-4-31b-mlx-mtp-bridge"]
+    }
+    clearPTYLog(in: fixtureDir)
+    controller.handleCommandDockButtonTap()
+    _ = await waitFor(2) { !ptyBytes(in: fixtureDir).isEmpty }
+    report.check("cross-boundary incremental parallel tool-call leaf extracts command and 1-click pastes it",
+                 parallelExtracted
+                 && String(decoding: ptyBytes(in: fixtureDir), as: UTF8.self).contains("! lms load gemma-4-31b-mlx-mtp-bridge"))
+
+    // 6. Live updates & clearing selection when UserPromptSubmit arrives or tab switches while open.
+    controller.toggleCommandHandoffPopover()
+    _ = await waitFor(2) { controller.commandHandoffPanel.isOpen }
     let secondTab = controller.newTab(pane)
     if let secondTab { _ = await sinks.waitReady(secondTab.id) }
     await sleepMs(80)
