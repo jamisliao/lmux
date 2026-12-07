@@ -232,10 +232,13 @@ public final class GitDiffService {
                         ? await self.runGit(baseDiffFlags + ["HEAD", "--"], env: ctx.env, cwd: cwd, gen: gen)
                         : (0, "", Data(), false)
                 } else {
-                    nRes = await self.runGit(baseDiffFlags + ["--numstat", "-z", "--cached", "--"], env: ctx.env, cwd: cwd, gen: gen)
+                    let headCheck = await self.runGit(["rev-parse", "--verify", "--quiet", "HEAD"], env: ctx.env, cwd: cwd, gen: gen)
+                    guard self.currentGeneration == gen else { return }
+                    let fallbackTarget = (headCheck.status != 0 ? ctx.env["GIT_ATTR_SOURCE"] : nil) ?? "--cached"
+                    nRes = await self.runGit(baseDiffFlags + ["--numstat", "-z", fallbackTarget, "--"], env: ctx.env, cwd: cwd, gen: gen)
                     guard self.currentGeneration == gen else { return }
                     diffRes = (nRes.status == 0 && includeHunks)
-                        ? await self.runGit(baseDiffFlags + ["--cached", "--"], env: ctx.env, cwd: cwd, gen: gen)
+                        ? await self.runGit(baseDiffFlags + [fallbackTarget, "--"], env: ctx.env, cwd: cwd, gen: gen)
                         : (nRes.status == 0 ? 0 : nRes.status, "", Data(), false)
                 }
                 numstatRes = nRes

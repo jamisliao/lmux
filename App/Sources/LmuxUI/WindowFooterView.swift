@@ -269,10 +269,19 @@ public struct WindowFooterView: View {
             HStack(spacing: compact ? 6 : 9) {
                 sessionButton(presentation, compact: compact)
                 if let ratio = presentation.contextRatio {
-                    FooterContextMeter(ratio: ratio, percent: presentation.contextPercentText)
-                        .frame(width: min(160, max(116, geometry.size.width * 0.2)), height: Self.pillHeight)
-                        .modifier(pill)
-                        .fixedSize()
+                    Button {
+                        onInspectTab?(.trace)
+                    } label: {
+                        FooterContextMeter(ratio: ratio, percent: presentation.contextPercentText)
+                            .frame(width: min(160, max(116, geometry.size.width * 0.2)), height: Self.pillHeight)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(FooterHoverButtonStyle())
+                    .modifier(pill)
+                    .fixedSize()
+                    .accessibilityIdentifier("footer-context-meter")
+                    .accessibilityLabel("Context 用量：\(presentation.contextPercentText)")
+                    .help("Context 用量：\(presentation.contextPercentText)（點擊開啟執行記錄）")
                 }
                 Spacer(minLength: 0)
                 if presentation.modelText != "—" || presentation.quotaText != nil {
@@ -400,10 +409,39 @@ public struct WindowFooterView: View {
     private func tools(_ presentation: FooterPresentation, compact: Bool) -> some View {
         let size: CGFloat = compact ? 25 : 28
         return HStack(spacing: 2) {
-            if presentation.gitAddedText != nil {
-                iconButton("arrow.triangle.branch",
-                           label: "Git 變更：\(presentation.gitBranchText)，\(presentation.gitChangesText)",
-                           width: size) { onInspectTab?(.diff) }
+            if let added = presentation.gitAddedText, let removed = presentation.gitDeletedText {
+                let gitLabel = "Git 變更：\(presentation.gitBranchText)，\(presentation.gitChangesText)"
+                if compact {
+                    iconButton("arrow.triangle.branch", label: gitLabel, width: size) { onInspectTab?(.diff) }
+                        .accessibilityIdentifier("footer-git-button")
+                } else {
+                    Button {
+                        onInspectTab?(.diff)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(T.Colors.textSecondary.color)
+                            Text(presentation.gitBranchText)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(T.Colors.textPrimary.color)
+                                .lineLimit(1)
+                            Text(added)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(T.Colors.diffAddedFg.color)
+                            Text(removed)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(T.Colors.diffRemovedFg.color)
+                        }
+                        .padding(.horizontal, 7)
+                        .frame(height: 26)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(FooterHoverButtonStyle())
+                    .accessibilityIdentifier("footer-git-button")
+                    .accessibilityLabel(gitLabel)
+                    .help(gitLabel)
+                }
             }
             iconButton("eye", label: "即時預覽", width: size) { onInspectTab?(.preview) }
             iconButton("sidebar.right", label: "切換右側欄 (⌥⌘B)", width: size, active: model.inspectorVisible) {

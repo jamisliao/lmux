@@ -76,7 +76,7 @@ func checkMountedAgentHUDFooter(_ report: Report, controller: LmuxController) as
     report.check("Mounted HUD Footer groups model, effort and both countdowns at minimum width",
                  showsBothQuotas(wide) && showsBothQuotas(narrow)
                      && narrow.contains { $0.contains(sessionName) && $0.contains("執行中") }
-                     && narrow.contains("Context") && narrow.contains { $0.contains("切換右側欄") },
+                     && narrow.contains { $0.contains("Context") } && narrow.contains { $0.contains("切換右側欄") },
                  "wide: \(wide) narrow: \(narrow)")
 }
 

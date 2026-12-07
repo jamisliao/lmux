@@ -69,24 +69,75 @@ func runLiquidGlassWorkbench() async -> Int32 {
     defer { c.installSidebarAccessory(nil, height: 0) }
     c.setAppearance(.dark)
     c.setSidebarMatchesTerminal(true)
+    _ = await waitFor(3) { c.root.sidebarHost.appearance?.name == .darkAqua }
     let expectedMatchDark = c.root.sidebarHost.appearance?.name
     r.check("Controller.setAppearance(.dark) 與 setSidebarMatchesTerminal(true) 同步 Inspector/Footer/Filter/Accessory 外觀且保持 Titlebar cluster 為 nil",
             c.root.rightInspectorHost.appearance?.name == .darkAqua
             && c.root.footerHost.appearance?.name == .darkAqua
             && c.root.sidebarBackdrop.matchColor != nil
-            && expectedMatchDark != nil
-            && c.root.workspaceFilterHeaderHost.appearance?.name == expectedMatchDark
-            && c.root.sidebarAccessory?.view.appearance?.name == expectedMatchDark
+            && expectedMatchDark == .darkAqua
+            && c.root.workspaceFilterHeaderHost.appearance?.name == .darkAqua
+            && c.root.sidebarAccessory?.view.appearance?.name == .darkAqua
             && c.root.cluster.appearance == nil
             && c.root.centerChipHost.appearance == nil
             && c.root.rightClusterHost.appearance == nil,
             "match=\(String(describing: expectedMatchDark)) filter=\(String(describing: c.root.workspaceFilterHeaderHost.appearance?.name)) acc=\(String(describing: c.root.sidebarAccessory?.view.appearance?.name))")
+
+    func workbenchLuma(_ color: NSColor?) -> Double? {
+        guard let c = color?.usingColorSpace(.sRGB) else { return nil }
+        return 0.2126 * Double(c.redComponent) + 0.7152 * Double(c.greenComponent) + 0.0722 * Double(c.blueComponent)
+    }
+    func isDarkColor(_ color: NSColor?) -> Bool {
+        guard let l = workbenchLuma(color) else { return false }
+        return l < 0.5
+    }
+    func isLightColor(_ color: NSColor?) -> Bool {
+        guard let l = workbenchLuma(color) else { return false }
+        return l > 0.5
+    }
+
+    // Regression: reloadConfig() in Dark mode must NOT clobber runtime.background back to Light,
+    // and newly created panes must inherit the resolved Dark background (not unresolved Light).
+    c.reloadTerminalConfig()
+    let darkWs = c.newWorkspace()
+    let darkPaneBg = darkWs.focusedPane?.surface?.terminalBackground
+    let rtDarkBg = c.runtime.background
+    r.check("Dark 模式下 reloadConfig() 後 runtime.background 與新開 pane 的 terminalBackground 皆維持深色且 sidebar 保持 darkAqua",
+            isDarkColor(rtDarkBg)
+            && isDarkColor(darkPaneBg)
+            && c.root.sidebarHost.appearance?.name == .darkAqua,
+            "rtLuma=\(String(describing: workbenchLuma(rtDarkBg))) paneLuma=\(String(describing: workbenchLuma(darkPaneBg))) sidebar=\(String(describing: c.root.sidebarHost.appearance?.name))")
+
+    // Regression: live switching Dark -> Light -> Dark with sidebarMatchesTerminal=true must sync sidebar AND detached workspaces.
     c.setAppearance(.light)
-    r.check("Controller.setAppearance(.light) 切換為淺色並同步 Inspector/Footer 與側欄 match 外觀",
+    _ = await waitFor(3) {
+        c.root.sidebarHost.appearance?.name == .aqua
+            && isLightColor(darkWs.focusedPane?.surface?.terminalBackground)
+    }
+    r.check("Controller.setAppearance(.light) 切換為淺色並同步 Inspector/Footer/Sidebar/Terminal 外觀",
             c.root.rightInspectorHost.appearance?.name == .aqua
             && c.root.footerHost.appearance?.name == .aqua
-            && c.root.workspaceFilterHeaderHost.appearance?.name == c.root.sidebarHost.appearance?.name
-            && c.root.sidebarAccessory?.view.appearance?.name == c.root.sidebarHost.appearance?.name)
+            && c.root.sidebarHost.appearance?.name == .aqua
+            && isLightColor(darkWs.focusedPane?.surface?.terminalBackground)
+            && c.root.workspaceFilterHeaderHost.appearance?.name == .aqua
+            && c.root.sidebarAccessory?.view.appearance?.name == .aqua,
+            "sidebar=\(String(describing: c.root.sidebarHost.appearance?.name)) paneLuma=\(String(describing: workbenchLuma(darkWs.focusedPane?.surface?.terminalBackground)))")
+
+    // Create a second workspace so `darkWs` is detached, switch back to .dark, and verify both visible & detached workspaces sync.
+    let secondWs = c.newWorkspace()
+    c.setAppearance(.dark)
+    _ = await waitFor(3) {
+        c.root.sidebarHost.appearance?.name == .darkAqua
+            && isDarkColor(secondWs.focusedPane?.surface?.terminalBackground)
+            && isDarkColor(darkWs.focusedPane?.surface?.terminalBackground)
+    }
+    r.check("Controller.setAppearance(.dark) 從 Light 切回 Dark 時，sidebar、目前與背景工作區皆同步為深色",
+            c.root.sidebarHost.appearance?.name == .darkAqua
+            && isDarkColor(secondWs.focusedPane?.surface?.terminalBackground)
+            && isDarkColor(darkWs.focusedPane?.surface?.terminalBackground),
+            "sidebar=\(String(describing: c.root.sidebarHost.appearance?.name)) curLuma=\(String(describing: workbenchLuma(secondWs.focusedPane?.surface?.terminalBackground))) detachedLuma=\(String(describing: workbenchLuma(darkWs.focusedPane?.surface?.terminalBackground)))")
+    c.closeWorkspace(secondWs)
+    c.closeWorkspace(darkWs)
     c.setSidebarMatchesTerminal(false)
     c.setAppearance(.system)
     r.check("Controller.setSidebarMatchesTerminal(false) 與 setAppearance(.system) 重設全部 Host 與 Accessory 外觀為 nil",
@@ -639,6 +690,54 @@ func runLiquidGlassWorkbench() async -> Int32 {
     r.check("點擊掛載的 WindowFooterView 執行記錄/預覽/收合按鈕可切換 Inspector 分頁與開關",
             clickedFooterTrace && clickedFooterCollapse && clickedFooterExpand && clickedFooterPreview,
             "trace=\(clickedFooterTrace) collapse=\(clickedFooterCollapse) expand=\(clickedFooterExpand) preview=\(clickedFooterPreview)")
+
+    // F49: Clicking mounted footer Context gauge while Inspector is collapsed expands Inspector and selects .trace.
+    c.model.inspectorVisible = false
+    c.model.inspectorTab = .preview
+    c.root.layoutSubtreeIfNeeded()
+    c.root.footerHost.displayIfNeeded()
+    await Task.yield()
+    var clickedContextGauge = false
+    if let ctxEl = findAccessibilityElement(in: c.root.footerHost, matching: { $0.accessibilityIdentifier?() == "footer-context-meter" }) {
+        clickedContextGauge = await clickAccessibilityElement(ctxEl, in: c.root.footerHost)
+        await Task.yield()
+    }
+    r.check("F49: Inspector 收合時點擊底部 Context 儀表可展開 Inspector 並切至執行記錄",
+            clickedContextGauge && c.model.inspectorVisible && c.model.inspectorTab == .trace,
+            "clicked=\(clickedContextGauge) visible=\(c.model.inspectorVisible) tab=\(c.model.inspectorTab)")
+
+    // F50: Wide footer shows Git branch + diff stats and opens Diff tab; compact footer keeps Git button.
+    let f50Repo = fm.temporaryDirectory.appendingPathComponent("wb-f50-git-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: f50Repo) }
+    try? fm.createDirectory(at: f50Repo, withIntermediateDirectories: true)
+    _ = await runProcess("/usr/bin/git", ["init", "-q", "-b", "feat/f50-footer", f50Repo.path])
+    let f50File = f50Repo.appendingPathComponent("a.txt")
+    try? "one\n".write(to: f50File, atomically: true, encoding: .utf8)
+    _ = await runProcess("/usr/bin/git", ["-C", f50Repo.path, "add", "a.txt"])
+    _ = await runProcess("/usr/bin/git", ["-C", f50Repo.path, "-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "-m", "init"])
+    try? "one\ntwo\nthree\n".write(to: f50File, atomically: true, encoding: .utf8)
+    c.model.gitDiffService.refresh(cwd: f50Repo.path, immediate: true)
+    _ = await waitFor(4) { !c.model.gitDiffService.isLoading && c.model.gitDiffService.snapshot.totalAdded == 2 }
+    c.root.layoutSubtreeIfNeeded()
+    c.root.footerHost.displayIfNeeded()
+    await Task.yield()
+    var clickedGitWide = false
+    var gitWideHasBranchAndStats = false
+    if let gitEl = findAccessibilityElement(in: c.root.footerHost, matching: {
+        $0.accessibilityIdentifier?() == "footer-git-button"
+            || ($0.accessibilityLabel?()?.contains("Git 變更：") == true)
+    }) {
+        let title = (gitEl.accessibilityLabel?() ?? "") + " " + (gitEl.accessibilityTitle?() ?? "")
+        gitWideHasBranchAndStats = !WindowFooterView.usesStackedMetrics(at: c.root.footerHost.bounds.width)
+            && title.contains("feat/f50-footer")
+            && title.contains("+2")
+        c.model.inspectorTab = .preview
+        clickedGitWide = await clickAccessibilityElement(gitEl, in: c.root.footerHost)
+        await Task.yield()
+    }
+    r.check("F50: 寬視窗底部狀態列顯示 Git 分支與增刪統計並可點擊切至 Diff 分頁",
+            gitWideHasBranchAndStats && clickedGitWide && c.model.inspectorVisible && c.model.inspectorTab == .diff,
+            "hasBranch=\(gitWideHasBranchAndStats) clicked=\(clickedGitWide) tab=\(c.model.inspectorTab) width=\(c.root.footerHost.bounds.width)")
 
     // F3 / F10: 切換至原本記錄過預覽檔、但檔案已在磁碟刪除的 workspace 時，應立即關閉前一個預覽並清除 currentURL/previewView
     let deletedWs2Preview = fm.temporaryDirectory.appendingPathComponent("wb-deleted-preview-\(UUID().uuidString).md")

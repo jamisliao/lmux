@@ -378,7 +378,7 @@ private func sendPanelKey(code: UInt16, chars: String, mods: NSEvent.ModifierFla
 }
 
 @MainActor
-private func findAccessibilityElement(in root: AnyObject, matching predicate: (AnyObject) -> Bool) -> AnyObject? {
+func findAccessibilityElement(in root: AnyObject, matching predicate: (AnyObject) -> Bool) -> AnyObject? {
     if predicate(root) {
         return root
     }
@@ -392,7 +392,7 @@ private func findAccessibilityElement(in root: AnyObject, matching predicate: (A
 }
 
 @MainActor
-private func clickAccessibilityElement(_ element: AnyObject, in view: NSView) async -> Bool {
+func clickAccessibilityElement(_ element: AnyObject, in view: NSView) async -> Bool {
     guard let w = view.window else { return false }
     view.layoutSubtreeIfNeeded()
     let screenFrame = (element as? NSAccessibilityElementProtocol)?.accessibilityFrame() ?? .zero
@@ -573,6 +573,14 @@ func runSessionCommandDockHandoffUI() async -> Int32 {
         clearPTYLog(in: fixtureDir)
         var sawMarkedSelected = false
         var sawNonPasteableCleared = false
+        if controller.commandHandoffPanel.highlightedIndex >= 0,
+           controller.commandHandoffPanel.highlightedIndex < items.count {
+            let initial = items[controller.commandHandoffPanel.highlightedIndex]
+            if LmuxController.isCommandPasteable(initial.handoff.kind),
+               controller.commandHandoffPanel.selectedItemID == initial.id {
+                sawMarkedSelected = true
+            }
+        }
         for _ in 0..<items.count {
             await sendPanelKey(code: 125, chars: "", window: panelWindow) // Down
             await sleepMs(20)

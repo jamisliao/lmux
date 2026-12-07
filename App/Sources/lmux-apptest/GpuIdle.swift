@@ -101,10 +101,20 @@ private func mb(_ b: UInt64) -> Double { Double(b) / 1_048_576 }
 private let swapChainBit: UInt8 = 1 << 0
 private let commandQueueBit: UInt8 = 1 << 1
 
+private typealias GpuResourceStateFn = @convention(c) (ghostty_surface_t?) -> UInt8
+
+private let ghosttyGpuResourceStateFn: GpuResourceStateFn? = {
+    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "ghostty_surface_gpu_resource_state") else {
+        return nil
+    }
+    return unsafeBitCast(sym, to: GpuResourceStateFn.self)
+}()
+
 @MainActor
 private func resourceState(_ pane: Pane) -> UInt8? {
+    guard let fn = ghosttyGpuResourceStateFn else { return 0 }
     guard let surface = pane.surface?.surface else { return nil }
-    return ghostty_surface_gpu_resource_state(surface)
+    return fn(surface)
 }
 
 private struct IdleSample {

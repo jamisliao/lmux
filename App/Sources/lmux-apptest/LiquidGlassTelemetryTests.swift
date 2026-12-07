@@ -240,6 +240,21 @@ func runLiquidGlassTelemetry() async -> Int32 {
             sha256Entry?.added == 1 && sha256Entry?.deleted == 0,
             "added=\(sha256Entry?.added ?? -1) deleted=\(sha256Entry?.deleted ?? -1)")
 
+    // 2d2 (F51): Unborn HEAD (no commits yet) with staged new file subsequently edited must count both staged and unstaged lines.
+    let unbornStagedRepo = fm.temporaryDirectory.appendingPathComponent("unborn-head-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: unbornStagedRepo) }
+    _ = await runProcess("/usr/bin/git", ["init", "-q", "-b", "main", unbornStagedRepo.path])
+    let unbornStagedFile = unbornStagedRepo.appendingPathComponent("draft.txt")
+    try? "line1\n".write(to: unbornStagedFile, atomically: true, encoding: .utf8)
+    _ = await runProcess("/usr/bin/git", ["-C", unbornStagedRepo.path, "add", "draft.txt"])
+    try? "line1\nline2\n".write(to: unbornStagedFile, atomically: true, encoding: .utf8)
+    svc.refresh(cwd: unbornStagedRepo.path, immediate: true, includeHunks: true)
+    _ = await waitFor(8) { !svc.isLoading && svc.snapshot.cwd == unbornStagedRepo.path }
+    let unbornEntry = svc.snapshot.files.first(where: { $0.path == "draft.txt" })
+    r.check("F51: unborn HEAD reports both staged and unstaged lines for newly staged file",
+            unbornEntry?.added == 2 && unbornEntry?.deleted == 0 && svc.snapshot.totalAdded == 2,
+            "added=\(unbornEntry?.added ?? -1) deleted=\(unbornEntry?.deleted ?? -1) total=\(svc.snapshot.totalAdded)")
+
     // 2e. extensions.worktreeConfig + .git/info/attributes + [filter "a=b"] + filter.*.process/required never execute filter RCE
     let wtRepo = fm.temporaryDirectory.appendingPathComponent("wt-rce-\(UUID().uuidString)")
     let pwnedWtPath = "/tmp/pwned_wt_\(UUID().uuidString)"
