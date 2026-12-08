@@ -101,20 +101,10 @@ private func mb(_ b: UInt64) -> Double { Double(b) / 1_048_576 }
 private let swapChainBit: UInt8 = 1 << 0
 private let commandQueueBit: UInt8 = 1 << 1
 
-private typealias GpuResourceStateFn = @convention(c) (ghostty_surface_t?) -> UInt8
-
-private let ghosttyGpuResourceStateFn: GpuResourceStateFn? = {
-    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "ghostty_surface_gpu_resource_state") else {
-        return nil
-    }
-    return unsafeBitCast(sym, to: GpuResourceStateFn.self)
-}()
-
 @MainActor
 private func resourceState(_ pane: Pane) -> UInt8? {
-    guard let fn = ghosttyGpuResourceStateFn else { return 0 }
     guard let surface = pane.surface?.surface else { return nil }
-    return fn(surface)
+    return ghostty_surface_gpu_resource_state(surface)
 }
 
 private struct IdleSample {
@@ -365,35 +355,92 @@ func runGpuIdle(control: Bool = false) async -> Int32 {
             await waitFor(3) { visible.allSatisfy(frameFits) && redShare(a1) > 0.6 } && bFull,
             String(format: "a1 %.2f b0 %.2f red", redShare(a1), bShare))
 
+    // Exercise the production IOSurfaceLayer display callback after the idle timer has stopped.
+    r.section = "gpu idle: sync-redraw"
+    let resourceMask = swapChainBit | commandQueueBit
+    await sleepMs(idleRelease)
+    let releasedBeforeDisplay = await waitFor(2) {
+        resourceState(a0).map { $0 & resourceMask == 0 } ?? false
+    }
+    a0.surface?.layer?.display()
+    let rebuiltState = resourceState(a0)
+    await sleepMs(idleRelease)
+    let releasedAfterDisplay = await waitFor(2) {
+        resourceState(a0).map { $0 & resourceMask == 0 } ?? false
+    }
+    r.check("F56: CALayer display rebuilds and releases both GPU resources without output",
+            releasedBeforeDisplay && rebuiltState == resourceMask && releasedAfterDisplay,
+            "before=\(releasedBeforeDisplay) rebuilt=\(String(describing: rebuiltState)) after=\(String(describing: resourceState(a0)))")
+    if env["LMUX_GPU_IDLE_SYNC_ONLY"] == "1" { return finish(r, c) }
+
     // ------------------------------------------------------------ never-shown workspaces (a restore at launch)
     r.section = "gpu idle: hidden"
     if env["LMUX_GPU_IDLE_SKIP_HIDDEN"] == nil {
         await sleepMs(idleRelease)
-        let before = mb(footprint())
+        let baselineReleased = await waitFor(2) {
+            visible.allSatisfy { pane in
+                guard let state = resourceState(pane) else { return false }
+                return state & (swapChainBit | commandQueueBit) == 0
+            }
+        }
+        let controlStart = IdleSample(panes: visible)
+        await sleepMs(idleRelease)
+        let beforeSample = IdleSample(panes: visible)
+        let validBaseline = baselineReleased
+            && beforeSample.map { $0.swapChains == 0 && $0.commandQueues == 0 && $0.missingStates == 0 } == true
+        r.check("visible baseline has released its GPU resources", validBaseline)
         var hidden: [Workspace] = []
         for _ in 0..<8 { hidden.append(c.newWorkspace(select: false, program: prog)) }
         let panes = hidden.flatMap(\.panes)
+        let afterCreate = IdleSample(panes: panes)
         var ready = 0
         for pane in panes {
             if await sinks.waitReady(pane.id) { ready += 1 }
             band(pane)
         }
+        let afterReady = IdleSample(panes: panes)
         r.check("all eight unseen pane programs started", ready == 8, "\(ready)/8")
         await sleepMs(idleRelease)
+        _ = await waitFor(2) {
+            panes.allSatisfy { pane in
+                guard let state = resourceState(pane) else { return false }
+                return state & (swapChainBit | commandQueueBit) == 0
+            }
+        }
         let sample = IdleSample(panes: panes)
         r.check("all eight unseen panes release their GPU resources",
                 panes.count == 8 && sample.map { $0.swapChains == 0 && $0.commandQueues == 0 && $0.missingStates == 0 } == true,
                 "\(sample?.swapChains ?? -1) swap chains, \(sample?.commandQueues ?? -1) Metal queues, \(sample?.missingStates ?? -1) missing")
         r.check("unseen panes do not keep a presented frame",
                 sample?.frameCount == 0, "\(sample?.frameCount ?? -1) hidden layers with \(sample?.frameBytes ?? -1) frame bytes")
-        let held = sample?.footprint ?? mb(footprint())
+        let held = sample?.footprint ?? .infinity
         for pane in panes { pane.surface?.layer?.contents = nil }
         await sleepMs(500)
         let cleared = mb(footprint())
+        let delta = held - (beforeSample?.footprint ?? 0)
+        let hiddenUnderBudget = validBaseline && delta / 8 < 3 && cleared > held - 4
+        if !hiddenUnderBudget || env["LMUX_GPU_IDLE_DEBUG"] != nil {
+            func fmt(_ label: String, _ s: IdleSample?) -> String {
+                guard let s else { return "\(label): nil" }
+                return String(format: "%@: %.2f MiB (internal %llu, compressed %llu, graphics %lld, media %lld, swaps %d, queues %d)",
+                              label, s.footprint, s.internalBytes, s.compressedBytes, s.graphicsBytes, s.mediaBytes, s.swapChains, s.commandQueues)
+            }
+            print("      F55 hidden staged footprint:")
+            print("        " + fmt("controlStart", controlStart))
+            print("        " + fmt("before", beforeSample))
+            print("        " + fmt("afterCreate", afterCreate))
+            print("        " + fmt("afterReady", afterReady))
+            print("        " + fmt("afterIdle", sample))
+        }
+        if env["LMUX_GPU_IDLE_DEBUG"] != nil {
+            let beforeRelief = mb(footprint())
+            malloc_zone_pressure_relief(nil, 0)
+            print(String(format: "        allocator relief diagnostic: %.2f -> %.2f MiB", beforeRelief, mb(footprint())))
+        }
         r.check("8 workspaces opened in the background, never shown, released: under 3MB each",
-                (held - before) / 8 < 3 && cleared > held - 4,
+                hiddenUnderBudget,
                 String(format: "%+.1f MiB for 8 (%.1f MiB before defensive layer clearing, %.1f MiB after)",
-                       held - before, held, cleared))
+                       delta, held, cleared))
         for w in hidden { c.closeWorkspace(w) }
         c.select(wsA); unfocusAll()
     }
@@ -436,8 +483,10 @@ func runGpuIdle(control: Bool = false) async -> Int32 {
         c.select(wsA)
         await sleepMs(300); unfocusAll()  // (focus can come back on the next turn)
         await sleepMs(idleRelease)
+        malloc_zone_pressure_relief(nil, 0)
         let first = IdleSample(panes: visible)
         await sleepMs(2000)
+        malloc_zone_pressure_relief(nil, 0)
         let second = IdleSample(panes: visible)
         if let first, let second {
             let sample = first.footprint <= second.footprint ? first : second
@@ -488,7 +537,16 @@ func runGpuIdle(control: Bool = false) async -> Int32 {
         // with a bounded wait so a surface retaining resources still fails the round.
         if !visibleResourcesReleased() {
             deferredReleases += 1
-            _ = await waitFor(2) { visibleResourcesReleased() }
+            let released = await waitFor(2) { visibleResourcesReleased() }
+            if !released {
+                let details = visible.map { p -> String in
+                    let st = resourceState(p).map(String.init) ?? "nil"
+                    let sz = p.surface?.bounds.size ?? .zero
+                    let focused = (p.surface?.window?.firstResponder === p.surface)
+                    return "\(p.id.prefix(6))(state=\(st),focused=\(focused),size=\(Int(sz.width))x\(Int(sz.height)))"
+                }.joined(separator: " ")
+                print("      F56 timeout round \(i + 1): \(details)")
+            }
         }
         if let memory = IdleSample(panes: visible) { samples.append((i + 1, memory)) }
     }

@@ -512,8 +512,21 @@ func runSessionCommandDockHandoffUI() async -> Int32 {
     report.check("panel exposes marked, beatNext, and ambiguous items with 0 PTY bytes on open",
                  beatItem != nil && markedItem != nil && ambiguousItem != nil && ptyBytes(in: fixtureDir).isEmpty)
 
+    // Accessibility children can include rows clipped by the scroll view. Reveal the row
+    // through real keyboard navigation before using its screen-space button frame.
+    func revealHandoffRow(at target: Int, in window: NSWindow) async -> Bool {
+        for _ in items.indices {
+            let current = controller.commandHandoffPanel.highlightedIndex
+            if current == target { return true }
+            await sendPanelKey(code: current < target ? 125 : 126, chars: "", window: window)
+        }
+        return controller.commandHandoffPanel.highlightedIndex == target
+    }
+
     // 3. Beat `next`: only Copy is offered (never Paste), copies full `/beat:apply ...` verbatim, announces to VoiceOver.
-    if let panelView = controller.commandHandoffView, let beatItem {
+    if let panelView = controller.commandHandoffView, let beatItem,
+       let target = items.firstIndex(where: { $0.id == beatItem.id }), let panelWindow = panelView.window {
+        let revealed = await revealHandoffRow(at: target, in: panelWindow)
         let beatPasteBtn = findAccessibilityElement(in: panelView) { el in
             el.accessibilityIdentifier?() == "handoff-paste-\(beatItem.id)"
         }
@@ -539,17 +552,23 @@ func runSessionCommandDockHandoffUI() async -> Int32 {
         } else {
             clickedCopy = false
         }
-        await sleepMs(60)
+        let copied = await waitFor(1) {
+            controller.pasteboard.string(forType: .string) == beatCmd
+                && controller.lastCommandHandoffAnnouncement == "已複製到剪貼簿：\(beatCmd)"
+        }
         report.check("copying beatNext preserves full `/beat:apply ...` with 0 PTY bytes and VoiceOver announcement",
-                     clickedCopy
-                     && controller.pasteboard.string(forType: .string) == beatCmd
-                     && ptyBytes(in: fixtureDir).isEmpty
-                     && !(controller.lastCommandHandoffAnnouncement ?? "").isEmpty,
-                     "clip=\(controller.pasteboard.string(forType: .string) ?? "nil") ann=\(controller.lastCommandHandoffAnnouncement ?? "nil")")
+                     revealed && clickedCopy && copied && ptyBytes(in: fixtureDir).isEmpty,
+                     "revealed=\(revealed) found=\(copyBeatBtn != nil) dispatched=\(clickedCopy)"
+                         + " frame=\(String(describing: (copyBeatBtn as? NSAccessibilityElementProtocol)?.accessibilityFrame()))"
+                         + " clip=\(controller.pasteboard.string(forType: .string) ?? "nil") ann=\(controller.lastCommandHandoffAnnouncement ?? "nil")")
+    } else {
+        report.check("Beat copy row is available in the mounted popover", false)
     }
 
     // 3b. Ambiguous excerpt displays original text and Copy copies verbatim sourceText with 0 PTY bytes.
-    if let panelView = controller.commandHandoffView, let ambiguousItem {
+    if let panelView = controller.commandHandoffView, let ambiguousItem,
+       let target = items.firstIndex(where: { $0.id == ambiguousItem.id }), let panelWindow = panelView.window {
+        let revealed = await revealHandoffRow(at: target, in: panelWindow)
         controller.pasteboard.clearContents()
         let copyAmbBtn = findAccessibilityElement(in: panelView) { el in
             el.accessibilityIdentifier?() == "handoff-copy-\(ambiguousItem.id)"
@@ -562,10 +581,11 @@ func runSessionCommandDockHandoffUI() async -> Int32 {
         }
         await sleepMs(60)
         report.check("ambiguous excerpt preserves sourceText and copies with 0 PTY bytes",
-                     clickedAmb
+                     revealed && clickedAmb
                      && ambiguousItem.handoff.sourceText == ambiguousSentence
                      && controller.pasteboard.string(forType: .string) == ambiguousSentence
                      && ptyBytes(in: fixtureDir).isEmpty)
+        _ = await revealHandoffRow(at: 0, in: panelWindow)
     }
 
     // 3c. Keyboard Down/Up navigation highlights rows, clears selection on non-pasteable rows, and Return does not paste them.

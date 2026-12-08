@@ -273,12 +273,17 @@ public struct WindowFooterView: View {
                         onInspectTab?(.trace)
                     } label: {
                         FooterContextMeter(ratio: ratio, percent: presentation.contextPercentText)
-                            .frame(width: min(160, max(116, geometry.size.width * 0.2)), height: Self.pillHeight)
+                            .frame(
+                                minWidth: 72,
+                                idealWidth: min(160, max(116, geometry.size.width * 0.2)),
+                                maxWidth: min(160, max(116, geometry.size.width * 0.2))
+                            )
+                            .frame(height: Self.pillHeight)
                             .contentShape(Capsule())
                     }
                     .buttonStyle(FooterHoverButtonStyle())
                     .modifier(pill)
-                    .fixedSize()
+                    .layoutPriority(1)
                     .accessibilityIdentifier("footer-context-meter")
                     .accessibilityLabel("Context 用量：\(presentation.contextPercentText)")
                     .help("Context 用量：\(presentation.contextPercentText)（點擊開啟執行記錄）")
@@ -287,9 +292,9 @@ public struct WindowFooterView: View {
                 if presentation.modelText != "—" || presentation.quotaText != nil {
                     metricsButton(presentation, compact: compact)
                 }
-                tools(presentation, compact: compact)
+                tools(presentation, compact: compact, availableWidth: geometry.size.width)
             }
-            .frame(height: geometry.size.height)
+            .frame(width: geometry.size.width, height: geometry.size.height)
             .onChange(of: demand, initial: true) { _, demand in
                 hudClock?.setDemand(demand, for: .footer)
             }
@@ -380,6 +385,7 @@ public struct WindowFooterView: View {
                         ForEach(periods.indices, id: \.self) { index in
                             if index > 0 { separator }
                             Text(periods[index])
+                                .truncationMode(.tail)
                         }
                     }
                     .font(.system(size: compact ? 11 : 12, weight: .medium))
@@ -394,7 +400,7 @@ public struct WindowFooterView: View {
         }
         .buttonStyle(FooterHoverButtonStyle())
         .modifier(pill)
-        .fixedSize()
+        .layoutPriority(0.5)
         .accessibilityLabel(labels.joined(separator: " · "))
         .help(labels.joined(separator: " · "))
     }
@@ -406,8 +412,9 @@ public struct WindowFooterView: View {
             .accessibilityHidden(true)
     }
 
-    private func tools(_ presentation: FooterPresentation, compact: Bool) -> some View {
+    private func tools(_ presentation: FooterPresentation, compact: Bool, availableWidth: CGFloat) -> some View {
         let size: CGFloat = compact ? 25 : 28
+        let maxBranchWidth = min(140, max(72, availableWidth * 0.14))
         return HStack(spacing: 2) {
             if let added = presentation.gitAddedText, let removed = presentation.gitDeletedText {
                 let gitLabel = "Git 變更：\(presentation.gitBranchText)，\(presentation.gitChangesText)"
@@ -426,32 +433,43 @@ public struct WindowFooterView: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(T.Colors.textPrimary.color)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: maxBranchWidth, alignment: .leading)
                             Text(added)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundStyle(T.Colors.diffAddedFg.color)
+                                .fixedSize()
+                                .layoutPriority(2)
                             Text(removed)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundStyle(T.Colors.diffRemovedFg.color)
+                                .fixedSize()
+                                .layoutPriority(2)
                         }
                         .padding(.horizontal, 7)
                         .frame(height: 26)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(FooterHoverButtonStyle())
+                    .layoutPriority(1)
                     .accessibilityIdentifier("footer-git-button")
                     .accessibilityLabel(gitLabel)
                     .help(gitLabel)
                 }
             }
             iconButton("eye", label: "即時預覽", width: size) { onInspectTab?(.preview) }
+                .fixedSize()
+                .layoutPriority(3)
             iconButton("sidebar.right", label: "切換右側欄 (⌥⌘B)", width: size, active: model.inspectorVisible) {
                 if let onToggleInspector { onToggleInspector() } else { model.inspectorVisible.toggle() }
             }
+            .fixedSize()
+            .layoutPriority(3)
         }
         .padding(.horizontal, 3)
         .frame(height: Self.pillHeight)
         .modifier(pill)
-        .fixedSize()
+        .layoutPriority(2)
     }
 
     private func iconButton(

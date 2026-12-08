@@ -53,6 +53,57 @@ private func clickInspectorElement(_ element: AnyObject, in host: NSView) async 
 }
 
 @MainActor
+private func waitForInspectorDocument(
+    _ controller: LmuxController,
+    file: URL,
+    marker: String
+) async -> (loaded: Bool, detail: String) {
+    func documentPath(_ url: URL?) -> String? {
+        url.flatMap { PreviewSchemeHandler.file(for: $0) ?? ($0.isFileURL ? $0 : nil) }
+            .map { PreviewTarget.canonicalPath($0.path) }
+    }
+    let expectedPath = PreviewTarget.canonicalPath(file.path)
+    let started = ProcessInfo.processInfo.systemUptime
+    let deadline = started + 5 // Same cold WKWebView allowance as the other preview app tests.
+    var detail = "preview view unavailable"
+    repeat {
+        if let preview = controller.previewCoordinator.previewView {
+            let webView = preview.webView
+            let pending = preview.pendingShowURL ?? preview.activeNavigationURL
+            let status = "url=\(webView.url?.absoluteString ?? "nil") loading=\(webView.isLoading) pending=\(pending?.absoluteString ?? "nil")"
+            guard !webView.isLoading, documentPath(webView.url) == expectedPath else {
+                detail = status
+                await sleepMs(40)
+                continue
+            }
+            do {
+                let value = try await webView.evaluateJavaScript(
+                    "({url: document.URL, ready: document.readyState, body: document.body?.innerText ?? ''})"
+                )
+                if let page = value as? [String: String] {
+                    let url = page["url"].flatMap(URL.init(string:))
+                    let body = page["body"] ?? ""
+                    detail = "\(status) DOM=\(url?.absoluteString ?? "nil") ready=\(page["ready"] ?? "nil") body=\(body.prefix(160))"
+                    if documentPath(url) == expectedPath,
+                       page["ready"] == "complete", body.contains(marker) {
+                        let seconds = ProcessInfo.processInfo.systemUptime - started
+                        return (true, String(format: "loaded in %.2fs ", seconds) + detail)
+                    }
+                } else {
+                    detail = "unexpected JavaScript result for \(webView.url?.absoluteString ?? "nil")"
+                }
+            } catch {
+                let error = error as NSError
+                detail = "url=\(webView.url?.absoluteString ?? "nil") loading=\(webView.isLoading) JS=\(error.domain)/\(error.code) \(error.localizedDescription)"
+            }
+        }
+        await sleepMs(40)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    let seconds = ProcessInfo.processInfo.systemUptime - started
+    return (false, String(format: "not loaded after %.2fs ", seconds) + detail)
+}
+
+@MainActor
 func runSessionCommandDockInspectorTerminal() async -> Int32 {
     let report = Report()
     report.section = "session-command-dock/inspector-terminal"
@@ -222,23 +273,10 @@ func runSessionCommandDockDocumentsPreview() async -> Int32 {
         && controller.model.inspectorPreviewURLByWorkspace[ws.id]?.lastPathComponent == "plan.md"
         && controller.previewCoordinator.previewView != nil
     }
-    var mdBody = ""
-    if let pv = controller.previewCoordinator.previewView {
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if !pv.webView.isLoading {
-                let text = (try? await pv.webView.evaluateJavaScript("document.body.innerText") as? String) ?? ""
-                if text.contains("Plan Title") {
-                    mdBody = text
-                    break
-                }
-            }
-            await sleepMs(40)
-        }
-    }
+    let mdDocument = await waitForInspectorDocument(controller, file: planMD, marker: "Plan Title")
     report.check("clicking Markdown row renders plan.md in right Inspector preview",
-                 clickedMD && mdReady && mdBody.contains("Plan Title"),
-                 "clicked=\(clickedMD) ready=\(mdReady) body=\(mdBody.prefix(80))")
+                 clickedMD && mdReady && mdDocument.loaded,
+                 "clicked=\(clickedMD) selected=\(mdReady) \(mdDocument.detail)")
 
     // 3. Keyboard reachability check: Inspector preview responds cleanly & ensureFocus() keeps it when focused.
     if let webView = controller.previewCoordinator.previewView?.webView {
@@ -260,14 +298,10 @@ func runSessionCommandDockDocumentsPreview() async -> Int32 {
         controller.model.inspectorTab == .preview
         && controller.model.inspectorPreviewURLByWorkspace[ws.id]?.lastPathComponent == "report.html"
     }
-    var htmlBody = ""
-    if let pv = controller.previewCoordinator.previewView {
-        _ = await waitFor(3) { !pv.webView.isLoading }
-        htmlBody = (try? await pv.webView.evaluateJavaScript("document.body.innerText") as? String) ?? ""
-    }
+    let htmlDocument = await waitForInspectorDocument(controller, file: reportHTML, marker: "HTML Report Title")
     report.check("clicking HTML row renders report.html in right Inspector preview",
-                 clickedHTML && htmlReady && htmlBody.contains("HTML Report Title"),
-                 "clicked=\(clickedHTML) ready=\(htmlReady) body=\(htmlBody.prefix(80))")
+                 clickedHTML && htmlReady && htmlDocument.loaded,
+                 "clicked=\(clickedHTML) selected=\(htmlReady) \(htmlDocument.detail)")
 
     // 5. Switch to another Claude session tab without documents -> Documents view switches to empty state,
     // and switching back restores the original session's document list.

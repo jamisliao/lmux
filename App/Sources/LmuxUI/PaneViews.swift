@@ -178,6 +178,7 @@ public final class PaneView: FlippedView {
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        topHighlight.isHidden = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .darkAqua
         updateBorder()
     }
 

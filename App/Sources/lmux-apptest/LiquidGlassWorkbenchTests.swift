@@ -407,6 +407,16 @@ func runLiquidGlassWorkbench() async -> Int32 {
     r.check("WindowFooterView presentation 包含模型與最新 Tool",
             pres1.latestToolText == "✕ Edit")
 
+    c.showInspectorTab(.trace)
+    var traceLabels: [String] = []
+    let hasTraceDetails = await waitFor(2) {
+        traceLabels = traceTexts(in: c.root.rightInspectorHost)
+        return traceLabels.contains("Turn #1") && traceLabels.contains("Edit")
+    }
+    r.check("F58: 掛載的狀態列為 46pt，執行記錄顯示 Turn 數與最近工具",
+            c.root.footerHost.bounds.height == 46 && c.model.inspectorTab == .trace && hasTraceDetails,
+            "height=\(c.root.footerHost.bounds.height) trace=\(traceLabels)")
+
     // 真實切換至 Workspace 2（非 Git 目錄，含可預覽檔且無預覽紀錄），驗證 gitDiffService、chipState 與 previewCoordinator 同步
     let fm = FileManager.default
     let nonGitWsDir = fm.temporaryDirectory.appendingPathComponent("wb-nongit-\(UUID().uuidString)")
@@ -738,6 +748,104 @@ func runLiquidGlassWorkbench() async -> Int32 {
     r.check("F50: 寬視窗底部狀態列顯示 Git 分支與增刪統計並可點擊切至 Diff 分頁",
             gitWideHasBranchAndStats && clickedGitWide && c.model.inspectorVisible && c.model.inspectorTab == .diff,
             "hasBranch=\(gitWideHasBranchAndStats) clicked=\(clickedGitWide) tab=\(c.model.inspectorTab) width=\(c.root.footerHost.bounds.width)")
+
+    // F54: Long Git branch name + full telemetry at 900pt & 820pt must keep Preview & Inspector controls visible & clickable.
+    let savedWindowFrame = c.window.frame
+    let savedFooterRootView = c.root.footerHost.rootView
+    let longBranch = "feat/" + String(repeating: "very-long-branch-name-", count: 9) + "end"
+    let checkoutRes = await runProcess("/usr/bin/git", ["-C", f50Repo.path, "checkout", "-q", "-b", longBranch])
+    c.model.gitDiffService.refresh(cwd: f50Repo.path, immediate: true)
+    let longBranchLoaded = await waitFor(4) {
+        !c.model.gitDiffService.isLoading
+            && c.model.gitDiffService.snapshot.branch == longBranch
+            && c.model.gitDiffService.snapshot.totalAdded == 2
+    }
+    let f54Now = Date()
+    var f54Telemetry = PaneTelemetryDisplay(
+        model: "claude-opus-4-6",
+        sessionName: "A named Claude session",
+        effortLevel: "high",
+        contextUsedTokens: 120_000,
+        contextLimitTokens: 200_000,
+        contextPercent: 0.60,
+        isActiveAgent: true,
+        agentDisplay: .running(nil),
+        agentKind: .claude,
+        rateLimits: .init(
+            fiveHour: .init(usedPercentage: 42, resetsAt: f54Now.addingTimeInterval(3_600)),
+            sevenDay: .init(usedPercentage: 71, resetsAt: f54Now.addingTimeInterval(86_400))
+        )
+    )
+    f54Telemetry.activityStartedAt = f54Now.addingTimeInterval(-125)
+    f54Telemetry.runningSubagentCount = 2
+    c.root.footerHost.rootView = WindowFooterView(
+        model: c.model,
+        telemetry: f54Telemetry,
+        git: c.model.gitDiffService.snapshot,
+        onInspectTab: savedFooterRootView.onInspectTab,
+        onToggleInspector: savedFooterRootView.onToggleInspector
+    )
+    func checkWideFooter(width: CGFloat) async -> (inBounds: Bool, previewFrame: NSRect?, toggleFrame: NSRect?, footerFrame: NSRect, previewEl: AnyObject?, toggleEl: AnyObject?) {
+        c.window.setFrame(NSRect(x: savedWindowFrame.minX, y: savedWindowFrame.minY, width: width, height: savedWindowFrame.height), display: true)
+        c.root.layoutSubtreeIfNeeded()
+        c.root.footerHost.displayIfNeeded()
+        await Task.yield()
+        let footerScreen = c.window.convertToScreen(c.root.footerHost.convert(c.root.footerHost.bounds, to: nil))
+        let previewEl = findAccessibilityElement(in: c.root.footerHost, matching: { $0.accessibilityLabel?() == "即時預覽" })
+        let toggleEl = findAccessibilityElement(in: c.root.footerHost, matching: { $0.accessibilityLabel?() == "切換右側欄 (⌥⌘B)" })
+        let inBounds = [previewEl, toggleEl].allSatisfy { el in
+            guard let el else { return false }
+            let frame = el.accessibilityFrame?() ?? .zero
+            return frame.width > 0 && frame.minX >= footerScreen.minX - 1 && frame.maxX <= footerScreen.maxX + 1
+        }
+        return (inBounds, previewEl?.accessibilityFrame?(), toggleEl?.accessibilityFrame?(), footerScreen, previewEl, toggleEl)
+    }
+    let wide900 = await checkWideFooter(width: 900)
+    let wide820 = await checkWideFooter(width: 820)
+    let footerScreenWide = wide820.footerFrame
+    let previewWideEl = wide820.previewEl
+    let toggleWideEl = wide820.toggleEl
+    let previewWideFrame = wide820.previewFrame
+    let toggleWideFrame = wide820.toggleFrame
+    let wideControlsInBounds = wide900.inBounds && wide820.inBounds
+    var clickedPreviewWide = false
+    var clickedToggleWide = false
+    if let previewWideEl, let toggleWideEl {
+        c.model.inspectorVisible = true
+        c.model.inspectorTab = .diff
+        clickedPreviewWide = await clickAccessibilityElement(previewWideEl, in: c.root.footerHost)
+        await Task.yield()
+        let switchedToPreview = c.model.inspectorTab == .preview
+        if switchedToPreview {
+            clickedToggleWide = await clickAccessibilityElement(toggleWideEl, in: c.root.footerHost)
+            await Task.yield()
+        }
+    }
+    let toggledOffWide = clickedToggleWide && !c.model.inspectorVisible
+    c.window.setFrame(NSRect(x: savedWindowFrame.minX, y: savedWindowFrame.minY, width: 760, height: savedWindowFrame.height), display: true)
+    c.root.layoutSubtreeIfNeeded()
+    c.root.footerHost.displayIfNeeded()
+    await Task.yield()
+    let footerScreenCompact = c.window.convertToScreen(c.root.footerHost.convert(c.root.footerHost.bounds, to: nil))
+    let gitCompactEl = findAccessibilityElement(in: c.root.footerHost, matching: { $0.accessibilityIdentifier?() == "footer-git-button" })
+    let toggleCompactEl = findAccessibilityElement(in: c.root.footerHost, matching: { $0.accessibilityLabel?() == "切換右側欄 (⌥⌘B)" })
+    let compactInBounds = WindowFooterView.usesStackedMetrics(at: c.root.footerHost.bounds.width)
+        && [gitCompactEl, toggleCompactEl].allSatisfy { el in
+            guard let el else { return false }
+            let frame = el.accessibilityFrame?() ?? .zero
+            return frame.width > 0 && frame.minX >= footerScreenCompact.minX - 1 && frame.maxX <= footerScreenCompact.maxX + 1
+        }
+    var clickedGitCompact = false
+    if let gitCompactEl {
+        clickedGitCompact = await clickAccessibilityElement(gitCompactEl, in: c.root.footerHost)
+        await Task.yield()
+    }
+    c.root.footerHost.rootView = savedFooterRootView
+    c.window.setFrame(savedWindowFrame, display: true)
+    c.root.layoutSubtreeIfNeeded()
+    r.check("F54: 長 Git 分支名稱在寬窄切換附近截斷並保持預覽與右側欄按鈕可見且可點擊",
+            checkoutRes.status == 0 && longBranchLoaded && wideControlsInBounds && clickedPreviewWide && toggledOffWide && compactInBounds && clickedGitCompact && c.model.inspectorVisible && c.model.inspectorTab == .diff,
+            "checkout=\(checkoutRes.status) loaded=\(longBranchLoaded) wide900=\(wide900.inBounds) wide820=\(wide820.inBounds) previewFrame=\(String(describing: previewWideFrame)) toggleFrame=\(String(describing: toggleWideFrame)) footer=\(footerScreenWide) clickedPreview=\(clickedPreviewWide) toggledOff=\(toggledOffWide) compactInBounds=\(compactInBounds) clickedGitCompact=\(clickedGitCompact)")
 
     // F3 / F10: 切換至原本記錄過預覽檔、但檔案已在磁碟刪除的 workspace 時，應立即關閉前一個預覽並清除 currentURL/previewView
     let deletedWs2Preview = fm.temporaryDirectory.appendingPathComponent("wb-deleted-preview-\(UUID().uuidString).md")

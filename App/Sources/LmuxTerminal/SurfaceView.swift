@@ -182,6 +182,7 @@ open class SurfaceView: NSView, NSTextInputClient {
             return
         }
         self.surface = surface
+        updateColorScheme()
         // The renderer sets the layer's contents (on the main queue) once per frame it draws.
         frameObservation = layer?.observe(\.contents) { [weak self] layer, _ in
             MainActor.assumeIsolated {
@@ -455,10 +456,15 @@ open class SurfaceView: NSView, NSTextInputClient {
         updateColorScheme()
     }
 
-    private func updateColorScheme() {
+    public func setColorScheme(dark: Bool) {
         guard let surface else { return }
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         ghostty_surface_set_color_scheme(surface, dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
+    }
+
+    private func updateColorScheme() {
+        let appAppearance = window != nil ? effectiveAppearance : NSApp.effectiveAppearance
+        let dark = appAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        setColorScheme(dark: dark)
     }
 
     open override func updateTrackingAreas() {

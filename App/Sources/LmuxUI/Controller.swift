@@ -266,6 +266,8 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     /// Folders opened with the app become new workspaces without adding an idle default pane.
     public func start(windowFrame: NSRect = NSRect(x: 0, y: 0, width: 1280, height: 800),
                       openingDirectories: [String] = []) {
+        let traceRestore = headless && ProcessInfo.processInfo.environment["LMUX_PERF_RESTORE_TIMING"] == "1"
+        let startupStart = traceRestore ? ProcessInfo.processInfo.systemUptime : 0
         try? FileManager.default.createDirectory(at: paths.stateDir, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         // Its layout.json is replayed into shells and its sockets accept commands: it must be ours.
@@ -293,10 +295,20 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             runtime.reloadConfig()
         }
         SplitNode.stripWithOneTab = settings.tabBarWithOneTab
+        let windowStart = traceRestore ? ProcessInfo.processInfo.systemUptime : 0
         buildWindow(frame: windowFrame)
+        let windowEnd = traceRestore ? ProcessInfo.processInfo.systemUptime : 0
         loadRetiredPaneTokens()
         startHookServer()
+        let restoreStart = traceRestore ? ProcessInfo.processInfo.systemUptime : 0
         if !restoreLayout(), openingDirectories.isEmpty { newWorkspace() }
+        if traceRestore {
+            let now = ProcessInfo.processInfo.systemUptime
+            let timing = String(format: "lmux restore timing: setup=%.3fs window=%.3fs sockets=%.3fs layout=%.3fs\n",
+                                windowStart - startupStart, windowEnd - windowStart,
+                                restoreStart - windowEnd, now - restoreStart)
+            try? FileHandle.standardError.write(contentsOf: Data(timing.utf8))
+        }
         for cwd in openingDirectories { newWorkspace(cwd: cwd) }
         removeSavedScrollback()
         persistenceEnabled = true
@@ -710,6 +722,9 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         }
         surface.onBackgroundChange = { [weak self, weak pane] _ in
             self?.root.updateHeader()
+            if let self, let pane, pane === self.model.selected?.focusedPane {
+                self.applySidebarLook()
+            }
             // The tab strip is drawn on the terminal's background (a theme or light / dark switch).
             if let pane, let leaf = pane.workspace?.root.find(pane), leaf.shownTab === pane {
                 leaf.existingStrip?.update()
@@ -1391,6 +1406,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             refreshSessionDocuments(for: model.hudPane)
         }
         root.updateHeader()
+        applySidebarLook()
     }
 
     /// Focusing a pane other than the zoomed one unzooms first (Ghostty does the same), so the

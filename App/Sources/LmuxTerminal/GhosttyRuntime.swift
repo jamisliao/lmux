@@ -109,8 +109,12 @@ public final class GhosttyRuntime {
         guard let app, let fresh = LmuxConfig.load(fontProfile: fontProfile, overrides: overrides) else { return false }
         if let old = config { ghostty_config_free(old) }
         config = fresh
-        ghostty_app_update_config(app, fresh)
+        // Fallback only if CONFIG_CHANGE does not fire; ghostty_app_update_config synchronously
+        // applies app.config_conditional_state and updates `background` via CONFIG_CHANGE.
         background = Self.background(of: fresh)
+        ghostty_app_update_config(app, fresh)
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ghostty_app_set_color_scheme(app, dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
         return true
     }
 
@@ -270,7 +274,11 @@ public final class GhosttyRuntime {
             guard let cfg = action.action.config_change.config,
                   let color = background(of: cfg) else { return true }
             if let view {
-                DispatchQueue.main.async { view.terminalBackground = color }
+                if Thread.isMainThread {
+                    view.terminalBackground = color
+                } else {
+                    DispatchQueue.main.async { view.terminalBackground = color }
+                }
             } else {
                 rt?.background = color
             }
