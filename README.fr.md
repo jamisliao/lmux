@@ -5,14 +5,15 @@
   </picture>
 </p>
 
-<h3 align="center">light mux.</h3>
+<h3 align="center">lmux-pittari — light mux, juste ce qu'il faut.</h3>
 
 <p align="center">
-  Un terminal macOS natif et léger, pour passer ses journées dans Claude Code et Codex.
+  Un terminal macOS natif et léger, pour passer ses journées dans Claude Code et Codex.<br>
+  <em>pittari</em> (ぴったり, « juste ce qu’il faut » en japonais) — un fork de <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> avec exactement les bonnes fonctionnalités, ni plus ni moins.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
       <img src="assets/download-macos.svg" alt="Télécharger l'app pour macOS" width="146" height="60">
@@ -27,12 +28,12 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-2E3440?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/built%20on-libghostty-5E81AC" alt="built on libghostty">
-  <a href="https://github.com/sooftware/lmux/releases/latest"><img src="https://img.shields.io/github/v/release/sooftware/lmux?label=release&color=88C0D0" alt="latest release"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest"><img src="https://img.shields.io/github/v/release/jamisliao/lmux-pittari?label=release&color=88C0D0" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-A3BE8C" alt="MIT">
 </p>
 
 <p align="center">
-  <code>brew install --cask sooftware/tap/lmux</code> · macOS 14+, Apple silicon
+  macOS 14+, Apple silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
 <p align="center">
@@ -81,16 +82,16 @@ Il y a aussi des onglets dans chaque panneau, les titres de session tirés de Cl
 
 ### Télécharger
 
-<a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
     <img src="assets/download-macos.svg" alt="Télécharger l'app pour macOS" width="146" height="60">
   </picture>
 </a>
 
-Ouvre le .dmg et glisse lmux.app dans Applications. Le zip et les anciennes versions sont sur [GitHub Releases](https://github.com/sooftware/lmux/releases).
+Ouvre le .dmg et glisse lmux.app dans Applications. Le zip et les anciennes versions sont sur [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases).
 
-### Homebrew
+### Homebrew (lmux original)
 
 ```sh
 brew install --cask sooftware/tap/lmux
@@ -197,13 +198,14 @@ D'autres questions ? Voir la [FAQ](https://lmux.dev/docs/faq/).
 
 ## Remerciements
 
+- [lmux](https://github.com/sooftware/lmux) par [@sooftware](https://github.com/sooftware), le projet d'origine dont ce fork s'inspire
 - [Ghostty](https://github.com/ghostty-org/ghostty) et libghostty, pour avoir fait le plus dur
 - [cmux](https://github.com/manaflow-ai/cmux), pour l'idée et la disposition que lmux lui emprunte
 
 
 <p align="center">
   Si lmux t'a déjà permis d'annuler un prompt parti dans le mauvais panneau, une étoile aide d'autres personnes à découvrir le projet.<br><br>
-  <a href="https://github.com/sooftware/lmux"><img src="https://img.shields.io/github/stars/sooftware/lmux?style=social" alt="Mettre une étoile à lmux sur GitHub"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="Mettre une étoile à lmux sur GitHub"></a>
 </p>
 
 <sub>MIT. Sans lien avec cmux, Ghostty, Anthropic ou OpenAI ; leurs noms servent uniquement à indiquer avec quoi lmux fonctionne. Les licences tierces sont dans <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>, également fourni dans lmux.app.</sub>

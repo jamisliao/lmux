@@ -5,14 +5,15 @@
   </picture>
 </p>
 
-<h3 align="center">light mux.</h3>
+<h3 align="center">lmux-pittari — 刚刚好的轻量终端。</h3>
 
 <p align="center">
-  轻量的原生 macOS 终端，给整天泡在 Claude Code 和 Codex 里的人用。
+  轻量的原生 macOS 终端，给整天泡在 Claude Code 和 Codex 里的人用。<br>
+  <em>pittari</em>（ぴったり，日文「刚好、合身」之意）— 致敬并分支自 <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>，不多不少、刚刚好够用。
 </p>
 
 <p align="center">
-  <a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
       <img src="assets/download-macos.svg" alt="下载 macOS 版应用" width="146" height="60">
@@ -27,12 +28,12 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-2E3440?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/built%20on-libghostty-5E81AC" alt="built on libghostty">
-  <a href="https://github.com/sooftware/lmux/releases/latest"><img src="https://img.shields.io/github/v/release/sooftware/lmux?label=release&color=88C0D0" alt="latest release"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest"><img src="https://img.shields.io/github/v/release/jamisliao/lmux-pittari?label=release&color=88C0D0" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-A3BE8C" alt="MIT">
 </p>
 
 <p align="center">
-  <code>brew install --cask sooftware/tap/lmux</code> · macOS 14+, Apple silicon
+  macOS 14+, Apple silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
 <p align="center">
@@ -81,16 +82,16 @@
 
 ### 下载
 
-<a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
     <img src="assets/download-macos.svg" alt="下载 macOS 版应用" width="146" height="60">
   </picture>
 </a>
 
-打开 .dmg，把 lmux.app 拖进“应用程序”。zip 和旧版本在 [GitHub Releases](https://github.com/sooftware/lmux/releases)。
+打开 .dmg，把 lmux.app 拖进“应用程序”。zip 和旧版本在 [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases)。
 
-### Homebrew
+### Homebrew（原版 lmux）
 
 ```sh
 brew install --cask sooftware/tap/lmux
@@ -197,13 +198,14 @@ brew install --cask sooftware/tap/lmux
 
 ## 致谢
 
+- [lmux](https://github.com/sooftware/lmux)（[@sooftware](https://github.com/sooftware)），本项目分支并致敬的原版作品
 - [Ghostty](https://github.com/ghostty-org/ghostty) 和 libghostty，最难啃的骨头都是它们啃的
 - [cmux](https://github.com/manaflow-ai/cmux)，lmux 的思路和布局都是跟它学的
 
 
 <p align="center">
   如果你用 lmux 撤回过发错窗格的消息，点个 Star 吧，能让更多人发现这个项目。<br><br>
-  <a href="https://github.com/sooftware/lmux"><img src="https://img.shields.io/github/stars/sooftware/lmux?style=social" alt="在 GitHub 上给 lmux 点个 Star"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="在 GitHub 上给 lmux 点个 Star"></a>
 </p>
 
 <sub>MIT 协议。与 cmux、Ghostty、Anthropic、OpenAI 无关，提及它们仅为说明兼容性。第三方许可见 <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>，lmux.app 里也带了一份。</sub>

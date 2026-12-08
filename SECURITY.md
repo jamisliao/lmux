@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report security issues privately through GitHub's
-[private vulnerability reporting](https://github.com/sooftware/lmux/security/advisories/new)
+[private vulnerability reporting](https://github.com/jamisliao/lmux-pittari/security/advisories/new)
 (Security tab > "Report a vulnerability") rather than opening a public issue. This lets us fix
 the problem before it's public.
 

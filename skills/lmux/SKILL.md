@@ -6,7 +6,7 @@ description: Drive the lmux terminal from inside it - open a workspace running a
 # lmux
 
 You're in an lmux pane when `$LMUX_PANE_ID` is set; the `lmux` command is on `PATH`. Full
-reference: https://github.com/sooftware/lmux/blob/main/docs/agents.md
+reference: https://github.com/jamisliao/lmux-pittari/blob/main/docs/agents.md
 
 ## Commands
 
