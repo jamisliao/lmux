@@ -1,0 +1,3 @@
+# Workspace-Scoped Local Digest Cache in sessions.db
+
+We index local Apple Intelligence conversation digests in `sessions.db` by `cwd` plus a 3-hour sliding window (`session_digest_chunks` and `workspace_digest_cache`), rather than binding digests to a single `session_id` or running inference on UI open. Because developers frequently run `/clear` within the same workspace, scoping by `cwd` preserves recent continuity across sessions while keeping cross-workspace context strictly isolated, and read/write separation guarantees zero-latency rendering for both the Inspector Digest tab and the Ask panel; session deletion (`forget` / `moveToTrash` / `purge`) still cascades by `session_id` and invalidates the affected `cwd` cache.

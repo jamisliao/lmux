@@ -41,7 +41,7 @@ _Avoid_: inbox footer, notification drawer
 _Avoid_: toast, alert item
 
 **右側 Inspector**:
-停靠於視窗右側的可調寬面板（預設開啟），整合「即時預覽」、「變更 (Diff)」、「執行記錄」與「終端機」分頁，並在 **focused tab** 有未完成的 **問答工作階段** 時動態顯示 **待確認面板**。
+停靠於視窗右側的可調寬面板（預設開啟），整合「即時預覽」、「文件」、「脈絡摘要」、「執行記錄」與「終端機」分頁，並在 **focused tab** 有未完成的 **問答工作階段** 時動態顯示 **待確認面板**。
 _Avoid_: right sidebar, inspector drawer, preview panel
 
 **問答工作階段**:
@@ -119,14 +119,14 @@ lmux 雙主題 Apple Liquid Glass 視覺模式：淺色高透 **High-Key Crystal
 _Avoid_: chunk digest, timeline snippet, rolling note
 
 **工作區脈絡總結**:
-由本機 Apple Intelligence 彙整同一 **workspace** 近期 **對話脈絡小塊**（可跨 `/clear` 新對話）而成的 2 句精簡總結（已完成事項＋最新停滯點），於 **待確認面板** 開啟時零延遲顯示在 **Session 上下文補充** 最上方。
+由本機 Apple Intelligence 彙整同一 **workspace** 近期 **對話脈絡小塊**（可跨 `/clear` 新對話）而成的 2 句精簡總結（已完成事項＋最新停滯點），零延遲顯示於 **右側 Inspector** 的「脈絡摘要」分頁與 **待確認面板** 的 **Session 上下文補充** 最上方。
 _Avoid_: pinned headline, overview summary, AI context
 
 ## Relationships
 
 - 每個 **workspace** 擁有一棵分割樹，每個葉節點（分割格）上方有一個 **Pane Tab Strip**，管理一個以上的 **終端機 tab** 或 **預覽 tab**
 - 整個視窗同一時間只有一個 **focused tab**
-- **底部狀態列** 與 **右側 Inspector** 的「變更 (Diff)」、「執行記錄」會跟著目前選取的 **workspace** 與 **focused tab** 即時切換
+- **底部狀態列** 與 **右側 Inspector** 的「脈絡摘要」、「執行記錄」會跟著目前選取的 **workspace** 與 **focused tab** 即時切換
 - **可預覽檔案** 透過 **開啟選單** 可開啟在 **右側 Inspector** 的「即時預覽」，或開成獨立 **預覽 tab**
 
 ## Example dialogue
