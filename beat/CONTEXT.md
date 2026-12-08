@@ -114,6 +114,14 @@ lmux 雙主題 Apple Liquid Glass 視覺模式：淺色高透 **High-Key Crystal
 **active-ring**:
 目前擁有鍵盤焦點之中央分割格周圍顯示的 `1.5pt` 藍色聚焦邊框光環（與未讀待輸入的琥珀色光環區隔）。
 
+**對話脈絡小塊**:
+由本機 Apple Intelligence 針對單一對話中連續數輪增量萃取的 1–2 句純文字進度紀錄，附帶時間範圍與來源 **workspace** 路徑，存入本機索引資料庫且不重複壓縮。
+_Avoid_: chunk digest, timeline snippet, rolling note
+
+**工作區脈絡總結**:
+由本機 Apple Intelligence 彙整同一 **workspace** 近期 **對話脈絡小塊**（可跨 `/clear` 新對話）而成的 2 句精簡總結（已完成事項＋最新停滯點），於 **待確認面板** 開啟時零延遲顯示在 **Session 上下文補充** 最上方。
+_Avoid_: pinned headline, overview summary, AI context
+
 ## Relationships
 
 - 每個 **workspace** 擁有一棵分割樹，每個葉節點（分割格）上方有一個 **Pane Tab Strip**，管理一個以上的 **終端機 tab** 或 **預覽 tab**
