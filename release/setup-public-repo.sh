@@ -24,7 +24,7 @@
 set -euo pipefail
 
 DRY_RUN=0
-REPO="sooftware/lmux"
+REPO="jamisliao/lmux-pittari"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;

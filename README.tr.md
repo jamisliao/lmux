@@ -5,14 +5,15 @@
   </picture>
 </p>
 
-<h3 align="center">light mux.</h3>
+<h3 align="center">lmux-pittari — tam kararında light mux.</h3>
 
 <p align="center">
-  Bütün gün Claude Code ve Codex'le çalışmak için hafif, native bir macOS terminali.
+  Bütün gün Claude Code ve Codex'le çalışmak için hafif, native bir macOS terminali.<br>
+  <em>pittari</em> (ぴったり, Japonca "tam kararında") — <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> projesinden türetilmiş, ne eksik ne fazla, tam gerektiği kadar özellik sunan bir çatal.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
       <img src="assets/download-macos.svg" alt="macOS uygulamasını indir" width="146" height="60">
@@ -27,12 +28,12 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-2E3440?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/built%20on-libghostty-5E81AC" alt="built on libghostty">
-  <a href="https://github.com/sooftware/lmux/releases/latest"><img src="https://img.shields.io/github/v/release/sooftware/lmux?label=release&color=88C0D0" alt="latest release"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest"><img src="https://img.shields.io/github/v/release/jamisliao/lmux-pittari?label=release&color=88C0D0" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-A3BE8C" alt="MIT">
 </p>
 
 <p align="center">
-  <code>brew install --cask sooftware/tap/lmux</code> · macOS 14+, Apple silicon
+  macOS 14+, Apple silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
 <p align="center">
@@ -81,16 +82,16 @@ Bunların yanında her pane'de sekmeler, Claude Code'dan gelen session başlıkl
 
 ### İndir
 
-<a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
     <img src="assets/download-macos.svg" alt="macOS uygulamasını indir" width="146" height="60">
   </picture>
 </a>
 
-.dmg'yi aç ve lmux.app'i Applications klasörüne sürükle. Zip ve eski sürümler [GitHub Releases](https://github.com/sooftware/lmux/releases) sayfasında.
+.dmg'yi aç ve lmux.app'i Applications klasörüne sürükle. Zip ve eski sürümler [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases) sayfasında.
 
-### Homebrew
+### Homebrew (orijinal lmux)
 
 ```sh
 brew install --cask sooftware/tap/lmux
@@ -197,13 +198,14 @@ Diğer sorular için [SSS](https://lmux.dev/docs/faq/) sayfasına göz atın.
 
 ## Teşekkürler
 
+- [@sooftware](https://github.com/sooftware) tarafından geliştirilen [lmux](https://github.com/sooftware/lmux) — bu çatalın temel aldığı özgün proje
 - [Ghostty](https://github.com/ghostty-org/ghostty) ve libghostty, işin zor kısmını yaptıkları için
 - [cmux](https://github.com/manaflow-ai/cmux), lmux'ın ödünç aldığı fikir ve yerleşim için
 
 
 <p align="center">
   Yanlış pane'e giden bir prompt'u lmux ile hiç geri aldıysan, bir yıldız başkalarının da projeyi bulmasına yardımcı olur.<br><br>
-  <a href="https://github.com/sooftware/lmux"><img src="https://img.shields.io/github/stars/sooftware/lmux?style=social" alt="GitHub'da lmux'a yıldız ver"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="GitHub'da lmux'a yıldız ver"></a>
 </p>
 
 <sub>MIT. lmux'ın cmux, Ghostty, Anthropic veya OpenAI ile hiçbir bağı yok; bu isimler sadece lmux'ın neyle çalıştığını anlatmak için kullanılıyor. Üçüncü taraf lisansları <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a> dosyasında; aynı dosya lmux.app'in içinde de var.</sub>

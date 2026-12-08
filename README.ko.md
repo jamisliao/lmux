@@ -5,14 +5,15 @@
   </picture>
 </p>
 
-<h3 align="center">light mux.</h3>
+<h3 align="center">lmux-pittari — 딱 알맞은 가벼운 터미널.</h3>
 
 <p align="center">
-  Claude Code와 Codex용 light & native macOS 터미널
+  Claude Code와 Codex용 light & native macOS 터미널<br>
+  <em>pittari</em> (ぴったり, 일본어로 "딱 맞음") — <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>를 바탕으로 꼭 필요한 기능만 넘치지도 모자라지도 않게 담은 포크입니다.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
       <img src="assets/download-macos.svg" alt="macOS용 앱 다운로드" width="146" height="60">
@@ -27,12 +28,12 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-2E3440?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/built%20on-libghostty-5E81AC" alt="built on libghostty">
-  <a href="https://github.com/sooftware/lmux/releases/latest"><img src="https://img.shields.io/github/v/release/sooftware/lmux?label=release&color=88C0D0" alt="latest release"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest"><img src="https://img.shields.io/github/v/release/jamisliao/lmux-pittari?label=release&color=88C0D0" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-A3BE8C" alt="MIT">
 </p>
 
 <p align="center">
-  <code>brew install --cask sooftware/tap/lmux</code> · macOS 14+, Apple silicon
+  macOS 14+, Apple silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
 <p align="center">
@@ -81,16 +82,16 @@
 
 ### Download
 
-<a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
     <img src="assets/download-macos.svg" alt="macOS용 앱 다운로드" width="146" height="60">
   </picture>
 </a>
 
-.dmg를 열고 lmux.app을 응용 프로그램 폴더로 옮기면 됩니다. zip 파일과 이전 버전은 [GitHub Releases](https://github.com/sooftware/lmux/releases)에 있습니다.
+.dmg를 열고 lmux.app을 응용 프로그램 폴더로 옮기면 됩니다. zip 파일과 이전 버전은 [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases)에 있습니다.
 
-### Homebrew
+### Homebrew (원본 lmux)
 
 ```sh
 brew install --cask sooftware/tap/lmux
@@ -203,13 +204,14 @@ Codex CLI가 설치되어 있으면 이어서 Codex hooks도 같은 방식으로
 
 ## 감사의 말
 
+- [@sooftware](https://github.com/sooftware)의 [lmux](https://github.com/sooftware/lmux) — 이 포크의 기반이 된 원작 프로젝트
 - [Ghostty](https://github.com/ghostty-org/ghostty)와 libghostty: lmux의 터미널 기능은 libghostty 위에서 동작합니다.
 - [cmux](https://github.com/manaflow-ai/cmux): lmux의 아이디어와 레이아웃을 여기서 빌려 왔습니다.
 
 
 <p align="center">
   엉뚱한 pane에 보낸 프롬프트를 lmux로 한 번이라도 되돌린 적이 있다면 star를 눌러 주세요. 다른 사람들이 lmux를 찾기 쉬워집니다.<br><br>
-  <a href="https://github.com/sooftware/lmux"><img src="https://img.shields.io/github/stars/sooftware/lmux?style=social" alt="GitHub에서 lmux에 star 누르기"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="GitHub에서 lmux에 star 누르기"></a>
 </p>
 
 <sub>MIT. lmux는 cmux, Ghostty, Anthropic, OpenAI와 관계가 없습니다. 이 이름들은 lmux와 함께 쓰는 도구를 설명하려고 적었습니다. 서드파티 라이선스는 <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>에 있으며 lmux.app 안에도 들어 있습니다.</sub>
