@@ -645,7 +645,7 @@ git commit -m "feat(ui): guard NSText Undo/Redo/Cut, Cmd+Return PTY leak, narrow
 
 - [x] **Step 3: 執行完整回歸測試套件**
 
-Run: `swift test --package-path Core && App/scripts/apptest.sh --inspector-ask && App/scripts/apptest.sh --quick && beat/changes/preview-liquid-glass/dev.sh check`
+Run: `swift test --package-path Core && App/scripts/apptest.sh --inspector-ask && App/scripts/apptest.sh --quick && beat/changes/archive/2026-12-08-preview-liquid-glass/dev.sh check`
 Expected: ALL PASS（0 failures）
 
 - [x] **Step 4: 提交 Task 14**

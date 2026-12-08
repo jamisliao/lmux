@@ -7,4 +7,4 @@
 - **僅依賴 Hook payload 取得所有遙測**：Claude Code / Codex Hook stdin 未攜帶完整 context token 與 cache 命中明細，無法算出準確負載百分比。
 - **以定時器重讀整份對話檔或呼叫外部狀態命令**：長對話下 I/O 與 CPU 成本過高，且會干擾互動會話。
 
-來源：`beat/changes/preview-liquid-glass/design.md`（2026-11-18）。
+來源：`beat/changes/archive/2026-12-08-preview-liquid-glass/design.md`（2026-11-18）。

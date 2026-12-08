@@ -1,4 +1,4 @@
-# 正式 App 1:1 Apple Liquid Glass 雙欄工作台與 Core 遙測管線 — 技術設計
+# Liquid Glass 工作台與 Agent 遙測設計
 
 ## Approach
 
@@ -23,7 +23,7 @@ flowchart TB
     Left["Left Glass Sidebar 260pt (Cards + Filter + History + NotificationBar)"]
     Center["Center Canvas (Rounded Glass Pane + Pane Tab Strip + SurfaceView)"]
     Right["Right Glass Inspector 320pt (即時預覽 | 變更 Diff | 執行記錄)"]
-    Footer["Window Footer 32pt (Agent/Tool/Turn | Context Gauge | Git/Preview/⌥⌘B)"]
+    Footer["Window Footer 46pt (Agent/Model/Usage | Context Gauge | Git/Preview/⌥⌘B)"]
   end
 
   Hooks --> Tel
@@ -55,13 +55,13 @@ flowchart TB
 - 對照 [preview-mockup.html](../../../preview-mockup.html) 重調淺色（High-Key Crystal）與深色（Obsidian Midnight）全套色彩與版面常數：
   - **標題列與雙側邊欄玻璃**：新增 `titlebarBackground`、`rightSidebarTint`、`footerBackground`、`glassCard`、`glassCardHover`、`glassCardSelected`、`glassSurfaceRecessed`、`activePaneRing`（`0x0A84FF`），更新 `sidebarTint`、`specularHighlight`；既有 `glassBorder` 保留給傳統邊線呼叫點相容檢查，並新增 `glassHighlightBorder` 供 1:1 淺色高透白邊與深色亮邊卡片使用。
   - **狀態藥丸與 Diff 色彩**：`statusRunningPill`/`Text`、`statusNeedsInputPill`/`Text`、`statusDonePill`/`Text`、`statusIdlePill`/`Text`、`diffAddedBg`/`Fg`、`diffRemovedBg`/`Fg`。
-  - **尺寸常數**：`titlebarHeight = 44`、`footerHeight = 32`、`sidebarWidthDefault = 260`（180–400）、`rightInspectorWidthDefault = 320`（240–1600，拖曳上限同時受視窗寬度 50% 與終端最小可用寬度限制）、`paneCornerRadius = 10`、`paneGap = 8`、`paneTabStripHeight = 30`、`workspaceFilterHeaderHeight = 30`。
+  - **尺寸常數**：`titlebarHeight = 44`、`footerHeight = 46`、`sidebarWidthDefault = 260`（180–400）、`rightInspectorWidthDefault = 320`（240–1600，拖曳上限同時受視窗寬度 50% 與終端最小可用寬度限制）、`paneCornerRadius = 10`、`paneGap = 8`、`paneTabStripHeight = 30`、`workspaceFilterHeaderHeight = 30`。
   - **對比與降級**：保留 `AccessibilityTests` / `liquid-glass-app-check` 對全部選取列、狀態藥丸、搜尋框、Diff 標籤與 **底部狀態列** 文字對比 >= 4.5:1 的檢核；`accessibilityDisplayShouldReduceTransparency` 與 `Motion.reduceMotion` 全域生效（含測試專用 `reduceMotionOverride`）。
 
 ### 4. 三欄＋狀態列視窗骨架與 1:1 原生元件（`App/Sources/LmuxUI/` + `LmuxNotificationBar/`）
 - **`RootView.swift` 視窗版面引擎**：
   - 全域最上方為統一的 **`44pt` Glass Titlebar**：可視化玻璃背景與置中 `TitlebarCenterChip`、左右操作群組皆正確整合至 AppKit `titlebarHost` 層級（確保滑鼠點擊命中且不阻擋標題列拖曳；保留與更新 `root.header` / `TitlebarCluster` 相容介面與 `modeBadge`、`zoomIcon` 支援）。左側維持紅黃綠燈、左側欄開關（`⌘B` / `⌃⌘S`）、鈴鐺與未讀角標、`+` 新增 **workspace**；中央為置中 `TitlebarCenterChip`；右側為 `TitlebarRightCluster`（`⌘D`、`⇧⌘D`、`⌥⌘B`）。
-  - 最下方保留完整 **`32pt` Glass Window Footer（`WindowFooterView`）**，左右對齊 `bounds.width`，所有 Chrome hosting view 皆強制使用 `SidebarHostingView`（`acceptsFirstResponder == false`）。
+  - 最下方保留完整 **`46pt` Glass Window Footer（`WindowFooterView`）**，左右對齊 `bounds.width`，所有 Chrome hosting view 皆強制使用 `SidebarHostingView`（`acceptsFirstResponder == false`）。
   - 中間區塊 (`H = totalHeight - titlebar - footer`) 由左至右為：
     1. 左側邊欄：`SidebarBackdrop` + 位於 `sidebarHost` 上方之 `WorkspaceFilterHeader`（保持 `sidebarHost` 內部列起始偏移相容）+ `SidebarView`（卡片 + History 搜尋列）+ `NotificationBar`（`SidebarAccessory` 計入 `footerHeight` 與 `workspaceFilterHeaderHeight` 高度預算）+ `SidebarResizeHandle`。
     2. 中央終端畫布：窄視窗（如 `600×360` / `420×260`）自動依序暫時折疊右側 Inspector／鉗製側欄寬度以維持至少 `120pt` 終端可用寬度；內部配置帶 `paneGap` 之圓角分割窗格。
@@ -79,7 +79,7 @@ flowchart TB
   - Segmented Control 提供三個基礎分頁。依 ADR 0005，有待確認提問時在首位加入「詢問」。
     - **即時預覽**：透過 `WorkspacePreviewCoordinator` 管理目前預覽檔與單一乾淨重設/隔離之 `PreviewView`（切換 **workspace** 時明確 `close()` 並重建以免殘留 `backForwardList`/`PreviewWatcher`），提供位址控制列（`‹` `›` `↻`、檔案圖示、目前相對路徑（無工作目錄前綴時顯示檔名）、`LIVE` 綠色標籤、透過 `GhosttyRuntime.openTerminalURL` 安全外開之 `↗`）、快速檔案 chip 列與底部狀態列（`WKWebView Pipeline (Metal)` / `Auto-reload on save`）；並更新 `Controller.ensureFocus()` 允許 `Inspector` `.preview` 中的 `WKWebView` 保留焦點，隱藏或切離分頁時呼叫 `focusCurrent()`。
     - **變更 (Diff)**：Working Tree 摘要卡片（分支、檔案數、`+adds -dels`）+ 逐檔 Diff 卡片（紅刪除 `-` / 綠新增 `+` monospace 等寬列）；點擊檔案標題或預覽按鈕經 `PreviewTarget.resolve` 檢查後切入「即時預覽」；非 Git 目錄顯示空狀態。
-    - **執行記錄**：Card 1「Context Window (Token 負載)」（百分比徽章、藍紫漸層進度條、已用/上限、2×2 明細：輸入 Input、輸出 Output、快取命中 Cache、估計費用）；Card 2「最近執行的工具 (Tool Calls)」即時串流列表；無作用中 Agent 顯示清楚空狀態。
+    - **執行記錄**：Card 1「Context Window (Token 負載)」（百分比徽章、藍紫漸層進度條、已用/上限、Turn 數及用量明細：輸入 Input、輸出 Output、快取命中 Cache、估計費用）；Card 2「最近執行的工具 (Tool Calls)」即時串流列表；無作用中 Agent 顯示清楚空狀態。
 - **全域 `拖曳降級` 協調**：
   - 左側欄寬度、`右側 Inspector` 寬度、**通知 bar** 高度、`SplitContainerView` 分割線及 `NSWindow` live resize 皆透過 `RootView.setAllBackdropsResizing(_:)`（含 `SidebarAccessory.setSidebarResizing(_:)` 轉發）同步切換左／右／頂／底四個 `NSVisualEffectView` 背景為 `isResizing = true`，並保留 `didResignKey`、`didResignActive`、`@GestureState` 與 `viewWillMove(toWindow: nil)` 全方位自動清理。
 
@@ -104,12 +104,16 @@ flowchart TB
 |---|---|
 | `Core/Sources/LmuxTranscript/AgentTelemetry.swift`、`TranscriptIndex.swift`、`CodexRollout.swift` | 增量抽取 Claude `model`/`usage` 與 Codex `token_count`/`model_context_window`，定義 `AgentTelemetrySnapshot` 與容錯測試。 |
 | `Core/Sources/LmuxHooks/ToolCallStream.swift`、`AgentState.swift` | 擴充工具呼叫開始／結束／失敗追蹤結構（`ToolCallEntry` / `ToolCallStream`）與 Turn 計數統計，支援即時串流。 |
-| `App/Sources/LmuxTokens/Tokens.swift` | 實作 1:1 淺／深雙主題 Liquid Glass 色彩、尺寸（`44/32/260/320`）、圓角、光暈邊框與狀態藥丸色票。 |
+| `App/Sources/LmuxTokens/Tokens.swift` | 實作 1:1 淺／深雙主題 Liquid Glass 色彩、尺寸（`44/46/260/320`）、圓角、光暈邊框與狀態藥丸色票。 |
 | `App/Sources/LmuxUI/GitDiffService.swift` | 背景安全非同步執行 `git status` / `git diff`，彙整分支、增刪行總計、Diff hunks 與經 `PreviewTarget` 驗證之可預覽檔案清單。 |
 | `App/Sources/LmuxUI/AgentTelemetryStore.swift`、`MessageActions.swift`、`Agent.swift` | 彙整 Hook（含 Codex tool events）與 `TranscriptCache` 增量結果，提供 per-Pane／per-Workspace 模型、Turn、Token 與 Tool Calls。 |
-| `App/Sources/LmuxUI/RootView.swift`、`WindowFooterView.swift`、`TitlebarView.swift`、`SidebarAccessory.swift` | 重構為 `titlebarHost` 整合之 44pt Titlebar + 窄視窗保護三欄工作區 + 32pt 全寬 **底部狀態列**，統一 `setAllBackdropsResizing(_:)` 協調。 |
+| `App/Sources/LmuxUI/RootView.swift`、`WindowFooterView.swift`、`TitlebarView.swift`、`SidebarAccessory.swift` | 重構為 `titlebarHost` 整合之 44pt Titlebar + 窄視窗保護三欄工作區 + 46pt 全寬 **底部狀態列**，統一 `setAllBackdropsResizing(_:)` 協調。 |
 | `App/Sources/LmuxUI/Sidebar.swift`、`History.swift`、`HooksSetup.swift` | 升級 **workspace** 玻璃卡片（垂直色條、狀態藥丸、篩選鈕，保留多選／拖曳／子樹）；將 History 搜尋移動至 **通知 bar** 上方。 |
 | `App/Sources/LmuxUI/PaneViews.swift`、`Tabs.swift`、`Snapshot.swift` | 升級中央分割葉為 `10pt` 圓角玻璃卡片（`glassBorder` 細邊框）與整合式 **Pane Tab Strip**。 |
 | `App/Sources/LmuxUI/RightInspectorView.swift`、`InspectorDiffView.swift`、`InspectorTraceView.swift`、`InspectorPreviewPane.swift`、`OpenMenu.swift`、`Persistence.swift` | 實作 **右側 Inspector** 三分頁（含 `WorkspacePreviewCoordinator`、`PreviewView` 乾淨隔離、`Diff`、`執行記錄`）；更新 **開啟選單**（`GhosttyRuntime.openTerminalURL` 安全外開）與持久化欄位。 |
 | `App/Sources/LmuxNotificationBar/NotificationBar.swift`、`NotificationCard.swift` | 調整 **通知 bar** 為玻璃圓角配件、未讀藍點、摘要列折疊切換與鐘形紅點回饋，同步全域 `setSidebarResizing` 降級。 |
 | `Core/Tests/`、`App/Sources/lmux-apptest/`、`App/scripts/` | 補齊 Telemetry 單元測試、更新 `OpenMenu`/`PaneTabs`/`Titlebar` 相容測試、加入 `ReduceMotion`/`ReduceTransparency` 與實機雙主題截圖／還原驗收。 |
+
+## History
+
+- 2026-12-08 preview-liquid-glass，封存原生工作台、雙主題原型與 Agent 遙測。

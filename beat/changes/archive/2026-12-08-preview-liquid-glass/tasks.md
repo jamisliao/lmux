@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 將 `lmux` 正式 macOS App（`Core/` + `App/`）1:1 升級為對齊 `preview-mockup.html` 的雙主題 Apple Liquid Glass 三欄工作台（Unified 44pt Glass Titlebar、左側玻璃卡片清單＋搜尋＋通知 bar、中央圓角分割終端＋Pane Tab Strip、右側 320pt Inspector＋雙軌預覽、32pt 全寬底部狀態列），並補齊真實的 Agent 遙測與背景 Git Diff 管線。
+**Goal:** 將 `lmux` 正式 macOS App（`Core/` + `App/`）1:1 升級為對齊 `preview-mockup.html` 的雙主題 Apple Liquid Glass 三欄工作台（Unified 44pt Glass Titlebar、左側玻璃卡片清單＋搜尋＋通知 bar、中央圓角分割終端＋Pane Tab Strip、右側 320pt Inspector＋雙軌預覽、46pt 全寬底部狀態列），並補齊真實的 Agent 遙測與背景 Git Diff 管線。
 
 **Architecture:** 在 `Core/LmuxTranscript` 與 `Core/LmuxHooks` 增量解析模型／Token／Cache／費用並維持 Hook 即時 Tool Call 環形串流（`docs/adr/0004`）；在 `App/LmuxUI` 新增具進程安全防護的背景 `GitDiffService` 與 `AgentTelemetryStore` 驅動右側 Inspector 與底部狀態列；原生 UI 僅於大面板底層使用單層 `NSVisualEffectView` 搭配半透明高光覆層模擬卡片（`docs/adr/0003`），拖曳時全面切換 `isResizing` 不透明實底，並以雙軌模型保留分割 `預覽 tab` 與右側即時預覽（`docs/adr/0002`）。
 
@@ -803,7 +803,7 @@ git commit -m "feat(ui): build InspectorPreviewPane with isolated WorkspacePrevi
 
 ---
 
-### Task 11a-1: 全寬 `32pt` 玻璃 `WindowFooterView`
+### Task 11a-1: 全寬 `46pt` 玻璃 `WindowFooterView`
 
 **Files:**
 - Create: `App/Sources/LmuxUI/WindowFooterView.swift`
@@ -813,7 +813,7 @@ git commit -m "feat(ui): build InspectorPreviewPane with isolated WorkspacePrevi
 - Consumes: `PaneTelemetryDisplay`, `GitDiffSnapshot`, `InspectorTab`
 - Produces (`LmuxUI`):
   - `@MainActor final class FooterBackdrop: NSView`（`NSVisualEffectView` + `tint` + 1pt 頂部邊線 + `isResizing` opaque fallback）
-  - `struct WindowFooterView: View`（`32pt` 全寬列：左側 Agent 模型／最近 Tool Call／Turn 數／誠實渲染器標記 `"Metal"`（`reduceMotion` 下停止狀態點動畫）；中央 Context Window 進度條＋`%`；右側 Git 分支 `+adds -dels`、`"即時預覽"` 鈕、`⌥⌘B` 鈕；無作用中 agent / 非 Git 目錄顯示 `—`；於 `600pt` 窄窗自動優雅緊縮；全部可點擊徽章與按鈕均設無障礙 `accessibilityLabel` 並呼叫 `onInspectTab(tab)` 展開且切分頁）
+  - `struct WindowFooterView: View`（`46pt` 全寬列：Agent 狀態、模型與用量、Context Window 進度條＋`%`，以及 Git 分支 `+adds -dels`、`"即時預覽"` 鈕、`⌥⌘B` 鈕。Turn 數與工具呼叫顯示於右側「執行記錄」；無作用中 agent / 非 Git 目錄顯示 `—`；於 `600pt` 窄窗自動優雅緊縮；全部可點擊徽章與按鈕均設無障礙 `accessibilityLabel` 並呼叫 `onInspectTab(tab)` 展開且切分頁）
 
 - [x] **Step 1: 在 `LiquidGlass.swift` 補入 `WindowFooterView.presentation(telemetry:git:)` 空狀態、點擊切換對應 `InspectorTab` 與 `FooterBackdrop` opaque fallback 測試（RED）**
 
@@ -844,7 +844,7 @@ git commit -m "feat(ui): build full-width 32pt Glass WindowFooterView with click
 - Produces (`LmuxUI`):
   - `RootView` 完整三欄佈局：
     1. 頂部 `44pt`：`TitlebarBackdrop` 在最底 + 將 `TitlebarCluster`、`TitlebarCenterChip` 與 `TitlebarRightCluster` 全部掛入 AppKit `titlebarHost` 層級確保可點擊且不搶拖曳，並維持與 güncelled `header` / `Titlebar.swift` / `RealWindow.swift` / `Contrast.swift` 相容介面。
-    2. 底部 `32pt`：`FooterBackdrop` + `WindowFooterView`（以 `SidebarHostingView` 承載）。
+    2. 底部 `46pt`：`FooterBackdrop` + `WindowFooterView`（以 `SidebarHostingView` 承載）。
     3. 中間三欄：左側 `WorkspaceFilterHeader`（位於 `sidebarHost` 上方）+ `SidebarView` + `NotificationBar`；中央帶有 `paneGap` 玻璃畫布與分割樹；右側 `RightInspectorResizeHandle` + `RightInspectorBackdrop` + `RightInspectorView`。
     4. **窄視窗保護**：`RootView.layout()` 若視窗寬度扣除左側欄後不足以同時容納 `RightInspector`（>=240）與中央終端（`>=120`），暫時隱藏右側 Inspector 排版並將左側欄寬度上限鉗製，絕不改變使用者保存的 `model.inspectorVisible` 設定，維持 `NewUser.swift` (`420×260`) 終端機寬度 `>= 120` 成立。
   - `RootView.setAllBackdropsResizing(_ active: Bool)`：統一同步 `sidebarBackdrop`、`titlebarBackdrop`、`rightInspectorBackdrop`、`footerBackdrop` 的 `isResizing`；`SidebarAccessory.setSidebarResizing(_:)` 轉發至此；`sidebarAccessoryMaxHeight` 正確扣除 `footerHeight` + `workspaceFilterHeaderHeight`。
@@ -903,9 +903,9 @@ git commit -m "feat(notification-bar): add collapse toggle, drag-threshold colla
 - Modify: `App/Sources/lmux-apptest/LiquidGlass.swift`
 - Modify: `App/Sources/lmux-apptest/main.swift`
 - Modify: `App/scripts/apptest.sh`（於 `run_liquid_glass_suite` 加入 `--liquid-glass-workbench` 與 `--liquid-glass-restore`）
-- Modify: `beat/changes/preview-liquid-glass/features/liquid-glass-app.feature`
-- Modify: `beat/changes/preview-liquid-glass/features/open-menu.feature`
-- Create: `beat/changes/preview-liquid-glass/manual-verification.md`
+- Modify: `beat/changes/archive/2026-12-08-preview-liquid-glass/features/liquid-glass-app.feature`
+- Modify: `beat/changes/archive/2026-12-08-preview-liquid-glass/features/open-menu.feature`
+- Create: `beat/changes/archive/2026-12-08-preview-liquid-glass/manual-verification.md`
 
 **Interfaces:**
 - Produces (`lmux-apptest`): `runLiquidGlassWorkbench()` 與重啟驗證 `--liquid-glass-restore`（驗證 `inspectorVisible`、`inspectorWidth`、`inspectorTab` 與 `BarLayout.isCollapsed` / `extra` 持久化還原）。
@@ -925,18 +925,18 @@ git commit -m "feat(notification-bar): add collapse toggle, drag-threshold colla
 
 Run:
 1. `swift test --package-path Core`
-2. `PATH="/tmp/swift-native-shim:$PATH" ./beat/changes/preview-liquid-glass/dev.sh check`
+2. `PATH="/tmp/swift-native-shim:$PATH" ./beat/changes/archive/2026-12-08-preview-liquid-glass/dev.sh check`
 3. `PATH="/tmp/swift-native-shim:$PATH" ./App/scripts/apptest.sh`
 4. `PATH="/tmp/swift-native-shim:$PATH" ./App/scripts/bundle.sh`
 Expected: 100% PASS（zero skipped/failed cases），產出 clean release `App/build/lmux.app`（`sdk 27.2`）。
 
 - [x] **Step 4: 雙主題實機啟動／截圖 1:1 對照驗收並紀錄於 `manual-verification.md`**
 
-分別以淺色（`LMUX_APPEARANCE=light`）與深色（`LMUX_APPEARANCE=dark`）啟動 `App/build/lmux.app`（使用隔離 `LMUX_STATE_DIR`），逐項比對 `preview-mockup.html`（44pt Titlebar 置中膠囊、左側玻璃卡片＋藥丸＋搜尋＋通知 bar、中央圓角終端＋Pane Tab Strip＋active-ring、右側 Inspector 三分頁、32pt Footer、所有拖曳降級）並於 `beat/changes/preview-liquid-glass/manual-verification.md` 紀錄檢核結果，同時於背景保持最新版前景 app 供使用者立即實測。
+分別以淺色（`LMUX_APPEARANCE=light`）與深色（`LMUX_APPEARANCE=dark`）啟動 `App/build/lmux.app`（使用隔離 `LMUX_STATE_DIR`），逐項比對 `preview-mockup.html`（44pt Titlebar 置中膠囊、左側玻璃卡片＋藥丸＋搜尋＋通知 bar、中央圓角終端＋Pane Tab Strip＋active-ring、右側 Inspector 三分頁、依 Agent HUD 調整的 46pt Footer、所有拖曳降級）並於 `beat/changes/archive/2026-12-08-preview-liquid-glass/manual-verification.md` 紀錄檢核結果，同時於背景保持最新版前景 app 供使用者立即實測。
 
 - [x] **Step 5: 提交 Task 12**
 
 ```bash
-git add App/Sources/lmux-apptest/ App/scripts/apptest.sh beat/changes/preview-liquid-glass/features/ beat/changes/preview-liquid-glass/manual-verification.md
+git add App/Sources/lmux-apptest/ App/scripts/apptest.sh beat/changes/archive/2026-12-08-preview-liquid-glass/features/ beat/changes/archive/2026-12-08-preview-liquid-glass/manual-verification.md
 git commit -m "test(liquid-glass): complete E2E workbench, restore, and manual visual parity verification"
 ```

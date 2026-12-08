@@ -1,6 +1,6 @@
 #!/bin/bash
 # preview-liquid-glass 實作與驗證用指令。在 worktree 任何位置執行：
-#   beat/changes/preview-liquid-glass/dev.sh check    編譯並執行 App/scripts/liquid-glass-mockup-check*.swift
+#   beat/changes/archive/2026-12-08-preview-liquid-glass/dev.sh check    編譯並執行 App/scripts/liquid-glass-mockup-check*.swift
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 unset LMUX_CONTROL_SOCKET LMUX_PANE_ID LMUX_PANE_NONCE LMUX_PANE_TOKEN LMUX_SOCKET

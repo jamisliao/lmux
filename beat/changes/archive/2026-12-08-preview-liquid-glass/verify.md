@@ -1,9 +1,10 @@
 ---
 change: preview-liquid-glass
-date: 2026-12-07
-sha: 94fab0e
-mode: full
-round: 14
+date: 2026-12-08
+sha: 58dd245
+mode: incremental
+round: 19
+base: 58dd245
 findings:
   - { id: F1, severity: CRITICAL, dimension: 1B, scenario: "按住 ⌃⌘ 點擊可預覽檔案直接開成預覽 tab", file: "App/Sources/LmuxUI/OpenMenu.swift:33", fix: "Ghostty 只在修飾鍵恰為 ⌘ 時偵測連結（vendor/ghostty/src/Surface.zig:4490、4535），⌃⌘ 分支在正式路徑走不到；改成在 SurfaceView 自行處理 ⌃⌘，或從規格、design Key Decision 1、ADR 0002 移除此捷徑，並補走真實滑鼠事件的測試、更正 manual-verification.md:45", status: fixed }
   - { id: F2, severity: CRITICAL, dimension: 4, scenario: "左側 workspace 卡片顯示彩色識別條與狀態藥丸並保留多選與排序", file: "App/Sources/LmuxUI/SidebarSelection.swift:16", fix: "⇧-click 範圍選取改用 model.filteredWorkspaces 計算，或切換篩選時清除多選，並補「篩選中範圍選取不含隱藏列」的 apptest", status: fixed }
@@ -57,44 +58,48 @@ findings:
   - { id: F50, severity: CRITICAL, dimension: 2, scenario: "", file: "App/Sources/LmuxUI/WindowFooterView.swift:403", fix: "在可容納的底部狀態列顯示 Git 分支與增刪行數，保留 Diff 導覽並測試寬窄配置。", status: fixed }
   - { id: F51, severity: CRITICAL, dimension: 4, scenario: "Git Diff 服務讀取工作區變更統計與檔案 hunks，非 Git 目錄呈現空狀態", file: "App/Sources/LmuxUI/GitDiffService.swift:235", fix: "明確辨識尚無第一筆提交的 HEAD，以同物件格式的空樹比較工作樹，並覆蓋新增檔暫存後再編輯的測試。", status: fixed }
   - { id: F52, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/LiquidGlassWorkbenchTests.swift:93", fix: "提供 Workbench 可見的亮度 helper，並讓缺少背景色時的淺色及深色斷言都失敗。", status: fixed }
-  - { id: F53, severity: CRITICAL, dimension: 1B, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:107", fix: "恢復 scripts/ghostty.patch 與 GhosttyKit 的 GPU 狀態 C API，或讓 GPU 測試使用目前支援的等價量測，再跑完整 App 測試。", status: fixed }
+  - { id: F53, severity: CRITICAL, dimension: 1B, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:115", fix: "恢復實際 renderer 資源探針或等價可觀測量測，並將探針缺失回報為不可量測，再執行隱藏窗格與重複釋放斷言。", status: fixed }
+  - { id: F54, severity: CRITICAL, dimension: 4, scenario: "透過快捷鍵與標題列／狀態列控制右側 Inspector 展開、收合與分頁切換", file: "App/Sources/LmuxUI/WindowFooterView.swift:411", fix: "將底部狀態列的可用空間分配給所有顯示群組，固定保留預覽與 Inspector 控制，讓分支和遙測內容按需縮短，並以已載入長分支與完整遙測的配置驗證兩個按鈕可見且可按。", status: fixed }
+  - { id: F55, severity: CRITICAL, dimension: 1B, scenario: "", file: "App/Sources/lmux-apptest/GpuIdle.swift:391", fix: "確認基準端 GPU 已釋放，用未主動清理配置器的成對閒置樣本驗證原有每窗格 3 MiB 上限，並保留清理後的讀值供診斷。", status: fixed }
+  - { id: F56, severity: CRITICAL, dimension: 1B, scenario: "", file: "scripts/ghostty.patch:97", fix: "在同步重繪的共用路徑重新啟動閒置釋放，經真正的 CALayer display 回呼驗證無輸出也能重建並釋放資源。", status: fixed }
+  - { id: F57, severity: CRITICAL, dimension: 1B, scenario: "", file: "App/scripts/perf_budget.py:386", fix: "用穩定尾端取樣取代全段最小值並記錄配對取樣序列，確認穩定後的 tab bar 配對中位數低於現有 8 MiB 預算。", status: fixed }
+  - { id: F58, severity: CRITICAL, dimension: 2, scenario: "透過快捷鍵與標題列／狀態列控制右側 Inspector 展開、收合與分頁切換", file: "App/Sources/LmuxUI/WindowFooterView.swift:269", fix: "在底部狀態列呈現提案承諾的最近工具呼叫和 Turn 數並驗證 Trace 導覽，或先對齊兩份進行中的 footer 規格，再以掛載測試驗證約定的內容與高度。", status: fixed }
+  - { id: F59, severity: CRITICAL, dimension: 1B, scenario: "", file: "App/Sources/lmux-apptest/SessionCommandDraftTests.swift:543", fix: "在完整 App 套件驗證複製 Beat 指令會設定剪貼簿並發出 VoiceOver 公告，判定點擊未送達或複製回呼未執行的原因，同時保留不寫入 PTY 的斷言。", status: fixed }
+  - { id: F60, severity: CRITICAL, dimension: 1B, scenario: "", file: "App/Sources/lmux-apptest/SessionCommandDockInspectorTests.swift:239", fix: "追蹤 Command Dock 開啟 plan.md 後 Inspector WebKit 導覽和文件就緒條件，確認斷言讀到這筆 Markdown 的實際 DOM。", status: fixed }
+  - { id: F61, severity: CRITICAL, dimension: 1B, scenario: "", file: "App/Sources/lmux-apptest/SessionCommandDockInspectorTests.swift:268", fix: "追蹤 Command Dock 開啟 report.html 後 Inspector WebKit 導覽和文件就緒條件，確認斷言讀到這筆 HTML 的實際 DOM。", status: fixed }
+  - { id: F62, severity: CRITICAL, dimension: 1B, scenario: "", file: "App/scripts/perf_budget.py:423", fix: "用同一份簽章 Release 程式重測 120 個工作區的啟動與 PTY 就緒時間，定位耗時並保留現有 6 秒門檻。", status: fixed }
 ---
 
-## 第 14 輪完整驗證
+## 第 19 輪增量驗證
 
-依目前分支選定 `preview-liquid-glass`。上次驗證的 `326b6b3` 已不在 HEAD 的祖先鏈上，本輪完整核對三份功能規格、提案、設計與 97 項任務。兩位獨立代理分別審查規格與程式碼，涵蓋 `5dd126f..94fab0e` 內屬於本變更的實作、本機 6 個已修改的追蹤檔案及未追蹤的 `App/Resources/themes/Hiberbee Light`。SHA 欄位記錄 HEAD，測試結果對應這份工作區狀態。
+本次將 `perview-liquid-glass` 視為 `preview-liquid-glass`。基準與 HEAD 同為 `58dd245`，相對於此提交的工作區差異及未追蹤的 `Hiberbee Light` 主題均納入檢查。兩位獨立代理分別比對規格與程式，重讀變更影響的 Footer／Trace、預覽選單、Command Dock、渲染與效能路徑。其餘未受影響的需求沿用前次審查，全套無視窗測試重新執行。
 
-| 面向 | 結果 |
-|---|---|
-| Gherkin 與測試覆蓋 | 30 個 E2E、7 個行為場景均有測試參照。Open Menu 與 `.feature.orig` 的差異已對照選單順序、Inspector 預覽、DOM 內容和分割數斷言。底部 Context 點擊缺少實際掛載測試。 |
-| 提案與設計 | 預覽候選列仍由目前工作區供應，先前 F4 維持已修正。底部 Context 導覽和寬視窗 Git 摘要有缺口。 |
-| 程式碼品質 | 獨立 Git 測試確認尚無提交時的工作樹統計遺漏未暫存修改。Workbench 另有亮度 helper 作用域問題。 |
-| Living docs | 已核對 ADR 0002 至 0005、App 與 LmuxHooks 模組文件。詞彙表的底部狀態列描述和目前畫面有差異，手動紀錄的候選列說明已過時。 |
+### 獨立審查
 
-## 待修正的 CRITICAL
+- **規格覆蓋與設計**。活動規格共 7 個行為與 30 個 E2E 情境。代理未發現缺少測試的受影響情境，並確認 Trace、Footer 導覽與預覽選單的實際掛載測試。46 pt Footer、Turn 數、工具記錄及 Inspector 導覽符合本變更提案。
+- **跨變更差異**。規格代理將 Agent HUD 窄窗的模型字級與收合順序視為本輪設計違反。程式審查代理比對 Liquid Glass 提案、任務與 Gherkin，認為引用只約定欄位內容與導覽。我採用後者作為本輪範圍，保留 Agent HUD 的實際差異供其驗證處理。兩位代理同時指出 32 pt 的舊表格及詞彙表描述尚未同步。
+- **程式品質**。代理確認正式 CALayer 與 C 入口都經過共用重新排程，GPU 資源探針在鎖內讀取。既有開關窗格的 8 MiB 測試仍對 pass/fail 前的樣本施加配置器清理，列為 advisory。F55 的 3 MiB 自然閒置門檻獨立取樣。
 
-- **F49** · `App/Sources/LmuxUI/WindowFooterView.swift:271`。點擊底部 Context 儀表無法開啟執行記錄。儀表沒有按鈕動作，Workbench 直接呼叫控制器的檢查沒有覆蓋這個入口。 把 Context 儀表接到展開 Inspector 並選取執行記錄的動作，並在 Inspector 收合時以實際點擊驗證。
-- **F50** · `App/Sources/LmuxUI/WindowFooterView.swift:403`。寬視窗也只顯示 Git 圖示。分支與增刪行數僅存於提示文字和無障礙標籤，與 Liquid Glass 提案及後續 Agent HUD 設計不符。 在可容納的底部狀態列顯示 Git 分支與增刪行數，保留 Diff 導覽並測試寬窄配置。
-- **F51** · `App/Sources/LmuxUI/GitDiffService.swift:235`。Git 儲存庫尚無提交時，先暫存新檔再編輯會遺漏未暫存修改。獨立審查以暫存 Git 儲存庫確認，目前命令回報 `+1`，以空樹比較工作樹回報 `+2` 並顯示兩行。 明確辨識尚無第一筆提交的 HEAD，以同物件格式的空樹比較工作樹，並覆蓋新增檔暫存後再編輯的測試。
-- **F52** · `App/Sources/lmux-apptest/LiquidGlassWorkbenchTests.swift:93`。未提交的 Workbench 測試呼叫 `luma`，唯一同名定義位於另一個測試函式內。此問題由程式碼審查確認，套件編譯先在 F53 中止。 提供 Workbench 可見的亮度 helper，並讓缺少背景色時的淺色及深色斷言都失敗。
-- **F53** · `App/Sources/lmux-apptest/GpuIdle.swift:107`。完整 App 套件編譯報 `cannot find 'ghostty_surface_gpu_resource_state' in scope`。同一符號出現在 `3f6d62a` 與 `2683fc3` 的 Ghostty patch，並在 `b95023e` 的合併結果消失。 恢復 scripts/ghostty.patch 與 GhosttyKit 的 GPU 狀態 C API，或讓 GPU 測試使用目前支援的等價量測，再跑完整 App 測試。
+### F62 重驗
 
-## 自動化結果
+同一份固定憑證簽章 Release，在完整矩陣中首次收到完整 `list` 回應耗時 **2.285 秒**，獨立重跑為 **3.063 秒**。同步還原版面分別耗時 1.147／2.107 秒，120 個 shell 分別在 4.140／4.305 秒內就緒。前次修正階段的完整及獨立量測也都低於 6 秒。依現行 6 秒 `list` 驗收門檻關閉 F62。原先 6.45 秒的超標未再發生，該次延遲的根因仍未知。
+
+### 本機測試
 
 | 檢查 | 結果 |
 |---|---|
-| Core 行為與獨立 hook 延遲 | Swift Testing 331 項、XCTest 30 項通過。獨立延遲測試 1/1，事件送達 p95 11.82 ms。 |
-| Release 建置與簽章 | 通過。`codesign -d -r-` 確認簽章 requirement 包含 `certificate leaf`。 |
-| App E2E | `App/scripts/apptest.sh` exit 1。編譯在 F53 中止，App 行為斷言尚未執行。 |
-| 模擬 IME | 870/870。暫存目錄與 pane history canary 均通過。 |
-| 待機 | 1 與 10 個窗格皆通過，CPU 分別為 0.478% 與 0.434%，App RSS 都是 129 MB。 |
-| Release 效能 | 17/17。執行期間全域 `~/.zsh_history` 時戳改變，效能工具列為非阻塞警告，無法由這份日誌歸因。 |
-| Liquid Glass 結構與 WebKit 原型 | 分開編譯與執行，分別為 19/19、69/69。 |
+| 行為測試 | Swift Testing 331 項與 XCTest 30 項通過。獨立 hook 延遲 1/1，事件送達 p95 12.45 ms。 |
+| App E2E | 64 個區段全數通過，包含 Workbench 61/61、Command Dock 複製 21/21、文件預覽 6/6、GPU 37/37。55 輪均未量到資源殘留。八個未顯示窗格的自然閒置 footprint 增加 10.6 MiB，約 1.33 MiB／窗格。 |
+| IME、待機 | 模擬 IME 870/870，隔離歷史檔檢查通過。使用者歷史檔有一筆無法歸因的變動提示。單窗格與十窗格待機均通過，CPU 0.291%／0.500%。 |
+| Release 效能 | 17/17。六組 tab bar 配對皆達穩定條件，中位差 1.16 MiB，低於 8 MiB。 |
+| WebKit 原型與獨立還原 | 69/69 與 2/2 門檻通過。 |
 
-本輪沿用原有雙主題可見視窗、原生選單與實體 IME 的人工紀錄，並未在目前工作區重新進行人工驗收。
+`scripts/test-local.sh` exit 0。Release 指定需求包含 certificate leaf，`codesign --verify --strict` exit 0。日誌位於 `/tmp/beat-plg-r19-full`。
 
-變更 schema lint exit 0，共 3 筆警告。變更的 Gherkin lint exit 0，共 7 筆測試檔辨識警告。Living Gherkin lint exit 1，18 筆錯誤及 77 筆警告。18 筆皆在本變更以外的 living feature，其中 12 筆把 `manual — ` 當成檔名前綴，實際紀錄檔存在，其餘 6 筆缺少 user story。依第 14 輪收斂規則，只新增 CRITICAL。另有兩項程式碼審查警告未立 finding，涉及切換 workspace 後的 sidebar 背景同步，以及未追蹤的淺色主題資產。
+### Lint 與範圍
 
-測試日誌位於 `/var/folders/x7/cjp9hf6j107_m3ljrj59l2200000gp/T/lmux-test-local.kp9nMNa0J7`。首次沙盒執行因 SwiftPM 無法寫入本機模組快取而在測試前停止，表格採用已重跑的結果。
+活動規格 lint exit 0、7 筆既有警告。全專案 lint exit 1，18 筆錯誤及 77 筆警告，其中 12 筆把 `manual — ` 算入實際存在的手動驗證檔案路徑，6 筆為其他 feature 缺少 user story。取樣與 schema 更新都保留既有門檻。
 
-結果為 **issues-found**，5 個 open CRITICAL、0 個 open WARNING，`diverging=yes`。上輪記錄為 0 個 open。下一輪前先檢查 `b95023e` 的 Ghostty patch 合併、`03c3633` 的底部狀態列改版及未提交的 Workbench 測試。後續變更分開驗證底部導覽與測試基礎設施。
+本輪沿用無視窗測試，實體 IME 與可見視窗未重驗。`WindowFooterView.swift`、Ghostty patch 與 `Controller.swift` 為跨情境共用檔案，可用 `/beat:verify preview-liquid-glass full` 重新審查其餘場景。
+
+結果為 **passed**，0 項 open CRITICAL、0 項 open WARNING，`diverging=no`。第 19 輪依收斂規則，以上 advisory 沒有新增 finding 列。

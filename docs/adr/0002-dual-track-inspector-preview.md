@@ -7,4 +7,4 @@
 - **全數改開在右側 Inspector、移除預覽 tab**：破壞既有 `preview-tab` 分割移動與並排閱讀工作流。
 - **只留分割預覽 tab、右側 Inspector 不做預覽**：無法滿足不更動分割版面的即時側欄預覽體驗，與 `preview-mockup.html` 不一致。
 
-來源：`beat/changes/preview-liquid-glass/design.md`（2026-11-18）。
+來源：`beat/changes/archive/2026-12-08-preview-liquid-glass/design.md`（2026-11-18）。

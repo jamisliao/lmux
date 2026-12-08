@@ -7,4 +7,4 @@
 - **比照 CSS 對每張卡片與分頁掛載 `.ultraThinMaterial`／獨立 `NSVisualEffectView`**：捲動與視窗縮放時合成器負載成倍放大，難以維持終端機 60fps。
 - **全部面板皆用固定半透明實色、不開啟系統毛玻璃**：無法呈現桌布透光折射感與 macOS 原生 Liquid Glass 質感。
 
-來源：`beat/changes/preview-liquid-glass/design.md`（2026-11-18）。
+來源：`beat/changes/archive/2026-12-08-preview-liquid-glass/design.md`（2026-11-18）。

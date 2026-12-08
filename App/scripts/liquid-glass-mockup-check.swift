@@ -2,7 +2,7 @@
 // @scenario: 預設顯示淺色主題並可在淺色與深色之間切換
 //
 // 使用螢幕外 macOS WKWebView 驗證 preview-mockup.html 的外觀、DOM 互動與 CSS 計算樣式。
-// 執行方式：beat/changes/preview-liquid-glass/dev.sh check
+// 執行方式：beat/changes/archive/2026-12-08-preview-liquid-glass/dev.sh check
 
 import AppKit
 import Foundation

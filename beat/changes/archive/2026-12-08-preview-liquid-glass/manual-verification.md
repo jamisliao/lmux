@@ -6,7 +6,7 @@
 - **對照設計原型**：`preview-mockup.html`（淺色 High-Key Crystal 與深色 Obsidian Midnight）
 - **自動化驗證矩陣**：
   - `swift test --package-path Core`：通過（125/125 案例，10 個測試套件）
-  - `./beat/changes/preview-liquid-glass/dev.sh check`：通過（包含 Token 常數、WCAG AA 對比、App 測試與 Mockup 斷言）
+  - `./beat/changes/archive/2026-12-08-preview-liquid-glass/dev.sh check`：通過（包含 Token 常數、WCAG AA 對比、App 測試與 Mockup 斷言）
   - `./App/scripts/apptest.sh --liquid-glass`：通過（68/68 Liquid Glass + 27/27 Workbench + 5/5 Restore）
   - `./App/scripts/bundle.sh`：通過（產出 `App/build/lmux.app`）
 
