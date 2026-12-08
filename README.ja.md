@@ -1,28 +1,29 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="lmux" width="240">
+    <img src="assets/logo.svg" alt="lmux-pittari" width="240">
   </picture>
 </p>
 
-<h3 align="center">lmux-pittari — ちょうどいい軽量ターミナル。</h3>
+<h3 align="center">lmux-pittari — light mux, just right.</h3>
 
 <p align="center">
-  Claude Code と Codex に一日中入り浸るための、軽量なネイティブ macOS ターミナル。<br>
-  <em>pittari</em>（ぴったり）— <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> をリスペクトしてフォークした、多すぎず少なすぎず、ちょうどいい機能のネイティブ macOS ターミナル。
+  Claude Code・Codex・Antigravity (<code>agy</code>) と一日中向き合うための、軽量ネイティブ macOS 3ペイン・ターミナルワークベンチ。<br>
+  原作者 <a href="https://github.com/sooftware">@sooftware</a> と <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> への敬意を込めて <strong>lmux</strong> の名をそのまま残し、<br>
+  <em>pittari</em>（ぴったり）—— 極限まで軽いコアの上に、日々のマルチエージェント開発で本当に必要な機能だけを、過不足なく備えました。
 </p>
 
 <p align="center">
   <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
-      <img src="assets/download-macos.svg" alt="macOS 版アプリをダウンロード" width="146" height="60">
+      <img src="assets/download-macos.svg" alt="Download app for macOS" width="146" height="60">
     </picture>
   </a>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> | <a href="README.ko.md">한국어</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | 日本語 | <a href="README.es.md">Español</a> | <a href="README.de.md">Deutsch</a> | <a href="README.fr.md">Français</a> | <a href="README.it.md">Italiano</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.ru.md">Русский</a> | <a href="README.tr.md">Türkçe</a> | <a href="README.vi.md">Tiếng Việt</a>
+  <a href="README.md">English</a> | <a href="README.zh-TW.md">繁體中文</a> | 日本語 | <a href="README.ko.md">한국어</a>
 </p>
 
 <p align="center">
@@ -33,179 +34,207 @@
 </p>
 
 <p align="center">
-  macOS 14+, Apple silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
+  macOS 14+, Apple Silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hero/hero-dark.webp">
-    <img src="assets/hero/hero-light.webp" alt="lmux：サイドバーに 5 つのワークスペースがあり、それぞれ状態が違う（実行中、完了、入力待ち、失敗、確認待ち）。Claude Code と Codex を左右に並べたスプリットでプロンプトを入力しているところ" width="900">
-  </picture>
-</p>
+<!-- TODO: lmux-pittari の実機ヒーロースクリーンショットに差し替え（High-Key Crystal ライト / Obsidian Midnight ダーク：3ペイン Liquid Glass ワークベンチ、左サイドバーのタブツリーと通知バー、中央ターミナル＋下部ガラスカプセルと Agent HUD、右 Inspector） -->
 
 ---
 
-この前、ターミナルで作業していて、ふとこう思った。
+## なぜ lmux-pittari を作ったのか
 
-*ターミナルって、いつからこんなに重くなったんだろう？ そもそも、ここまで重い必要ってある？*
+最近のターミナルアプリは、内蔵ブラウザや SSH ワークスペース、何百もの設定項目を抱えてどんどん重くなっています。しかし、複数の AI エージェントを並行して動かしながら毎日開発するときに本当に必要なものは明確です。
 
-最近のターミナルアプリには、ブラウザも SSH ワークスペースも、PR バッジまで入っている。これだけ機能があれば、重くなるのも無理はない。AI のおかげで仕事のやり方はずいぶん変わった。それでも僕にとって、ターミナルは今でもテキストをやりとりするだけの画面だ。少なくとも僕は、ブラウザも SSH ワークスペースも、ターミナルの中で使うことはない。設定もデフォルトのまま、ほとんどいじらない派だ。違うのは、前はターミナルをひとつ開いておけば足りたのに、今はいくつものセッションで AI エージェントと同時に話しながら仕事をしていることくらいだ。なのに、使いもしない機能のせいでアプリはどんどん重くなって、細かいイライラも少しずつ増えていった。だから、使わない機能は削って、本当に必要なものとずっと欲しかったものだけを詰めた **lmux** を作った。
+- **省電力で軽快**。ワークスペースを十数個開いていても静かに待機すること。
+- **各エージェントの状態・サブエージェントの進捗・クォータのリセットまでの残り時間**が、タブを行き来したり外部スクリプトを組み合わせたりせず一目でわかること。
+- **エージェントが書いたドキュメントや Git Diff をさっと確認でき**、サブターミナルも必要なときだけ開いて中央の幅を圧迫しないこと。
+- **コマンドの引き継ぎやファイルプレビューが安全かつ快適**で、外部のターミナルで動かしている CLI ツールには一切干渉しないこと。
 
-## 特徴
+[sooftware/lmux](https://github.com/sooftware/lmux) は、ネイティブ Swift + libghostty による素晴らしい軽量基盤を築いています。本プロジェクトでは原作者 [@sooftware](https://github.com/sooftware) への敬意を表して **lmux** の名称（および `lmux.app` / `lmux` CLI）を意図的に残しつつ、その軽快さを損なわずに日々のマルチエージェント開発に「ぴったり（pittari）」な体験を仕上げました。
 
-- **軽い。**<br>
-  アプリは 25 MB で、ワークスペースが 1 つでも 20 個でもアイドル時の CPU はほぼ 0%。libghostty ベースのネイティブ Swift アプリなので、Electron もブラウザエンジンも積んでいない。設定項目は 10 個くらいしかない。
+---
 
-- **終了しても、アップデートしても、再起動しても元どおり。**<br>
-  ワークスペースもスプリットもフォルダもそのまま戻ってきて、Claude Code や Codex のセッションも中断したところから再開する。先週閉じたセッションも、History（`⇧⌘H`）で探せば復活できる。
+## lmux-pittari の主な新機能
 
-- **どのエージェントが自分を待っているか分かる。**<br>
-  ステータス（実行中、入力待ち、完了、失敗）は Claude Code の hooks と Codex 本体から直接受け取る。ペインにはリング、サイドバーの行にはバッジが付き、通知はイベントごとに 1 回だけ。待たせているエージェントには `⇧⌘J` で飛べる。他のエージェントも、エスケープシーケンスを 1 つ出すようにすれば仲間に入れる。lmux は `claude` も `codex` もラップせず、横で様子を見ているだけだ。
+### 1. 右側 Inspector サイドバー（`⌥⌘B` でいつでも開閉）
 
-- **送ったプロンプトを取り消せる。**<br>
-  Enter を押した瞬間に送り先のペインが目に入って、「うわ、やべぇ」。そんなときはそのターンにカーソルを乗せて `×` を押せば、Claude がその直前まで巻き戻る。再起動もなしで、なかったことにできる。`✎` も同じように巻き戻したうえで、プロンプトを入力欄に戻してくれるので、直してから送り直せる（Claude Code のみ）。
+プレビュー、Diff 確認、問い合わせ応答、コンパニオンターミナルを右パネルに集約。使うときだけ開き、ワンキーで閉じれば中央ターミナルへ即座にフル幅を返せます。
 
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/gifs/forget-x-dark.webp">
-    <img src="assets/gifs/forget-x-light.webp" alt="うっかり送ったプロンプトの × を押すと、そのプロンプトと Claude の返答が消える" width="700">
-  </picture>
+- **Inspector ターミナル（サイドバー・ターミナル）**<br>
+  ワークスペースごとに右 Inspector 内で独立したサブシェルを起動できます（初期ディレクトリは中央ターミナルの作業ディレクトリを引き継ぎます）。中央を左右分割して長いファイルパスが折り返されるのを防ぎ、Inspector を閉じれば中央の幅が元に戻ります。再び開けば元のシェルと閉じていた間の出力がそのまま継続し、フォアグラウンドでジョブが実行中の場合は誤終了を防ぐ確認ダイアログを表示します。
 
-- **cmux の環境をそのまま持ってこられる。**<br>
-  テーマ、フォント、ショートカットはもちろん、開いているワークスペースやスプリットまでワンクリックで移せて、中の Claude や Codex のセッションもそのまま再開する。新しいブラウザに Chrome のブックマークをインポートするのと同じ感覚だ。やっぱりやめたくなったら、Undo Import で全部元に戻せる。
+- **デュアルトラック・ライブファイルプレビュー（Markdown / Mermaid / HTML / プレーンテキスト）**<br>
+  ターミナル上のプレビュー可能なファイルパス（相対パス、`docs/design.md:12` のような `:行番号` 付き、OSC 8 リンクに対応）を `⌘`-click するとカーソル位置にメニューが表示されます。先頭行で解決済みのフルパスを確認でき、**右サイドバーでライブプレビュー**・**新しいタブでプレビュー**・**デフォルトアプリで開く**・**Finder で表示**・**パスをコピー**から選べます。
+  - **Markdown**：見出し、テーブル、リスト、引用、Callout（`> [!NOTE]` など）、相対パスの画像、さらに **オフライン Mermaid 図のレンダリング**に対応。アプリ／macOS のライト・ダーク外観に自動追従し、埋め込み HTML タグは実行せずテキストのまま表示します。
+  - **HTML**：同フォルダ内の CSS・画像や外部 CDN スクリプトを読み込め、エージェントが生成したレポートやプロトタイプの確認に最適です。Cookie やストレージは保持せず、閉じると消去されます。
+  - **プレーンテキスト**：macOS がテキストと判定するファイル（`.txt`、`.sh`、`.yaml`、`.json`、`.log`、`.py` など）を等幅フォントで折り返し表示し、**一切実行しません**（実行権限のあるシェルスクリプトも閲覧専用）。
+  - **自動リロード（Live Reload）**：ファイルのあるディレクトリごと監視するため、一時ファイル経由の原子的な上書き保存にも追従。スクロール位置を保ったまま自動更新されます。オプトイン設計のため、プレビューを開くまで `WKWebView` は起動しません。
 
-- **韓国語入力がちゃんと動く。**<br>
-  僕は韓国の開発者なので、ここは譲れなかった。入力中に文字が消えたり崩れたりしないし、ハングルはきっちり 2 セル幅で表示される。日本語と中国語（ピンイン、注音）の入力にも[同じように手を入れた](https://lmux.dev/docs/korean-input/#chinese-and-japanese-input)。変換中の文字の中にキャレットが出るし、矢印キーは IME 側で効くし、`⌃C` もちゃんと Ctrl+C として届く。[한국어로 보기 →](https://lmux.dev/docs/ko/)
+- **セッションドキュメント（Session Documents）**<br>
+  現在のセッションに関連するドキュメントを一覧表示し、クリックひとつでライブプレビューへ切り替えられます。
 
-ほかにもペインごとのタブ、Claude Code のセッションタイトル表示、26 種類のテーマ、Markdown 形式でのコピーなどがある。残りは **[機能一覧](docs/features.md)** にまとめてある。
+- **変更確認（Git Diff）**<br>
+  バックグラウンドで非同期に Git 状態を追跡し、ブランチの追加・削除行数とファイルごとの diff hunk をターミナル入力を妨げずに表示します。
+
+- **アクティビティ＆テレメトリ（Activity & Telemetry）**<br>
+  Tool Call のリアルタイムストリーム、バックグラウンドのサブエージェントの状態・経過時間・トークン使用量、Prompt Cache ヒット率、推定コスト、クォータ詳細を確認できます。
+
+- **Inspector Ask パネル**<br>
+  `lmux ask` CLI によって駆動されるネイティブ SwiftUI の確認パネル。トークン消費ゼロのローカルセッション・コンテキスト補完にも対応しています。
+
+<!-- TODO: 右側 Inspector のスクリーンショット／GIF を追加（ライブプレビュー＋Mermaid、Inspector ターミナル開閉、Git Diff、アクティビティ） -->
+
+---
+
+### 2. 下部ガラスカプセル＆ネイティブ Agent HUD フッター
+
+- **ネイティブ Agent HUD フッター（Claude Code・Codex の使用量とリセットカウントダウンを標準サポート）**<br>
+  ウィンドウ下部にグループ化されたガラスカプセルを配置し、現在のターミナルタブの**状態・経過時間・モデル名・実行中サブエージェント数・Context Window 使用量・Git ブランチ概要**を表示。公式の使用量とリセット情報もネイティブに統合しています。
+  - **Claude Code**：透過的な Status Line Bridge 経由で公式テレメトリを取得（既存の Claude HUD／status line 設定と出力はそのまま維持）し、**公式 Context 使用量、5時間・週間（7日）クォータ使用率、リアルタイムのリセットカウントダウン**を表示。期限到来時は「更新待ち」を示し、次の有効なレポート受信で自動更新します。
+  - **Codex**：ローカルの rollout とアカウント制限情報をネイティブに読み取り、**週間クォータ使用率とリセットカウントダウン**をクォータグループごとに正確に表示します。
+  - **イベント駆動・ポーリングゼロ**：イベント到着時のみデータを更新し、カウントダウンや経過時間は描画クロックのみで進行。余計なバックグラウンドプロセス起動やファイル再読込、ネットワーク通信は一切行いません。ウィンドウ幅が狭いときは優先度の低い項目から自動で折り畳み、状態・モデル・クォータカウントダウンを保ちます。
+  - フッター上の各指標をクリックすると、対応する右 Inspector のタブへ直接ジャンプできます。
+
+- **Session Command Dock（中央ターミナル下部の3アイコン・ガラスカプセル）**<br>
+  - **コマンド引き継ぎ（Command Handoff）**：Claude Code の返答から `lmux-command` コードブロックや `## Beat Handoff` の `next:` を自動抽出し、空のシェルへ安全に下書き入力またはコピーできます（自動実行はしません）。
+  - **Inspector ターミナルショートカット**：ワークスペースのシェルを保持したまま右 Inspector のターミナルタブへ即切り替え。
+  - **セッションドキュメントショートカット**：右 Inspector のドキュメントタブを開いてすぐプレビューできます。
+
+<!-- TODO: 下部 Agent HUD フッターと3アイコン Session Command Dock のスクリーンショット／GIF を追加 -->
+
+---
+
+### 3. Apple Liquid Glass 3ペイン・ワークベンチ＆左サイドバー
+
+- **2テーマの Apple Liquid Glass デザインシステム**<br>
+  ライトの **High-Key Crystal** とダークの **Obsidian Midnight** の2テーマを搭載し、中央タイトルバーに情報カプセル（ステータスランプ、ワークスペース名、Git ブランチ、ディレクトリ）を配置。リサイズ中は自動的にドラッグ時の描画負荷軽減が働き、macOS の「透明度を下げる」「視差効果を減らす」にも対応しています。
+
+- **サイドバー・タブツリー（Sidebar Tab Tree）**<br>
+  ワークスペースを角丸ガラスカードで表示し、状態フィルタと展開矢印を装備。展開すれば配下の全タブの種類（ターミナル／プレビュー）、タイトル、各エージェント状態を一目で確認でき、クリックで切り替えやクローズが可能です。
+
+- **サイドバー通知バー（Notification Bar）**<br>
+  左サイドバー下部に常駐するリサイズ可能な通知バー。直近の通知をガラスカード（タスク名・ワークスペース・メッセージ要約）で一覧表示し、現在フォーカス中のタブからの最新通知をハイライトします。
+
+---
+
+### 4. マルチエージェントへのファーストクラス対応（Claude Code / Codex / Antigravity）
+
+- **Antigravity (`agy` CLI) の完全統合**<br>
+  Claude Code・Codex と同等のライフサイクル Hook、サイドバー＆フッター状態追跡、入力待ち通知、再起動時の会話復元（`agy --resume`）に対応。`~/.gemini/config/hooks.json` にある既存のカスタム Hook とも問題なく共存します。
+
+- **より精密なエージェント状態追跡**<br>
+  Claude Code のコンパクションイベントを購読し、`/compact` 実行中はサイドバーに `Compacting` を表示、完了後に元の状態へ戻します。バックグラウンドのサブエージェントが稼働中の間は進行中状態を維持し、早すぎる完了誤判定を防ぎます。
+
+- **タブ単位のセッション限定 Hooks（Session-scoped Hooks）**<br>
+  Hook の適用範囲を `lmux-pittari` 内のターミナルタブに限定し、外部ターミナルや IDE 上で動かすエージェントへ影響を与えません。従来のグローバル Hook からの自動移行も備えています。
+
+---
+
+## lmux から受け継いだコア体験
+
+- **軽量ネイティブ**：Swift + libghostty、Electron 不使用。非表示・最小化・背面のウィンドウは描画を止めて GPU メモリを解放し、CI でアイドル／稼働時の CPU 予算を厳格に監視します。
+- **終了・アップデート・再起動後も元通り**：ワークスペース、分割、ディレクトリ、Claude Code・Codex・Antigravity のセッションを自動復元。先週閉じたワークスペースも `⇧⌘H` の History から呼び戻せます。
+- **CLI をラップしない**：Hook と OSC 7501 だけで状態を監視し、`claude`・`codex`・`agy` 本体の挙動を変えません。`⇧⌘J` で応答待ちのエージェントへ即ジャンプできます。
+- **誤送信したプロンプトの取り消し（Claude Code）**：ターンにホバーして `×` で巻き戻し、`✎` で編集して再送信、送信直後のトースト表示中なら `⌘Z` で元に戻せます（セッション再起動不要）。
+- **ワンクリックで cmux から移行**：テーマ、フォント、キーバインド、開いているワークスペース／セッションを一括インポート（Undo Import で元に戻せます）。
+- **快適な日本語・中国語・韓国語 IME 対応**：変換中のキャレット位置、全角幅の整列、矢印キーの IME 優先、`⌃C` の正常動作をしっかり確保しています。
+
+すべての機能は **[機能一覧](docs/features.md)** をご覧ください。
+
+---
 
 ## インストール
 
-### ダウンロード
+### ダウンロード（macOS 14+、Apple Silicon）
 
-<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
-    <img src="assets/download-macos.svg" alt="macOS 版アプリをダウンロード" width="146" height="60">
-  </picture>
-</a>
+[GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases) から最新の `lmux-arm64.dmg`（または `.zip`）をダウンロードし、`lmux.app` を `Applications` フォルダへドラッグしてください。
 
-.dmg を開いて、lmux.app を「アプリケーション」フォルダにドラッグする。zip や過去のバージョンは [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases) にある。
+### ソースからビルド
 
-### Homebrew（本家 lmux）
+[App/README.md](App/README.md) を参照してください。
 
-```sh
-brew install --cask sooftware/tap/lmux
-```
+---
 
-macOS 14 以降、Apple silicon の Mac で動く。ソースからビルドする場合は [App/README.md](App/README.md) を参照。
+## 日常の使い方とショートカット
 
-ドキュメント：[lmux.dev/docs](https://lmux.dev/docs/)
+初回起動時、cmux 設定が見つかった場合はインポートを提案し、続いて Claude Code・Codex・Antigravity の Hook 導入を設定ファイルの diff 付きで案内します。
 
-## 使い方
+すべてのデフォルトショートカットは Ghostty 設定ファイルの `keybind` で上書き可能です。
 
-**初回起動。** cmux を使っていたなら、まず設定と開いているワークスペースを持ってくるか聞かれる。次に Claude Code の hooks をいくつか入れるか聞かれ、`settings.json` を書き換える前に、どこがどう変わるかを diff で見せてくれる。どちらも yes にして、どこかのペインで `claude` を起動すれば、どのエージェントが実行中で、どれが終わって、どれが自分待ちなのかがサイドバーに出るようになる。
+| 操作 | ショートカット / 方法 |
+|---|---|
+| 新規ワークスペース | `⌘N` |
+| 右 / 下に分割 | `⌘D` / `⇧⌘D` |
+| タブ / ワークスペースを閉じる | `⌘W` / `⇧⌘W`、またはサイドバー行ホバー時の `×` |
+| ペイン内に新規タブ | `⌘T` |
+| タブ切り替え | `⇧⌘[` / `⇧⌘]`、`⌃1`–`⌃8`、`⌃9`（最後） |
+| ワークスペース切り替え | `⌘1`–`⌘8`、`⌘9`（最後）、`⌃⌘[` / `⌃⌘]` |
+| ワークスペースのタブツリー展開 | サイドバー行の展開矢印をクリック |
+| ワークスペースの並び替え | サイドバー行をドラッグ |
+| ペイン間のフォーカス移動 | `⌘[` / `⌘]` |
+| フォーカス中ペインのズーム | `⇧⌘↩` |
+| 左サイドバーの表示 / 非表示 | `⌘B` または `⌃⌘S` |
+| 右 Inspector の表示 / 非表示 | `⌥⌘B` |
+| ターミナル内のファイルプレビュー（`.md` / `.html` / テキスト） | パスを `⌘`-click → 右サイドバーまたは新規タブでプレビュー |
+| 下部ガラスドック（コマンド引き継ぎ / Inspector ターミナル / ドキュメント） | 中央下部の3アイコン・ガラスカプセルをクリック |
+| 対応待ちのエージェントへジャンプ | `⇧⌘J` |
+| 未読 / 最近の通知を確認 | `⇧⌘U`、ベルアイコン、またはサイドバー下部の通知バーを引き上げる |
+| ステータスを手動リセット | サイドバー行を右クリック → **Clear Status** |
+| 過去セッションを検索（History） | `⇧⌘H` |
+| ターンのコピー / 編集して再送 / 取り消し | ターンにホバー → `⧉` / `✎` / `×` |
+| 直前の返答を Markdown でコピー | `⌥⌘C` |
+| 送信直後のプロンプトを取り消す | トースト表示中に `⌘Z` |
+| スクロールバック内を検索 | `⌘F` |
+| 設定（テーマ、フォント、Hooks など） | `⌘,` |
 
-**Codex も。** Codex CLI が入っていれば、続けて Codex の hooks も同じ流れで入れるか聞かれる（今度の diff は `~/.codex/hooks.json` が対象）。Codex は次の起動時に、新しい hooks を信頼するか一度だけ聞いてくるので、**Trust all and continue** を選べばいい。
+---
 
-**普段使い。** 下のキーはデフォルト。Ghostty の設定に `keybind` を書いていればそちらが優先され、メニューには実際に割り当てたキーが表示される。
+## ベンチマーク
 
-| やりたいこと                                  | キー                                             |
-|-----------------------------------------------|--------------------------------------------------|
-| 新しいワークスペース                          | `⌘N`                                             |
-| 右 / 下にスプリット                           | `⌘D` / `⇧⌘D`                                     |
-| タブ / ワークスペースを閉じる                 | `⌘W` / `⇧⌘W`、またはカーソルを乗せた行の `×`     |
-| ペインに新しいタブ                            | `⌘T`                                             |
-| タブを切り替え                                | `⇧⌘[` / `⇧⌘]`、`⌃1`–`⌃8`、最後のタブは `⌃9`      |
-| ワークスペースを切り替え                      | `⌘1`–`⌘8`、最後は `⌘9`、`⌃⌘[` / `⌃⌘]`           |
-| ワークスペースを並べ替え                      | 行をドラッグ                                     |
-| ペイン間を移動                                | `⌘[` / `⌘]`                                      |
-| フォーカス中のペインをズーム（他を隠す）      | `⇧⌘↩`                                            |
-| 自分を待っているエージェントに飛ぶ            | `⇧⌘J`                                            |
-| 最新の未読 / 最近の通知                       | `⇧⌘U` / ベルをクリック                           |
-| 行のステータスを手動でリセット                | 右クリックして **Clear Status**                  |
-| 過去のセッションを検索                        | `⇧⌘H`                                            |
-| ターンをコピー / 編集して再送 / 削除          | カーソルを乗せて `⧉` / `✎` / `×`                 |
-| 最後の返答を Markdown でコピー                | `⌥⌘C`                                            |
-| 送ったばかりのプロンプトを取り消す            | "Sent to …" トーストが出ている間に `⌘Z`         |
-| スクロールバック内を検索                      | `⌘F`                                             |
-| サイドバーの表示 / 非表示                     | `⌃⌘S`                                            |
-| テーマ、フォント、その他                      | `⌘,`                                             |
+> ベンチマークは [scripts/BENCH.md](scripts/BENCH.md) の計測手法に従い、全機能ブランチの統合後に `lmux-pittari` 実機で再計測したメモリ・アイドル CPU データを掲載予定です。
 
-エージェントのリング、History、ターンの取り消し、韓国語入力の様子は、短い GIF にして [ツアー](docs/tour.md) に置いてある。
+---
 
-## lmux vs cmux
+## コントリビューション
 
-同じ Mac で両方のアプリを起動し、ワークスペースを 1・10・20 個（どれもシェルが 2 つ動いている状態）開いて放置した。数字は小さいほど良い。lmux は前面にいないときに GPU メモリを解放するので、前面にあるときと、別のアプリの裏に回したときの 2 パターンで測った。詳しくは [測定方法](scripts/BENCH.md) を参照。
+すべての変更は次の原則に照らして確認されます。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/bench-scaling-dark.svg">
-    <img src="assets/bench-scaling.svg" alt="ワークスペース 1・10・20 個でのメモリとアイドル時 CPU：前面の lmux は 182、207、235 MB で CPU 0.1%、バックグラウンドの lmux は 45、71、99 MB で CPU 0.0%、cmux 0.65.2 は 398、548、661 MB で CPU 7.2、7.4、8.1%" width="760">
-  </picture>
-</p>
+- **軽さ最優先**：日常的な価値より重さが増す機能は採用しません。アイドル CPU 予算を超える PR は CI で失敗します。
+- **エージェント CLI をラップしない**：Hook・Status Line Bridge・エージェント自身が書き出すファイルのみを利用し、`claude`・`codex`・`agy` 本体は改変しません。
+- **落ち着いた UI**：1イベント1通知。本当にユーザーの対応が必要なとき以外は画面を点滅させません。
 
-|                          | cmux 0.65.2 | lmux（前面）   | lmux（バックグラウンド） |
-|--------------------------|------------:|---------------:|------------------------:|
-| アプリサイズ             | 242 MB      | **25 MB**      | **25 MB**               |
-| メモリ（1 ワークスペース）   | 398 MB      | **182 MB**     | **45 MB**               |
-| メモリ（10 ワークスペース）  | 548 MB      | **207 MB**     | **71 MB**               |
-| メモリ（20 ワークスペース）  | 661 MB      | **235 MB**     | **99 MB**               |
-| アイドル CPU（1 ワークスペース）  | 7.16 %      | **0.07 %**     | **0.00 %**              |
-| アイドル CPU（10 ワークスペース） | 7.39 %      | **0.12 %**     | **0.00 %**              |
-| アイドル CPU（20 ワークスペース） | 8.10 %      | **0.10 %**     | **0.00 %**              |
-| 設定項目                 | ~200        | **~10**        | **~10**                 |
+タイポ修正から機能改善まで歓迎します。ビルドとテスト方法は [CONTRIBUTING.md](CONTRIBUTING.md) をご覧ください。大きな新機能の提案は先に Issue を立ててください。
 
-<sub>M4 Pro、macOS 26.6.2、lmux 0.0.102 vs cmux 0.65.2。ワークスペースごとにペイン 2 つで、シェルはすべて稼働中。5 回交互に実行した中央値。メモリはアプリの全プロセスの物理フットプリント、アプリサイズはディスク上の Apple silicon 版 `.app` のサイズ。計測中は画面をロックしていたので、cmux もバックグラウンドの状態だった。cmux のメモリはウィンドウの状態でかなり上下するので、その数字はある時点のスナップショットだと思ってほしい。ペイン内のシェルやエージェントはどちらも同じなので計測に含めず、ターミナル自体のコストだけを見ている。ワークスペース数による lmux の 0.07–0.12 % の差は、実行ごとの誤差の範囲。</sub>
-
-僕がいちばん気にしているのはアイドル時の CPU だ。20 個のエージェントがこっちが読むのを待っているあいだも、じわじわバッテリーを食っていくのはこれだから。
-
-**lmux が向いていない人**
-
-- cmux のアプリ内ブラウザ、SSH ワークスペース、ポートや PR のウィジェット、カスタムコマンドを使っている。または `lmux send` と `lmux new-workspace` だけでは足りないくらいスクリプトを書いている。
-- Linux や Windows が必要。
-- 設定をとことんいじりたい。cmux なら 200 個くらいある。
-
-そういう人は cmux を使えばいい。いいアプリだし、これからも cmux から学ばせてもらうつもりだ。
-
-## コントリビュート
-
-変更はすべて、次のルールに沿っているかを見ている：
-
-- **軽さが最優先。** 得るものより重さのほうが大きい機能は、あったら便利でも入れない。アイドル時の CPU が予算を超える PR は CI で落ちる。
-- **`claude`（と `codex`）は絶対にラップしない。** lmux が見ているのは hooks と、エージェントがもともと書き出しているファイルだけ。なので lmux があってもなくても、エージェントの動きはまったく変わらない。`✎`、`×`、`⌘Z` もセッションを書き換えているわけではなく、動いている `claude` の中で Claude Code 自身の rewind メニューを操作しているだけ。だから何も再起動しない。
-- **静かな UI。** 通知はイベントごとに 1 回（リマインダーはオプション）、インジケーターは行ごとに 1 つ。本当に対応が必要なとき以外、何も点滅しない。
-
-上のルールに合っていれば、typo の修正からモジュール丸ごとまで何でも歓迎。ビルド方法、テスト、スコープのルールは [CONTRIBUTING.md](CONTRIBUTING.md) にまとめてある。新機能を提案するなら、先に issue を立ててもらえると助かる。
+---
 
 ## FAQ
 
-**cmux のフォーク？**
-> 違う。アイデアは同じで、スコープを絞ってゼロから書いたもの。ライセンスは MIT。このリポジトリには cmux のコードは一切入っていない。どう違うかは [lmux と cmux の違い](https://lmux.dev/docs/vs-cmux/) にまとめてある。
+**cmux のフォークですか？**  
+いいえ。`lmux-pittari` は [sooftware/lmux](https://github.com/sooftware/lmux) のフォークであり、Swift + libghostty 製のネイティブアプリです。cmux のコードは含まれていません。
 
-**Ghostty + tmux じゃだめなの？**
-> cmux の前はその組み合わせを使っていたし、いい構成だと思う。ただ、どのエージェントが自分待ちか分かるサイドバーも、取り消せるプロンプトも、再起動しても自動で戻ってくる Claude と Codex のセッションもない。lmux はざっくり言えば、libghostty にこの 3 つを足したものだ。
+**Ghostty + tmux ではだめなのですか？**  
+Ghostty + tmux も素晴らしい環境ですが、各エージェントの状態とタブツリーが見えるサイドバー、開閉式の右 Inspector（サブターミナル・ライブプレビュー・Git Diff・テレメトリ・Ask パネル）、クォータのリセットカウントダウン付きネイティブ HUD フッター、プロンプト巻き戻し、再起動後の自動セッション復元までは揃いません。
 
-**Codex でも使える？**
-> 使える。Codex CLI でも、ステータス、通知、再起動後の再開、Codex 自身のセッションタイトル、History、Markdown 形式でのコピーが使える。編集、削除、送信の取り消しは Claude Code だけ。Codex は lmux の hooks を信頼するか一度だけ聞いてくる（"Trust all and continue"）。信頼するまでは hooks なしで普通に動く。
+**対応している AI エージェントは？他の CLI でも使えますか？**  
+**Claude Code**、**Codex**、**Antigravity (`agy`)** をファーストクラスでサポートしています。他の CLI も OSC 7501 エスケープシーケンス（`printf '\e]7501;state=blocked:app=my-agent\e\\'`、[詳細](docs/agents.md#any-agent-osc-7501)）を出力するだけで状態表示と通知に対応できます。
 
-**他のエージェントは？ Linux は？**
-> CLI なら何でも動く。再開、History、ホバー時のアクションは僕が一日中使っている Claude Code と Codex 向けに作ったものだけど、ステータスと通知はどのエージェントでも使える。Codex と同じように、エスケープシーケンス 1 つ（OSC 7501）で状態を知らせればいい。`my-agent` 自身に `printf '\e]7501;state=blocked:app=my-agent\e\\'` を出力させる形だ（[やり方](docs/agents.md#any-agent-osc-7501)）。Linux と Windows は対応予定なし。lmux は libghostty ベースのネイティブ AppKit アプリなので、移植したらもう別のアプリになる。
+**Linux や Windows には対応していますか？**  
+いいえ。macOS ネイティブの AppKit / SwiftUI と libghostty 上に構築されています。
 
-**裏で外部と通信してない？**
-> していない。lmux はネットワーク通信を一切しない。テレメトリーもクラッシュレポートもないし、アップデートチェックすらしない（それは Homebrew がやる）。ディスクに何を書き込むか、どう消すかは [機能ページ](docs/features.md#what-does-lmux-write-to-disk-and-how-do-i-remove-it) の 1 段落に全部まとめてある。
+**テレメトリや外部通信は行いますか？**  
+いいえ。`lmux-pittari` 本体はネットワーク通信を一切行いません（テレメトリやクラッシュレポートもなし）。フッターの使用量やリセット情報はすべてローカルイベントと公式 CLI 出力から取得しています。明示的に `.md` または `.html` プレビューを開いた場合のみ、そのファイルが参照する外部画像やスクリプトを macOS `WKWebView` が読み込みます。ディスクへの書き込み内容と削除方法は [docs/features.md](docs/features.md#what-does-lmux-write-to-disk-and-how-do-i-remove-it) をご覧ください。
 
-そのほかの質問は [FAQ](https://lmux.dev/docs/faq/) へ。
+---
 
 ## 謝辞
 
-- [@sooftware](https://github.com/sooftware) による [lmux](https://github.com/sooftware/lmux) — このフォークの元となったオリジナルプロジェクト
-- [Ghostty](https://github.com/ghostty-org/ghostty) と libghostty。いちばん大変な部分を引き受けてくれている
-- [cmux](https://github.com/manaflow-ai/cmux)。アイデアもレイアウトもここから借りている
-
+- [sooftware/lmux](https://github.com/sooftware/lmux)（[@sooftware](https://github.com/sooftware)）—— 本フォークの原点であり設計基盤。原作者への敬意を込めて `lmux` の名をそのまま残しています
+- [Ghostty](https://github.com/ghostty-org/ghostty) と libghostty —— 強力なネイティブ・ターミナルエンジン
+- [cmux](https://github.com/manaflow-ai/cmux) —— レイアウトとワークフローの着想源
 
 <p align="center">
-  違うペインに送ってしまったプロンプトを lmux でなかったことにできて助かったなら、スターをもらえるとうれしい。ほかの人も見つけやすくなる。<br><br>
-  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="GitHub で lmux にスターをつける"></a>
+  誤送信したプロンプトを救ったり、日々のマルチエージェント開発が「ぴったり」快適になったら、ぜひ Star で応援してください。<br><br>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="Star lmux-pittari on GitHub"></a>
 </p>
 
-<sub>MIT。cmux、Ghostty、Anthropic、OpenAI とは関係なく、名前は lmux の連携先を説明するためだけに使っている。サードパーティのライセンスは <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a> にあり、lmux.app にも同梱している。</sub>
+<sub>MIT. Not affiliated with cmux, Ghostty, Anthropic, OpenAI, or Google; their names are used only to describe what lmux-pittari works with. Third-party licenses are in <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>, also shipped inside lmux.app.</sub>

@@ -1,15 +1,16 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="lmux" width="240">
+    <img src="assets/logo.svg" alt="lmux-pittari" width="240">
   </picture>
 </p>
 
 <h3 align="center">lmux-pittari — light mux, just right.</h3>
 
 <p align="center">
-  A light, native macOS terminal for living in Claude Code and Codex all day.<br>
-  <em>pittari</em> (ぴったり, "just right" in Japanese) — a fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> with just the right features, no more and no less.
+  A light, native three-pane macOS terminal workbench built for living in Claude Code, Codex, and Antigravity (<code>agy</code>) all day.<br>
+  We keep <strong>lmux</strong> in the name to pay homage to <a href="https://github.com/sooftware">@sooftware</a> and <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>;<br>
+  <em>pittari</em> (ぴったり, "just right" in Japanese) — built on that ultra-light core with only the daily multi-agent features you actually need, no more and no less.
 </p>
 
 <p align="center">
@@ -22,7 +23,7 @@
 </p>
 
 <p align="center">
-  English | <a href="README.ko.md">한국어</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.es.md">Español</a> | <a href="README.de.md">Deutsch</a> | <a href="README.fr.md">Français</a> | <a href="README.it.md">Italiano</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.ru.md">Русский</a> | <a href="README.tr.md">Türkçe</a> | <a href="README.vi.md">Tiếng Việt</a>
+  English | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
 </p>
 
 <p align="center">
@@ -33,181 +34,208 @@
 </p>
 
 <p align="center">
-  macOS 14+, Apple silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
+  macOS 14+, Apple Silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hero/hero-dark.webp">
-    <img src="assets/hero/hero-light.webp" alt="lmux: five workspaces in the sidebar, each in a different state (working, done, needs input, failed, waiting for you); a prompt typed into a split where Claude Code and Codex work side by side" width="900">
-  </picture>
-</p>
+<!-- TODO: Replace with lmux-pittari hero screenshots (High-Key Crystal light / Obsidian Midnight dark) showcasing the three-pane Liquid Glass workbench, left tab tree & notification bar, center terminal + bottom glass command dock & Agent HUD, and right Inspector -->
 
 ---
 
-The other day I was working in the terminal and caught myself wondering:
+## Why lmux-pittari?
 
-*When did terminals get this heavy? And do they really need to be?*
+Modern terminal apps keep getting heavier—packed with full browsers, SSH workspaces, and hundreds of settings. Yet when you spend all day running multiple AI agents in parallel, what you actually need is clear:
 
-Terminal apps these days ship with a browser, SSH workspaces, even PR badges. With that much built in, of course they're heavy. AI has changed a lot about how I work, but to me a terminal is still just text in, text out. Personally, I don't browse the web or open SSH workspaces in it. I'm also a defaults person: I barely touch the settings. The only real difference is that I used to keep one terminal open, and now I'm talking to several agents across a bunch of sessions at once. Meanwhile my terminal kept getting heavier with features I never touched, and the little annoyances added up. So I built **lmux**: just the parts I actually use, plus a few things I'd always wanted.
+- **Low power, zero sluggishness**, staying quiet even with a dozen workspaces open.
+- **At-a-glance visibility into every agent's state, subagent progress, and quota reset countdowns**, without juggling tabs or stitching together third-party scripts.
+- **Effortless review of agent-written docs and Git diffs**, plus a companion terminal you can pop open and tuck away without squeezing your main terminal width.
+- **Safe, smooth command handoffs and file previews**, without interfering with CLI tools you run outside the app.
 
-## Highlights
+[sooftware/lmux](https://github.com/sooftware/lmux) already laid down an extraordinary native Swift + libghostty foundation. We intentionally keep **lmux** in the name (as well as `lmux.app` and the `lmux` CLI) to pay homage to its original author, [@sooftware](https://github.com/sooftware). Adding **pittari (ぴったり)** reflects our goal: staying faithful to that light-first philosophy while filling in the exact workflow pieces needed for daily multi-agent development—just right.
 
-- **Light.**<br>
-  A 25 MB app that idles near 0% CPU, whether you have one workspace open or twenty. It's native Swift on libghostty (with macOS `WKWebView` used only for opt-in `.md` / `.html` preview tabs; a spare WebKit process starts when the open menu pops up, with no page loaded and no network). No Electron, and about ten settings.
+---
 
-- **Quit, update, reboot. It all comes back.**<br>
-  Same workspaces, splits and folders, and every Claude Code or Codex session resumes where it left off. Closed one last week? History (`⇧⌘H`) finds it and brings it back.
+## What's New in lmux-pittari
 
-- **Know which agent needs you.**<br>
-  Status comes straight from Claude Code's hooks and from Codex itself: running, needs you, done or failed. You get a ring on the pane, a badge on the row and one notification per event, and `⇧⌘J` jumps to whoever is waiting. Any other agent can join with one escape sequence. lmux never wraps `claude` or `codex`; it only listens.
+### 1. Right Inspector Sidebar (`⌥⌘B` to toggle anytime)
 
-  <img src="assets/gifs/needs-input.gif" alt="Five workspaces in the sidebar; two agents stop on a permission prompt, their rows get a badge and the pane a ring, and ⇧⌘J jumps to each one" width="700">
+All inspection, preview, prompt confirmation, and companion-shell workflows live in a collapsible right sidebar—open it when you need it, collapse it in one keystroke to give full width back to your center terminal:
 
-- **Take back a prompt.**<br>
-  You hit Enter, see which pane it went to, and think, "oh, fuck." Hover the turn and press `×`, and Claude rewinds to just before it, without restarting, like it never happened. `✎` does the same but hands you the prompt back to fix and resend. (Claude Code only.)
+- **Inspector Terminal (Sidebar Terminal)**<br>
+  Open a dedicated companion shell per workspace right inside the Inspector (starting in the center terminal's current working directory). Instead of splitting your center canvas and wrapping long file paths, collapse the Inspector to restore full width and expand it again later to resume the exact same shell with all output produced while hidden. If a foreground job is still running when you close it, a confirmation prompt protects you from accidental termination.
 
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/gifs/forget-x-dark.webp">
-    <img src="assets/gifs/forget-x-light.webp" alt="Pressing × on a prompt sent by mistake: the prompt and Claude's reply disappear" width="700">
-  </picture>
+- **Dual-Track Live File Preview (Markdown / Mermaid / HTML / Plain Text)**<br>
+  `⌘`-click any previewable file path in the terminal (supporting relative paths, `:line` suffixes like `docs/design.md:12`, and OSC 8 hyperlinks) to open a contextual menu right at your cursor. The first row displays the resolved full path so you know what you're opening, followed by **Live Preview in Right Sidebar**, **Preview in New Tab**, **Open with Default App**, **Reveal in Finder**, and **Copy Path**.
+  - **Markdown**: Renders headings, tables, lists, blockquotes, callouts (`> [!NOTE]`, etc.), relative images, and **offline Mermaid diagrams**. Automatically tracks light/dark appearance; embedded HTML tags are displayed as literal text and never executed.
+  - **HTML**: Loads sibling CSS, images, and external CDN scripts—ideal for inspecting agent-generated reports or prototypes. Cookies and web storage are never persisted and are cleared when closed.
+  - **Plain Text**: Any file macOS recognizes as plain text (`.txt`, `.sh`, `.yaml`, `.json`, `.log`, `.py`, etc.) renders verbatim in monospace with soft wrapping and **never executes**—even executable shell scripts are read-only.
+  - **Live Reload**: Watches the containing directory (handling atomic save-and-rename writes cleanly) so previews refresh automatically as agents edit files while preserving scroll position. Opt-in by design: `WKWebView` is never spun up until you open a preview.
 
-- **Bring your cmux setup.**<br>
-  One click brings over your theme, fonts, shortcuts and even your open workspaces and splits, with their Claude and Codex sessions resumed. It works like a new browser importing your bookmarks from Chrome. If you change your mind, Undo Import puts it all back.
+- **Session Documents**<br>
+  Collects documents associated with the current session in one list—click any entry to jump straight into live preview.
 
-- **Korean input that just works.**<br>
-  I'm a Korean developer, so this one's personal. No dropped or mangled syllables while you type, and Hangul takes up exactly two cells. Japanese and Chinese (Pinyin, Zhuyin) [got the same treatment](https://lmux.dev/docs/korean-input/#chinese-and-japanese-input): the caret shows inside the text you're composing, arrow keys stay with the IME, and `⌃C` is still Ctrl+C. [한국어로 보기 →](https://lmux.dev/docs/ko/)
+- **Changes (Git Diff)**<br>
+  Tracks workspace Git status asynchronously in the background, showing branch line additions/deletions and per-file diff hunks without blocking terminal input.
 
-It also has tabs in every pane, session titles from Claude Code, 26 themes and copy-as-markdown. See **[all features](docs/features.md)** for the rest.
+- **Activity & Telemetry**<br>
+  Shows live tool-call streams, background subagent status/elapsed time/token usage, prompt cache metrics, estimated cost, and detailed quota usage.
+
+- **Inspector Ask Panel**<br>
+  A native SwiftUI confirmation panel driven by the `lmux ask` CLI, with zero-token local session context enrichment.
+
+<!-- TODO: Add Right Inspector screenshots/GIFs (live preview + Mermaid, collapsible Inspector Terminal, Git Diff, and Activity trace) -->
+
+---
+
+### 2. Bottom Glass Command Dock & Native Agent HUD Footer
+
+- **Native Agent HUD Footer (Built-in Claude Code & Codex Usage & Reset Countdowns)**<br>
+  Grouped glass capsules along the bottom edge display the active terminal tab's **status, elapsed time, model name, running subagent count, Context Window usage, and Git branch summary**, with native usage and reset tracking:
+  - **Claude Code**: Reads official telemetry through a transparent Status Line Bridge (preserving your existing Claude HUD / status line configuration and output) to display **official Context usage, 5-hour and weekly (7-day) quota percentages, and live reset countdowns**. Expired windows automatically show a waiting-for-update state and refresh on the next valid report.
+  - **Codex**: Natively reads local rollouts and account rate limits to display **weekly quota percentages and reset countdowns**, accurately scoped by quota group.
+  - **Event-Driven, Zero Polling**: Updates only when events arrive; countdowns and elapsed timers tick on the display clock without spawning background processes, re-reading files, or making network requests. On narrow windows, secondary capsules fold gracefully while keeping status, model, and quota countdowns visible.
+  - Click any metric in the footer to open and jump directly to the matching tab in the Right Inspector.
+
+- **Session Command Dock (Centered Three-Icon Glass Capsule)**<br>
+  Floating cleanly below the center terminal with three one-click actions:
+  - **Command Handoff**: Parses suggested commands from Claude Code replies (`lmux-command` fenced blocks and `## Beat Handoff` `next:` directives) and safely inserts them into an empty shell draft—or copies them—without executing automatically.
+  - **Inspector Terminal Shortcut**: Toggles directly to the Right Inspector's Terminal tab while preserving your workspace shell.
+  - **Session Documents Shortcut**: Opens the Right Inspector's Documents tab for instant file preview.
+
+<!-- TODO: Add screenshots/GIFs of the bottom Agent HUD footer and three-icon Session Command Dock -->
+
+---
+
+### 3. Apple Liquid Glass Three-Pane Workbench & Left Sidebar
+
+- **Dual-Theme Apple Liquid Glass Design System**<br>
+  Ships with **High-Key Crystal** (light) and **Obsidian Midnight** (dark) glass themes, paired with a centered titlebar capsule (status indicator, workspace name, Git branch, and directory path). Resizing sidebars, panes, or the notification bar automatically engages drag-degradation to keep motion silky smooth, while respecting macOS **Reduce Transparency** and **Reduce Motion**.
+
+- **Sidebar Tab Tree**<br>
+  Workspaces appear as rounded glass cards with status filters and a disclosure arrow—expand any workspace to inspect every tab's type (terminal or preview), title, and individual agent status, click to switch or close, and drag workspaces to reorder with their tab tree intact.
+
+- **Sidebar Notification Bar**<br>
+  A persistent, vertically resizable notification bar pinned to the bottom of the sidebar displays recent alerts as glass cards (task name, workspace, and message summary) and highlights the latest notification from the focused tab.
+
+---
+
+### 4. First-Class Multi-Agent Support (Claude Code / Codex / Antigravity)
+
+- **Antigravity (`agy` CLI) First-Class Integration**<br>
+  Joins Claude Code and Codex with full lifecycle hooks, sidebar and footer status tracking, needs-input notifications, and automatic session resume on relaunch (`agy --resume`), while cleanly coexisting with any custom hooks already in `~/.gemini/config/hooks.json`.
+
+- **Richer Agent State Tracking**<br>
+  Subscribes to Claude Code compaction events—displaying `Compacting` while `/compact` runs and restoring the prior state afterward—and keeps tabs in the working state while background subagents are still running.
+
+- **Session-Scoped Hooks**<br>
+  Scopes hooks strictly to `lmux-pittari` terminal tabs so agents you run in external terminals or IDEs are never affected, with automatic migration from legacy global hooks.
+
+---
+
+## Inherited from lmux
+
+- **Light & Native**: Built in Swift on libghostty with zero Electron. Hidden, minimized, or occluded windows stop drawing and release GPU memory; CI enforces strict idle and busy CPU budgets.
+- **Quit, Update, Reboot—It All Comes Back**: Restores workspaces, splits, folders, and active Claude Code, Codex, and Antigravity sessions automatically. Closed one last week? Hit `⇧⌘H` for History.
+- **Never Wraps Your CLI**: Listens strictly through hooks and OSC 7501 without altering `claude`, `codex`, or `agy`. Press `⇧⌘J` to jump straight to whichever agent needs you.
+- **Take Back a Prompt (Claude Code)**: Hover any turn and click `×` to rewind, `✎` to edit and resend, or hit `⌘Z` while the toast is visible—no session restart required.
+- **One-Click cmux Import**: Brings over your theme, fonts, keybindings, and open workspaces/sessions, with full Undo Import support.
+- **Rock-Solid CJK / IME Support**: Proper inline composition caret, wide-character alignment, arrow-key handling, and working `⌃C` for Traditional/Simplified Chinese (Zhuyin, Pinyin), Japanese, and Korean input.
+
+See **[all features](docs/features.md)** for the full breakdown.
+
+---
 
 ## Installation
 
-### Download
+### Download (macOS 14+, Apple Silicon)
 
-<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
-    <img src="assets/download-macos.svg" alt="Download app for macOS" width="146" height="60">
-  </picture>
-</a>
+Download the latest `lmux-arm64.dmg` (or `.zip`) from [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases), open it, and drag `lmux.app` into `Applications`.
 
-Open the .dmg and drag lmux.app to Applications. The zip and older versions are on [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases).
+### Build from Source
 
-### Homebrew (upstream lmux)
+See [App/README.md](App/README.md).
 
-```sh
-brew install --cask sooftware/tap/lmux
-```
+---
 
-macOS 14+ on Apple silicon. To build **lmux-pittari** from source, see [App/README.md](App/README.md).
+## Everyday Usage & Shortcuts
 
-Docs: [lmux.dev/docs](https://lmux.dev/docs/)
+On first launch, `lmux-pittari` offers to import your cmux setup if detected, then walks you through installing hooks for Claude Code, Codex, and Antigravity—showing the exact config diff before touching any file.
 
-## Usage
+Every default shortcut can be overridden via `keybind` in your Ghostty config:
 
-**First launch.** If you're coming from cmux, lmux offers to bring over your setup and your open workspaces. Then it offers to install a few Claude Code hooks and shows you the exact diff to your `settings.json` before touching anything. Say yes to both, run `claude` in any pane, and the sidebar starts telling you which agent is running, which is done, and which one is waiting for you.
+| To do this | Press / Action |
+|---|---|
+| New workspace | `⌘N` |
+| Split right / down | `⌘D` / `⇧⌘D` |
+| Close tab / close workspace | `⌘W` / `⇧⌘W`, or `×` on a hovered row |
+| New tab in pane | `⌘T` |
+| Switch tab | `⇧⌘[` / `⇧⌘]`, `⌃1`–`⌃8`, `⌃9` for last |
+| Switch workspace | `⌘1`–`⌘8`, `⌘9` for last, `⌃⌘[` / `⌃⌘]` |
+| Expand workspace tab tree | Click the disclosure arrow on a sidebar row |
+| Reorder workspaces | Drag a sidebar row |
+| Move focus between panes | `⌘[` / `⌘]` |
+| Zoom focused pane | `⇧⌘↩` |
+| Toggle left sidebar | `⌘B` or `⌃⌘S` |
+| Toggle Right Inspector | `⌥⌘B` |
+| Preview file in terminal (`.md` / `.html` / plain text) | `⌘`-click path → Right Sidebar or New Tab preview |
+| Open bottom glass dock (Handoff / Inspector Terminal / Docs) | Click the centered three-icon glass capsule |
+| Jump to the agent that needs you | `⇧⌘J` |
+| Latest unread / recent notifications | `⇧⌘U`, click the bell, or drag up the sidebar notification bar |
+| Reset a row's status manually | Right-click row → **Clear Status** |
+| Search past sessions (History) | `⇧⌘H` |
+| Copy / edit & resend / remove a turn | Hover turn → `⧉` / `✎` / `×` |
+| Copy last reply as Markdown | `⌥⌘C` |
+| Undo the prompt you just sent | `⌘Z` while the toast is up |
+| Find in scrollback | `⌘F` |
+| Settings (theme, font, hooks, etc.) | `⌘,` |
 
-**Codex too.** If the Codex CLI is installed, lmux offers to install Codex hooks next, the same way (this time the diff is against `~/.codex/hooks.json`). Codex asks once to trust new hooks the next time it starts. Choose **Trust all and continue**.
+---
 
-**Every day.** These are the defaults; a `keybind` in your Ghostty config overrides them, and the menus show whatever is bound.
+## Benchmarks
 
-| to do this                                    | press                                            |
-|-----------------------------------------------|--------------------------------------------------|
-| new workspace                                 | `⌘N`                                             |
-| split right / down                            | `⌘D` / `⇧⌘D`                                     |
-| close a tab / a workspace                     | `⌘W` / `⇧⌘W`, or `×` on a hovered row            |
-| new tab in the pane                           | `⌘T`                                             |
-| switch tab                                    | `⇧⌘[` / `⇧⌘]`, `⌃1`–`⌃8`, `⌃9` for the last      |
-| switch workspace                              | `⌘1`–`⌘8`, `⌘9` for the last, `⌃⌘[` / `⌃⌘]`     |
-| reorder workspaces                            | drag a row                                       |
-| move between panes                            | `⌘[` / `⌘]`                                      |
-| zoom the focused pane (hide the rest)         | `⇧⌘↩`                                            |
-| jump to the agent that needs you              | `⇧⌘J`                                            |
-| latest unread / recent notifications          | `⇧⌘U` / click the bell                           |
-| reset a row's status by hand                  | right-click it, then **Clear Status**            |
-| search past sessions                          | `⇧⌘H`                                            |
-| copy / edit & resend / remove a turn          | hover it, then `⧉` / `✎` / `×`                   |
-| copy the last reply as markdown               | `⌥⌘C`                                            |
-| undo the prompt you just sent                 | `⌘Z` while the "Sent to …" toast is up          |
-| find in scrollback                            | `⌘F`                                             |
-| toggle the sidebar                            | `⌃⌘S`                                            |
-| theme, font and the rest                      | `⌘,`                                             |
+> Benchmarks will follow the methodology in [scripts/BENCH.md](scripts/BENCH.md) and will be re-measured on `lmux-pittari` once all feature branches are consolidated.
 
-Short GIFs of the agent ring, History, taking a turn back and Korean input are in [the tour](docs/tour.md).
-
-## lmux vs cmux
-
-Both apps on the same Mac, opened with 1, 10 and 20 workspaces (2 live shells each) and left idle. Lower is better. lmux lets go of its GPU memory when it's not the app you're looking at, so it's measured twice, in front and in the background behind another app. See the [methodology](scripts/BENCH.md).
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/bench-scaling-dark.svg">
-    <img src="assets/bench-scaling.svg" alt="Memory and idle CPU at 1, 10 and 20 workspaces: lmux in front 182, 207 and 235 MB at 0.1% CPU; lmux in the background 45, 71 and 99 MB at 0.0% CPU; cmux 0.65.2 398, 548 and 661 MB at 7.2, 7.4 and 8.1% CPU" width="760">
-  </picture>
-</p>
-
-|                          | cmux 0.65.2 | lmux, in front | lmux, in the background |
-|--------------------------|------------:|---------------:|------------------------:|
-| App size                 | 242 MB      | **25 MB**      | **25 MB**               |
-| Memory, 1 workspace      | 398 MB      | **182 MB**     | **45 MB**               |
-| Memory, 10 workspaces    | 548 MB      | **207 MB**     | **71 MB**               |
-| Memory, 20 workspaces    | 661 MB      | **235 MB**     | **99 MB**               |
-| Idle CPU, 1 workspace    | 7.16 %      | **0.07 %**     | **0.00 %**              |
-| Idle CPU, 10 workspaces  | 7.39 %      | **0.12 %**     | **0.00 %**              |
-| Idle CPU, 20 workspaces  | 8.10 %      | **0.10 %**     | **0.00 %**              |
-| Settings                 | ~200        | **~10**        | **~10**                 |
-
-<sub>M4 Pro, macOS 26.6.2, lmux 0.0.102 vs cmux 0.65.2. 2 panes per workspace, every shell live, 5 interleaved runs, medians. Memory is the physical footprint of all app processes; app size is the Apple-silicon `.app` on disk. The screen was locked during the run, so cmux was in the background too. Its memory moves a lot with window state, so treat its numbers as a single snapshot. The shells and agents inside the panes are the same on both sides and aren't counted; this is the terminal's own cost. lmux's 0.07–0.12 % spread across workspace counts is within run-to-run noise.</sub>
-
-Idle CPU is the number I care about most, because it's what drains your battery while twenty agents sit there waiting for you to read what they wrote.
-
-**Why not lmux?**
-
-- You use cmux's in-app browser, SSH workspaces, ports and PR widgets, custom commands, or more scripting than `lmux send` and `lmux new-workspace` give you.
-- You need Linux or Windows.
-- You want the knobs. cmux has about two hundred of them.
-
-Then use cmux. It's great, and I'll keep learning from it.
+---
 
 ## Contributing
 
-Every change gets checked against these rules:
+Every change is checked against these principles:
 
-- **Light first.** A feature that mostly adds weight gets cut, even if it's nice to have. CI fails any PR that pushes idle CPU over budget.
-- **Never wrap `claude`** (or `codex`). lmux listens through hooks and the files the agents already write, so they work exactly the same with or without it. Even `✎`, `×` and `⌘Z` don't edit a session: they drive Claude Code's own rewind menu in the running `claude`, so nothing restarts.
-- **Calm UI.** You get one notification per event (plus an optional reminder) and one indicator per row, and nothing blinks unless something actually needs you.
+- **Light first**: Features that add weight without daily value get cut; CI fails any PR that exceeds idle CPU budgets.
+- **Never wrap agent CLIs**: Integrations rely strictly on hooks, status line bridges, and files agents already write—never altering `claude`, `codex`, or `agy`.
+- **Calm UI**: One notification per event, no unnecessary blinking unless something genuinely needs your attention.
 
-Anything from typo fixes to whole modules is welcome, as long as it fits the rules above. See [CONTRIBUTING.md](CONTRIBUTING.md) for the build, the tests and the scope rule. For a new feature, open an issue first.
+Pull requests from typo fixes to full modules are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test instructions, and open an issue first before proposing a major feature.
+
+---
 
 ## FAQ
 
-**Is this a cmux fork?**
-> No. It's the same idea with a smaller scope, written from scratch and MIT licensed. There's no cmux code in this repo. Here's [how lmux and cmux differ](https://lmux.dev/docs/vs-cmux/).
+**Is this a cmux fork?**  
+No. `lmux-pittari` is a fork of [sooftware/lmux](https://github.com/sooftware/lmux), built natively in Swift on libghostty with no cmux code.
 
-**Why not Ghostty and tmux?**
-> That's what I used before cmux, and it's a fine setup. But it can't give you a sidebar that knows which agent is waiting on you, a prompt you can take back, or Claude and Codex sessions that resume by themselves after a relaunch. lmux is basically libghostty plus those three things.
+**Why not Ghostty + tmux?**  
+Ghostty + tmux is a great setup, but it doesn't give you a sidebar with live agent status and tab trees, a collapsible Right Inspector (companion terminal, live file preview, Git diff, telemetry, Ask panel), a native footer HUD with quota reset countdowns, prompt rewind, or automatic session resume across restarts.
 
-**Does it work with Codex?**
-> Yes. The Codex CLI gets status, notifications, resume on restart, its own session titles, History and copy as markdown. Edit, remove and undo send are Claude Code only. Codex asks once to trust lmux's hooks ("Trust all and continue"); until you do, it runs without them.
+**Which AI agents are supported? What about other CLIs?**  
+**Claude Code**, **Codex**, and **Antigravity (`agy`)** are first-class citizens. Any other CLI can report status and trigger notifications with a single escape sequence (OSC 7501): `printf '\e]7501;state=blocked:app=my-agent\e\\'` ([details](docs/agents.md#any-agent-osc-7501)).
 
-**Other agents? Linux?**
-> Any CLI runs in it. Resume, History and the hover actions are built for Claude Code and Codex, the two I live in, but any agent gets status and notifications by reporting its state the way Codex does, with one escape sequence (OSC 7501): `printf '\e]7501;state=blocked:app=my-agent\e\\'`, printed by `my-agent` itself ([how](docs/agents.md#any-agent-osc-7501)). Linux and Windows, no. lmux is native AppKit on libghostty, and a port would be a different app.
+**Linux or Windows?**  
+No. `lmux-pittari` is built natively on macOS AppKit / SwiftUI and libghostty.
 
-**Does it phone home?**
-> No. lmux itself makes no network calls—no telemetry, no crash reports, not even an update check (Homebrew does that). Only when you open a preview tab does macOS `WKWebView` load remote scripts or images referenced by that HTML or Markdown file. Everything it writes to disk, and how to remove it, is listed in [one paragraph on the features page](docs/features.md#what-does-lmux-write-to-disk-and-how-do-i-remove-it).
+**Does it phone home?**  
+No. `lmux-pittari` itself makes no network calls—no telemetry, no crash reports. Footer usage and reset info come strictly from local events and official CLI outputs. Only when you explicitly open a `.md` or `.html` preview does macOS `WKWebView` load remote images or scripts referenced by that file. See [docs/features.md](docs/features.md#what-does-lmux-write-to-disk-and-how-do-i-remove-it) for everything written to disk and how to remove it.
 
-More questions: [FAQ](https://lmux.dev/docs/faq/)
+---
 
 ## Acknowledgements
 
-- [lmux](https://github.com/sooftware/lmux) by [@sooftware](https://github.com/sooftware), the original project this fork is built on and pays homage to
-- [Ghostty](https://github.com/ghostty-org/ghostty) and libghostty, for doing the hard part
-- [cmux](https://github.com/manaflow-ai/cmux), for the idea and the layout this borrows
-
+- [sooftware/lmux](https://github.com/sooftware/lmux) by [@sooftware](https://github.com/sooftware) — the original project and foundation this fork is built on; we keep `lmux` in the name to pay homage to its creator
+- [Ghostty](https://github.com/ghostty-org/ghostty) and libghostty — for the rock-solid native terminal engine
+- [cmux](https://github.com/manaflow-ai/cmux) — for the original workflow and layout inspiration
 
 <p align="center">
-  If lmux-pittari ever let you take back a prompt you sent to the wrong pane, a star helps other people find the project.<br><br>
+  If lmux-pittari ever saved you from a misplaced prompt or made multi-agent work feel just right, a star helps others find the project.<br><br>
   <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="Star lmux-pittari on GitHub"></a>
 </p>
 
-<sub>MIT. Not affiliated with cmux, Ghostty, Anthropic or OpenAI; their names are used only to describe what lmux works with. Third-party licenses are in <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>, also shipped inside lmux.app.</sub>
+<sub>MIT. Not affiliated with cmux, Ghostty, Anthropic, OpenAI, or Google; their names are used only to describe what lmux-pittari works with. Third-party licenses are in <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>, also shipped inside lmux.app.</sub>
