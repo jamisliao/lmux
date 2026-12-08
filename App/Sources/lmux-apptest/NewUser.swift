@@ -86,7 +86,7 @@ private func runSessionHooks(_ mode: String, env: [String: String]) async -> Int
     let c = makeController()
     if mode == "startup" {
         await checkClaudeHooksPreview(r, c, env: env)
-        checkClaudeMigrationState(r, c, env: env)
+        checkClaudeMigrationState(r, c)
         await checkClaudeHooksOnboarding(r, c)
         r.section = "session hooks"
     }
@@ -324,16 +324,13 @@ private func runScopedClaudeE2E(_ env: [String: String]) async -> Int32 {
 }
 
 @MainActor
-private func checkClaudeMigrationState(_ r: Report, _ c: LmuxController, env: [String: String]) {
+private func checkClaudeMigrationState(_ r: Report, _ c: LmuxController) {
     r.section = "Claude hooks in Settings"
-    guard let homePath = env["LMUX_APPTEST_HOOKS_HOME"] else {
-        r.check("the migration fixture supplies an isolated home", false)
-        return
-    }
-    let rc = URL(fileURLWithPath: homePath).appendingPathComponent(".zshrc")
     let settings = c.paths.stateDir.appendingPathComponent("migration-status.json")
     let first = "/Applications/lmux.app/lmux-hook"
     do {
+        let shell = try HooksSetup.claudeShellContext()
+        let rc = shell.home.appendingPathComponent(".zshrc")
         let before = try Data(contentsOf: rc)
         defer { try? before.write(to: rc, options: .atomic) }
         let legacy = try HookInstaller.install(into: "{}", hookPath: first)
@@ -342,8 +339,9 @@ private func checkClaudeMigrationState(_ r: Report, _ c: LmuxController, env: [S
         settingsModel.refreshHooks(claudeSettingsPath: settings.path)
         r.check("Settings offers migration when only legacy hooks are installed",
                 !settingsModel.hooksInstalled && settingsModel.claudeHooksDetail.contains("Migrate"))
-        let changes = try ShellStartupInstaller.planMigration(home: rc.deletingLastPathComponent(), loginShell: "/bin/zsh",
-                                                               settingsPath: settings.path, pristineDirectory: nil)
+        let changes = try ShellStartupInstaller.planMigration(home: shell.home, loginShell: "/bin/zsh",
+                                                              settingsPath: settings.path, pristineDirectory: nil,
+                                                              environment: shell.environment)
         if let change = changes.first, change.path == rc.path {
             try HookInstaller.apply(change, pristineDirectory: nil)
         }
@@ -527,10 +525,6 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
     func alertText(_ view: NSView) -> [String] {
         if let field = view as? NSTextField { return [field.stringValue] }
         return view.subviews.flatMap(alertText)
-    }
-    func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
-        let current = (view as? T).map { [$0] } ?? []
-        return current + view.subviews.flatMap { descendants(type, in: $0) }
     }
     func verifyPendingMigration() async -> Bool {
         guard let pending = c.pendingClaudeMigration, let pane = c.pane(id: pending.paneID),

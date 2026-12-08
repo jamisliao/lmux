@@ -1,0 +1,9 @@
+name: preview-liquid-glass
+created: 2026-11-17
+phase: archive
+verification: { status: passed, critical: 0, warning: 0, date: 2026-12-08, sha: 58dd245, mode: incremental, round: 19 }
+pipeline:
+  proposal: { status: done }
+  gherkin: { status: done }
+  design: { status: done }
+  tasks: { status: done }

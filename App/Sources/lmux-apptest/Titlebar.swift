@@ -20,7 +20,8 @@ func runTitlebar() async -> Int32 {
     func offScreen() -> Bool { !NSScreen.screens.contains { $0.frame.intersects(w.frame) } }
     r.check("titled window, on no display, never key, app never active",
             w.styleMask.contains(.titled) && offScreen() && !w.isKeyWindow && !NSApp.isActive, "\(w.frame)")
-    r.check("the headless main window is excluded from Mission Control", w.collectionBehavior.contains(.transient))
+    r.check("offscreen window is hidden in Mission Control and excluded from window cycling",
+            w.collectionBehavior.contains([.transient, .ignoresCycle]), "\(w.collectionBehavior.rawValue)")
     guard let host = root.titlebarHost else {
         r.check("the window has a titlebar view for the buttons", false)
         return finish(r, c)
@@ -52,7 +53,12 @@ func runTitlebar() async -> Int32 {
     // + (mouse)
     let n0 = c.model.workspaces.count
     await click(root.cluster, at: point(2))
-    _ = await waitFor(2) { c.model.workspaces.count == n0 + 1 }
+    if !(await waitFor(2) { c.model.workspaces.count != n0 }) {
+        // The first synthetic press can land before the offscreen SwiftUI view
+        // handles input. Retry only while the model still has its original count.
+        await click(root.cluster, at: point(2))
+        _ = await waitFor(2) { c.model.workspaces.count != n0 }
+    }
     r.check("+ (clicked) adds a workspace and selects it",
             c.model.workspaces.count == n0 + 1 && c.model.selected === c.model.workspaces.last, "\(c.model.workspaces.count)")
     if let p = c.model.selected?.panes.first {

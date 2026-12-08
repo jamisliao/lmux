@@ -1,7 +1,6 @@
 // lmux design tokens. Single source of truth for chrome colors, type, spacing and motion.
-// Documented in design/TOKENS.md. No dependencies; compiles standalone:
-//   swiftc -typecheck design/Tokens.swift
-// Lives in the app's LmuxTokens module (App/Sources/LmuxTokens); design/Tokens.swift is a symlink.
+// Compiled directly inside the LmuxTokens target (App/Sources/LmuxTokens/Tokens.swift):
+//   swiftc -typecheck App/Sources/LmuxTokens/Tokens.swift
 //
 // Nord palette by Arctic Ice Studio & Sven Greb (MIT), https://www.nordtheme.com
 // Values marked "derived" are Nord hues darkened/lightened to pass WCAG AA on lmux surfaces.
@@ -37,7 +36,7 @@ public enum LmuxTokens {
 
     /// A light/dark pair. Use `.nsColor` in AppKit and `.color` in SwiftUI;
     /// both resolve against the view's effective appearance at draw time.
-    public struct DynamicColor: Sendable {
+    public struct DynamicColor: Sendable, Equatable {
         public let light: UInt32
         public let dark: UInt32
         public let lightAlpha: CGFloat
@@ -110,13 +109,12 @@ public enum LmuxTokens {
         // Surfaces
         /// Terminal + titlebar over the content column. Matches the Ghostty "Nord Light" / "Nord" backgrounds.
         public static let windowBackground = DynamicColor(light: Nord.nord5, dark: Nord.nord0)
-        /// Sidebar + titlebar over the sidebar column. Light: paper (nord6). Dark: one step below nord0 (derived).
+        /// Sidebar + titlebar over the sidebar column.
         /// Polish: now the OPAQUE fallback only (Reduce Transparency, inactive-window snapshots, tests).
-        public static let sidebarBackground = DynamicColor(light: Nord.nord6, dark: 0x292E39)
-        /// Polish: drawn over an NSVisualEffectView (.sidebar, .behindWindow, state .followsWindowActiveState)
-        /// that spans the full sidebar height including the titlebar. Keeps the sidebar Nord while
-        /// letting the desktop through a little. Raise alpha (max 0.92) if textTertiary measures < 4.5:1.
-        public static let sidebarTint = DynamicColor(light: Nord.nord6, dark: 0x292E39, lightAlpha: 0.80, darkAlpha: 0.84)
+        public static let sidebarBackground = DynamicColor(light: 0xF3F5F9, dark: 0x141822)
+        /// Translucent sidebar glass tint drawn over NSVisualEffectView (.sidebar, .behindWindow).
+        /// Tuned so native macOS vibrancy shines through while matching High-Key Crystal (light) and Obsidian Midnight (dark).
+        public static let sidebarTint = DynamicColor(light: 0xFFFFFF, dark: 0x141822, lightAlpha: 0.34, darkAlpha: 0.48)
         /// Toasts, the History search field. Light: derived, a hair above nord6.
         public static let elevatedBackground = DynamicColor(light: 0xF5F7FA, dark: Nord.nord1)
         /// Hairlines: sidebar edge, pane split, content header bottom, History panel top.
@@ -125,6 +123,61 @@ public enum LmuxTokens {
         public static let separator = DynamicColor(light: Nord.nord0, dark: 0x000000, lightAlpha: 0.10, darkAlpha: 0.32)
         /// Field and popover outlines. Polish: hairline-weight, used at 0.5–1px only.
         public static let border = DynamicColor(light: Nord.nord0, dark: Nord.nord6, lightAlpha: 0.14, darkAlpha: 0.10)
+        /// Liquid Glass top 1pt specular edge on the sidebar, titlebar, inspector, and footer.
+        public static let specularHighlight = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.92, darkAlpha: 0.30)
+        /// Subtle translucent border on selected workspace pills, highlighted notification cards, and the History search field.
+        public static let glassBorder = DynamicColor(light: Nord.nord0, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.12)
+        public static let glassHighlightBorder = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.80, darkAlpha: 0.18)
+        /// Center capsule indicator on the notification bar's resize handle (idle vs hover/dragging).
+        public static let dragHandlePill = DynamicColor(light: Nord.nord0, dark: Nord.nord6, lightAlpha: 0.22, darkAlpha: 0.24)
+        public static let dragHandlePillActive = DynamicColor(light: 0x46658E, dark: Nord.nord8, lightAlpha: 0.70, darkAlpha: 0.75)
+
+        // Liquid Glass Surfaces & Chrome
+        public static let canvasBackdrop = DynamicColor(light: 0xEFF4FB, dark: 0x10141C)
+        public static let canvasTint = DynamicColor(light: 0xEFF4FB, dark: 0x111927, lightAlpha: 0.90, darkAlpha: 0.62)
+        public static let terminalEdge = DynamicColor(light: Nord.nord0, dark: 0x99BAEE, lightAlpha: 0.12, darkAlpha: 0.22)
+        public static let terminalTopHighlight = DynamicColor(light: 0xFFFFFF, dark: 0xD2E8FF, lightAlpha: 0.85, darkAlpha: 0.36)
+        public static let titlebarBackground = DynamicColor(light: 0xFFFFFF, dark: 0x131B29, lightAlpha: 0.38, darkAlpha: 0.56)
+        public static let rightSidebarTint = DynamicColor(light: 0xFFFFFF, dark: 0x121926, lightAlpha: 0.34, darkAlpha: 0.50)
+        public static let footerBackground = DynamicColor(light: 0xFFFFFF, dark: 0x121620, lightAlpha: 0.40, darkAlpha: 0.50)
+        public static let glassCard = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.36, darkAlpha: 0.05)
+        public static let chromeChipFill = DynamicColor(light: 0xFFFFFF, dark: 0x263854, lightAlpha: 0.48, darkAlpha: 0.42)
+        public static let chromeChipHighlight = DynamicColor(light: 0xFFFFFF, dark: 0xCBE2FF, lightAlpha: 0.80, darkAlpha: 0.28)
+
+        // Session Command Dock
+        public static let commandDockGlassTint = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.02, darkAlpha: 0.0)
+        public static let commandDockTint = DynamicColor(light: 0xF7FAFF, dark: 0x162233, lightAlpha: 0.28, darkAlpha: 0.16)
+        public static let commandDockOpaque = DynamicColor(light: 0xEFF4FB, dark: 0x263750)
+        public static let commandDockBorder = DynamicColor(light: 0x46658E, dark: 0xFFFFFF, lightAlpha: 0.26, darkAlpha: 0.24)
+        public static let commandDockTopRim = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.92, darkAlpha: 0.58)
+        public static let commandDockIcon = DynamicColor(light: Nord.nord0, dark: 0xE8F1FC)
+        public static let commandDockIconPressed = DynamicColor(light: 0x2E4B70, dark: 0xFFFFFF)
+        public static let commandDockButtonHover = DynamicColor(light: 0x46658E, dark: 0xC0DAFF, lightAlpha: 0.12, darkAlpha: 0.13)
+        public static let commandDockButtonActive = DynamicColor(light: 0x46658E, dark: 0xC0DAFF, lightAlpha: 0.20, darkAlpha: 0.22)
+        public static let commandDockButtonPressed = DynamicColor(light: 0x46658E, dark: 0xB5D4FF, lightAlpha: 0.16, darkAlpha: 0.13)
+        public static let commandDockBadgeDot = DynamicColor(light: 0x37628A, dark: 0xA6DDFF)
+        public static let glassCardHover = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.54, darkAlpha: 0.09)
+        public static let glassCardSelected = DynamicColor(light: 0xFFFFFF, dark: 0x8DB7F0, lightAlpha: 0.75, darkAlpha: 0.16)
+        public static let glassSurfaceRecessed = DynamicColor(light: 0xFFFFFF, dark: 0x0B0E14, lightAlpha: 0.48, darkAlpha: 0.90)
+        public static let activePaneRing = DynamicColor(light: 0x0A84FF, dark: 0x0A84FF)
+        /// Amber ring drawn over an unfocused pane that needs user input (distinct from blue `activePaneRing`).
+        public static let needsInputRing = DynamicColor(light: 0xB45309, dark: 0xFF9F0A)
+
+        // Status Pills and Text (WCAG AA >= 4.5:1)
+        public static let statusRunningPill = DynamicColor(light: 0x007AFF, dark: 0x0A84FF, lightAlpha: 0.12, darkAlpha: 0.14)
+        public static let statusRunningText = DynamicColor(light: 0x00479E, dark: 0x94D0FF)
+        public static let statusNeedsInputPill = DynamicColor(light: 0xFF9500, dark: 0xFF9F0A, lightAlpha: 0.14, darkAlpha: 0.14)
+        public static let statusNeedsInputText = DynamicColor(light: 0x6E3B00, dark: 0xFFE58F)
+        public static let statusDonePill = DynamicColor(light: 0x34C759, dark: 0x30D158, lightAlpha: 0.14, darkAlpha: 0.14)
+        public static let statusDoneText = DynamicColor(light: 0x126E2E, dark: 0xA3F3B7)
+        public static let statusIdlePill = DynamicColor(light: 0x8E8E93, dark: 0x8E8E93, lightAlpha: 0.12, darkAlpha: 0.14)
+        public static let statusIdleText = DynamicColor(light: 0x48484A, dark: 0xD1D1D6)
+
+        // Diff Highlighting (WCAG AA >= 4.5:1)
+        public static let diffAddedBg = DynamicColor(light: 0x34C759, dark: 0x30D158, lightAlpha: 0.14, darkAlpha: 0.16)
+        public static let diffAddedFg = DynamicColor(light: 0x126E2E, dark: 0x88EEA4)
+        public static let diffRemovedBg = DynamicColor(light: 0xFF3B30, dark: 0xFF453A, lightAlpha: 0.14, darkAlpha: 0.16)
+        public static let diffRemovedFg = DynamicColor(light: 0x9E1B15, dark: 0xFF857E)
 
         // Sidebar rows
         /// Polish: hover and selection are neutral tints of the text color (Linear/Finder style).
@@ -275,8 +328,8 @@ public enum LmuxTokens {
     public enum Radius {
         public static let badge: CGFloat = 999      // capsule
         public static let accentBar: CGFloat = 1.5
-        public static let control: CGFloat = 6      // icon buttons, hover action buttons
-        public static let row: CGFloat = 8          // sidebar row pill, History rows
+        public static let control: CGFloat = 8      // icon buttons, hover action buttons
+        public static let row: CGFloat = 10         // sidebar row pill, History rows, cards
         public static let field: CGFloat = 8        // History footer / search field
         public static let pane: CGFloat = 8         // ring corner (inner panes are square; ring is drawn inset)
         public static let accentChip: CGFloat = 2.5 // workspace color chip (8x8)
@@ -290,21 +343,22 @@ public enum LmuxTokens {
     // MARK: - Layout
 
     public enum Layout {
-        /// Polish: 40 so the strip's midline (20) matches the traffic lights' center on macOS 26.
-        /// Still center the cluster on the close button's measured midY at runtime (see POLISH.md 1).
-        public static let titlebarHeight: CGFloat = 40
+        /// Unified 44pt Glass Titlebar
+        public static let titlebarHeight: CGFloat = 44
         /// Traffic lights occupy x 0..<trafficLightsInset; never place content there (full screen hides
         /// them until the pointer reveals the titlebar: the titlebar buttons use that space meanwhile).
         public static let trafficLightsInset: CGFloat = 78
 
-        public static let sidebarWidthDefault: CGFloat = 248
+        public static let sidebarWidthDefault: CGFloat = 260
         public static let sidebarWidthMin: CGFloat = 180
-        public static let sidebarWidthMax: CGFloat = 360
+        public static let sidebarWidthMax: CGFloat = 400
 
         /// Horizontal inset of the row pill from the sidebar edges.
         public static let rowInsetX: CGFloat = 8
         /// Padding inside the row pill.
         public static let rowPaddingX: CGFloat = 8
+        /// Leading padding inside a workspace row pill so the tab disclosure chevron sits inside the pill without overlapping its border or AccentStripe.
+        public static let workspaceRowLeadingPadding: CGFloat = 20
         public static let rowPaddingY: CGFloat = 9
         /// Polish: rows are 1 or 2 lines. 9 + 16 + 9 = 34; 9 + 16 + 3 + 15 + 9 = 52.
         public static let workspaceRowHeightSingle: CGFloat = 34
@@ -320,7 +374,7 @@ public enum LmuxTokens {
         /// Sidebar 的 Tab 子列（beat: sidebar-tab-tree.feature）：列高、標題相對 workspace 列內容的縮排，
         /// 以及展開箭頭的點擊範圍（箭頭本身 8pt）。
         public static let tabChildRowHeight: CGFloat = 26
-        public static let tabChildIndent: CGFloat = 18
+        public static let tabChildIndent: CGFloat = 23
         public static let tabDisclosureSize: CGFloat = 14
         /// Leading workspace chip (R7) and the gap to the title. Line 2 indents to the title.
         public static let accentChipSize: CGFloat = 8
@@ -354,6 +408,29 @@ public enum LmuxTokens {
         /// The hovered turn's action pill: inset from the pane's right edge.
         public static let turnActionInset: CGFloat = 10
         public static let sheetWidth: CGFloat = 460
+        public static let dragHandlePillWidth: CGFloat = 24
+        public static let dragHandlePillHeight: CGFloat = 2.5
+
+        // Liquid Glass Layout Dimensions
+        public static let footerHeight: CGFloat = 46
+        public static let rightInspectorWidthDefault: CGFloat = 320
+        public static let rightInspectorWidthMin: CGFloat = 240
+        public static let rightInspectorWidthMax: CGFloat = 1600
+        public static let paneCornerRadius: CGFloat = 10
+        public static let paneGap: CGFloat = 8
+        public static let paneTabStripHeight: CGFloat = 30
+        public static let workspaceFilterHeaderHeight: CGFloat = 30
+
+        // Session Command Dock
+        public static let commandDockCanvasInsetDark: CGFloat = 5
+        public static let commandDockButtonWidth: CGFloat = 44
+        public static let commandDockButtonHeight: CGFloat = 28
+        public static let commandDockButtonGap: CGFloat = 3
+        public static let commandDockPaddingX: CGFloat = 5
+        public static let commandDockPaddingY: CGFloat = 2
+        public static let commandDockFloatingMarginBottom: CGFloat = 6
+        public static let commandDockMarginTop: CGFloat = 4
+        public static let commandDockMarginBottom: CGFloat = 6
     }
 
     // MARK: - Motion (minimal: ring fade, spinner, toast, hover)

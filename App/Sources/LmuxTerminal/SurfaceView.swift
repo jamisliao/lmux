@@ -119,6 +119,7 @@ open class SurfaceView: NSView, NSTextInputClient {
 
     /// lmux: called when this surface gains or loses keyboard focus.
     public var onFocusChange: ((Bool) -> Void)?
+    public var passwordInput = false
     /// lmux: called on every key press / IME commit the user sends to this
     /// surface (one closure call; used to clear "needs input").
     public var onUserInput: (() -> Void)?
@@ -181,6 +182,7 @@ open class SurfaceView: NSView, NSTextInputClient {
             return
         }
         self.surface = surface
+        updateColorScheme()
         // The renderer sets the layer's contents (on the main queue) once per frame it draws.
         frameObservation = layer?.observe(\.contents) { [weak self] layer, _ in
             MainActor.assumeIsolated {
@@ -260,6 +262,7 @@ open class SurfaceView: NSView, NSTextInputClient {
         // thread blocked pushing to a full mailbox (only the main thread empties it), and the free
         // below joins that thread: it would wait forever.
         if let surface, let app = ghostty_surface_app(surface) { ghostty_app_tick(app) }
+        focusDidChange(false)
         if let surface { ghostty_surface_free(surface) }
         surface = nil
 
@@ -360,6 +363,21 @@ open class SurfaceView: NSView, NSTextInputClient {
         return y
     }
 
+    /// lmux: the cursor's IME point (x, y) and 0-based grid column in view points.
+    public var cursorPoint: (x: Double, y: Double, column: Int?) {
+        var x = 0.0, y = 0.0, w = 0.0, h = 0.0
+        if let surface { ghostty_surface_ime_point(surface, &x, &y, &w, &h) }
+        if let sz = surfaceSize, sz.columns > 0, sz.cell_width_px > 0 {
+            let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+            let cellW = Double(sz.cell_width_px) / max(1.0, scale)
+            let gridW = Double(sz.columns) * cellW
+            let padX = max(0.0, (Double(bounds.width) - gridW) / 2.0)
+            let col = max(0, Int(round((x - padX) / max(1.0, cellW))))
+            return (x, y, col)
+        }
+        return (x, y, nil)
+    }
+
     /// lmux: the last value given to `setOcclusion` (surfaces start visible).
     public private(set) var occlusionVisible = true
     /// lmux: the last `inWindow` given to `setOcclusion`.
@@ -438,10 +456,15 @@ open class SurfaceView: NSView, NSTextInputClient {
         updateColorScheme()
     }
 
-    private func updateColorScheme() {
+    public func setColorScheme(dark: Bool) {
         guard let surface else { return }
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         ghostty_surface_set_color_scheme(surface, dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
+    }
+
+    private func updateColorScheme() {
+        let appAppearance = window != nil ? effectiveAppearance : NSApp.effectiveAppearance
+        let dark = appAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        setColorScheme(dark: dark)
     }
 
     open override func updateTrackingAreas() {
@@ -647,8 +670,14 @@ open class SurfaceView: NSView, NSTextInputClient {
     public static var keyDownProbe: (() -> Void)?
     /// lmux: the user typed or pasted here at least once (an untouched first shell can give way to imported workspaces).
     public private(set) var hadUserInput = false
+    /// lmux: suppresses key-repeat Return events until keyUp after a popover Return paste hands focus back.
+    public var suppressReturnRepeatsUntilKeyUp = false
 
     open override func keyDown(with event: NSEvent) {
+        if suppressReturnRepeatsUntilKeyUp {
+            if event.isARepeat && (event.keyCode == 0x24 || event.keyCode == 0x4C) { return }
+            if !event.isARepeat { suppressReturnRepeatsUntilKeyUp = false }
+        }
         Self.keyDownProbe?()
         hadUserInput = true
         if inputHeld { NSSound.beep(); return }
@@ -658,12 +687,12 @@ open class SurfaceView: NSView, NSTextInputClient {
            event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) { r() }
         // lmux: Cmd shortcuts are not "typing into the pane".
         if !event.modifierFlags.contains(.command) {
-            onUserInput?()
             // Ctrl+C by key code too (kVK_ANSI_C): with the Korean source the character is "ㅊ".
             if event.keyCode == 0x35 || (event.modifierFlags.contains(.control)
                                          && (event.keyCode == 8 || event.charactersIgnoringModifiers == "c")) {
                 onInterruptKey?(event.keyCode == 0x35)
             }
+            onUserInput?()
         }
         guard let surface = self.surface else {
             self.interpretKeyEvents([event])
@@ -902,6 +931,9 @@ open class SurfaceView: NSView, NSTextInputClient {
     private var commandsDispatchedDuringKeyDown: [Selector] = []
 
     open override func keyUp(with event: NSEvent) {
+        if suppressReturnRepeatsUntilKeyUp && (event.keyCode == 0x24 || event.keyCode == 0x4C) {
+            suppressReturnRepeatsUntilKeyUp = false
+        }
         if inputHeld { return }
         _ = keyAction(GHOSTTY_ACTION_RELEASE, event: event)
     }
@@ -1138,20 +1170,42 @@ open class SurfaceView: NSView, NSTextInputClient {
         _ = ghostty_surface_key(surface, ev)
     }
 
+    public var isScrolledToBottom: Bool {
+        scrollbar.map { $0.offset + $0.len >= $0.total } ?? true
+    }
+
     /// lmux: insert text as a paste (bracketed when the program asked for it).
-    public func pasteText(_ text: String) {
+    @discardableResult
+    public func pasteText(_ text: String) -> Bool {
         // A drop's text arrives a moment later: held input drops it too.
-        guard let surface, !inputHeld else { return }
+        guard let surface, !inputHeld, !processExited else { return false }
         hadUserInput = true
         let len = text.utf8CString.count
-        guard len > 0 else { return }
+        guard len > 1 else { return false }
         text.withCString { ptr in ghostty_surface_text(surface, ptr, UInt(len - 1)) }
+        return true
     }
 
     /// lmux: pid of the pty's foreground process group (0 if unknown).
     public var foregroundPID: pid_t {
         guard let surface else { return 0 }
         return pid_t(truncatingIfNeeded: ghostty_surface_foreground_pid(surface))
+    }
+
+    private var ttyPath: String? {
+        guard let surface else { return nil }
+        let name = ghostty_surface_tty_name(surface)
+        defer { ghostty_string_free(name) }
+        guard let ptr = name.ptr, name.len > 0 else { return nil }
+        let path = String(decoding: UnsafeRawBufferPointer(start: ptr, count: Int(name.len)), as: UTF8.self)
+        return path.hasPrefix("/") ? path : "/dev/" + path
+    }
+
+    public var ttyDeviceID: UInt32? {
+        guard let ttyPath else { return nil }
+        var info = stat()
+        guard ttyPath.withCString({ stat($0, &info) }) == 0, info.st_mode & S_IFMT == S_IFCHR else { return nil }
+        return UInt32(bitPattern: info.st_rdev)
     }
 
     /// lmux: Ghostty's own "closing this would kill something" check.
@@ -1164,6 +1218,11 @@ open class SurfaceView: NSView, NSTextInputClient {
     public var needsConfirmQuit: Bool {
         guard let surface else { return false }
         return ghostty_surface_needs_confirm_quit(surface)
+    }
+
+    public var processExited: Bool {
+        guard let surface else { return true }
+        return ghostty_surface_process_exited(surface)
     }
 
     /// lmux: left offset of column 0 in points (window padding), learned from `viewportRows`.
@@ -1270,19 +1329,13 @@ open class SurfaceView: NSView, NSTextInputClient {
     /// IO thread just after the surface is made: waited for up to `timeout`.
     @discardableResult
     public func printOutput(_ text: String, timeout: TimeInterval = 1) -> Bool {
-        guard let surface else { return false }
-        var tty = ""
         let end = Date().addingTimeInterval(timeout)
-        while tty.isEmpty {
-            let s = ghostty_surface_tty_name(surface)
-            if let p = s.ptr, s.len > 0 { tty = String(decoding: UnsafeRawBufferPointer(start: p, count: Int(s.len)), as: UTF8.self) }
-            ghostty_string_free(s)
-            if tty.isEmpty {
-                guard Date() < end else { return false }
-                usleep(500)
-            }
+        var tty = ttyPath
+        while tty == nil && surface != nil && Date() < end {
+            usleep(500)
+            tty = ttyPath
         }
-        if !tty.hasPrefix("/") { tty = "/dev/" + tty }
+        guard let tty else { return false }
         let fd = Darwin.open(tty, O_WRONLY | O_NOCTTY | O_CLOEXEC)
         guard fd >= 0 else { return false }
         // Off the main thread: a write blocks until libghostty's IO thread drains the pty, which

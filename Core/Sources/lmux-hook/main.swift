@@ -3,21 +3,44 @@ import LmuxHooks
 
 // lmux-hook                      hook mode (invoked by Claude Code; reads hook JSON on stdin)
 // lmux-hook codex                hook mode for Codex CLI (same, events tagged "codex")
-// lmux-hook install   [--settings <legacy-path>] [--dry-run]
-// lmux-hook install   --codex [--settings <path>] [--hook-path <path>] [--dry-run]
-// lmux-hook uninstall [--codex] [--settings <path>] [--dry-run]
-// lmux-hook status    [--codex] [--settings <path>]
+// lmux-hook agy <Event>          hook mode for Antigravity CLI (tagged "agy", emits JSON stdout)
+// lmux-hook install   [--codex|--agy] [--settings <path>] [--hook-path <path>] [--dry-run]
+// lmux-hook uninstall [--codex|--agy] [--settings <path>] [--dry-run]
+// lmux-hook status    [--codex|--agy] [--settings <path>]
 //
 // Claude mode prepares the shell startup block. Legacy hooks are retired after App verification.
-// --codex continues to edit $CODEX_HOME/hooks.json (default ~/.codex/hooks.json).
+// --codex edits $CODEX_HOME/hooks.json (default ~/.codex/hooks.json).
+// --agy edits $LMUX_AGY_HOOKS_PATH (default ~/.gemini/config/hooks.json, "lmux" group).
 //
-// Hook mode never writes to stdout and always exits 0.
+// Hook mode always exits 0 (Antigravity requires a JSON response on stdout).
 
-func runHookMode(agent: AgentKind? = nil, scopedVerification: UUID? = nil) -> Never {
+func emitAgyResponse(event: String?) {
+    let json = (event == "PreToolUse" || event == "Stop") ? "{\"decision\":\"allow\"}\n" : "{}\n"
+    let bytes = Array(json.utf8)
+    bytes.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return }
+        var sent = 0
+        while sent < bytes.count {
+            let n = write(STDOUT_FILENO, base.advanced(by: sent), bytes.count - sent)
+            if n > 0 { sent += n; continue }
+            if n < 0, errno == EINTR { continue }
+            break
+        }
+    }
+}
+
+func runHookMode(agent: AgentKind? = nil, event: String? = nil, scopedVerification: UUID? = nil) -> Never {
+    let recognizedEvent: String? = agent == .agy
+        ? event.flatMap { AgyHookInstaller.events.contains($0) ? $0 : nil }
+        : event
+    func finish() -> Never {
+        if agent == .agy { emitAgyResponse(event: recognizedEvent) }
+        exit(0)
+    }
     let startNanos = clock_gettime_nsec_np(CLOCK_REALTIME)
     signal(SIGPIPE, SIG_IGN)
-    guard let paneC = getenv("LMUX_PANE_ID"), paneC.pointee != 0 else { exit(0) }
-    guard isatty(STDIN_FILENO) == 0 else { exit(0) }
+    guard let paneC = getenv("LMUX_PANE_ID"), paneC.pointee != 0 else { finish() }
+    guard isatty(STDIN_FILENO) == 0 else { finish() }
 
     var input: [UInt8] = []
     var buf = [UInt8](repeating: 0, count: 64 * 1024)
@@ -38,13 +61,13 @@ func runHookMode(agent: AgentKind? = nil, scopedVerification: UUID? = nil) -> Ne
         return URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent("settings.json").path
     }
     if let line = HookClient.envelope(pane: String(cString: paneC), payload: input, sentNanos: startNanos,
-                                       process: .current(), token: token, agent: agent,
+                                       process: .current(), token: token, agent: agent, eventName: recognizedEvent,
                                        scopedVerification: scopedVerification, verificationLegacySettings: legacySettingsPath) {
         let path = getenv("LMUX_SOCKET").flatMap { $0.pointee != 0 ? String(cString: $0) : nil }
             ?? HookSocket.defaultPath()
         HookClient.send(line, socketPath: path)
     }
-    exit(0)
+    finish()
 }
 
 func fail(_ msg: String) -> Never {
@@ -79,6 +102,12 @@ func selfPath() -> String {
     return URL(fileURLWithPath: String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)).resolvingSymlinksInPath().path
 }
 
+func statusLineHookPath(in args: [String]) -> String {
+    guard let path = option("--hook-path", in: args) else { return selfPath() }
+    guard path.utf8.first == UInt8(ascii: "/") else { fail("--hook-path must be an absolute path for statusline commands") }
+    return path
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 guard let sub = args.first else { runHookMode() }
 if sub == AgentKind.codex.rawValue { runHookMode(agent: .codex) }
@@ -86,15 +115,47 @@ if sub == "verify-scoped", args.count == 2, let verification = UUID(uuidString: 
     runHookMode(scopedVerification: verification)
 }
 
-let codex = args.contains("--codex")
-let target = codex ? CodexHookInstaller.target : .claude
 let environment = ProcessInfo.processInfo.environment
 let claudeHome = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory(),
                      isDirectory: true)
 let claudeConfig = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
     ?? claudeHome.appendingPathComponent(".claude", isDirectory: true)
-let settings = option("--settings", in: args)
-    ?? (codex ? CodexHookInstaller.defaultHooksPath() : claudeConfig.appendingPathComponent("settings.json").path)
+if sub == AgentKind.agy.rawValue { runHookMode(agent: .agy, event: args.dropFirst().first) }
+
+if sub == "statusline" {
+    let rest = Array(args.dropFirst())
+    if rest == ["--capability"] {
+        print(StatusLineInstaller.capabilityToken)
+        exit(0)
+    }
+    let downstream: String?
+    if rest.isEmpty {
+        downstream = nil
+    } else if rest.count == 2, rest[0] == "--", !rest[1].isEmpty {
+        downstream = rest[1]
+    } else {
+        downstream = nil
+    }
+    exit(StatusLineBridge.run(downstream: downstream, installSignalForwarders: true))
+}
+
+let isCodex = args.contains("--codex")
+let isAgy = args.contains("--agy")
+if isCodex && isAgy { fail("--codex and --agy cannot be used together") }
+
+let selectedAgent: AgentKind = isCodex ? .codex : (isAgy ? .agy : .claude)
+let target: HookInstaller.Target = switch selectedAgent {
+case .claude: .claude
+case .codex: CodexHookInstaller.target
+case .agy: AgyHookInstaller.target
+}
+let settings = option("--settings", in: args) ?? {
+    switch selectedAgent {
+    case .claude: return claudeConfig.appendingPathComponent("settings.json").path
+    case .codex: return CodexHookInstaller.defaultHooksPath()
+    case .agy: return AgyHookInstaller.defaultHooksPath()
+    }
+}()
 let dryRun = args.contains("--dry-run")
 
 func runClaudeCommand(_ sub: String) throws -> Never {
@@ -145,7 +206,7 @@ func runClaudeCommand(_ sub: String) throws -> Never {
 do {
     switch sub {
     case "install", "uninstall":
-        if !codex { try runClaudeCommand(sub) }
+        if selectedAgent == .claude { try runClaudeCommand(sub) }
         let change = sub == "install"
             ? try HookInstaller.planInstall(settingsPath: settings, hookPath: option("--hook-path", in: args) ?? selfPath(),
                                             target: target)
@@ -154,17 +215,17 @@ do {
         if dryRun { showDiff(change); exit(0) }
         try HookInstaller.apply(change)
         print("\(settings): lmux hooks \(sub == "install" ? "installed" : "removed")")
-        if codex, sub == "install" {
+        if selectedAgent == .codex, sub == "install" {
             print("Codex asks once to trust new hooks: choose \"Trust all and continue\" (until then they don't run)")
         }
     case "status":
-        if !codex { try runClaudeCommand(sub) }
+        if selectedAgent == .claude { try runClaudeCommand(sub) }
         let s = try HookInstaller.status(of: try? HookInstaller.read(settings), target: target)
         print("settings: \(settings)")
         print("installed: \(s.installedEvents.isEmpty ? "-" : s.installedEvents.joined(separator: ", "))")
         print("missing:   \(s.missingEvents.isEmpty ? "-" : s.missingEvents.joined(separator: ", "))")
         for c in s.commands { print("command:   \(c)") }
-        if codex {
+        if selectedAgent == .codex {
             switch CodexHookInstaller.trust(hooksPath: settings, configPath: CodexHookInstaller.configPath()) {
             case .trusted: print("trust:     trusted in Codex")
             case .needsReview(let n): print("trust:     \(n) not trusted yet (Codex asks on its next start)")
@@ -172,9 +233,38 @@ do {
             }
         }
         exit(s.isComplete ? 0 : 3)
+    case "statusline-install", "statusline-uninstall":
+        let slSettings = option("--settings", in: args) ?? HookInstaller.defaultSettingsPath()
+        let change = sub == "statusline-install"
+            ? try StatusLineInstaller.planInstall(settingsPath: slSettings, hookPath: statusLineHookPath(in: args))
+            : try StatusLineInstaller.planUninstall(settingsPath: slSettings)
+        if !change.changed {
+            print("\(slSettings): no changes (\(sub == "statusline-install" ? "already installed" : "nothing to remove"))")
+            exit(0)
+        }
+        if dryRun { showDiff(change); exit(0) }
+        try StatusLineInstaller.apply(change)
+        print("\(slSettings): lmux statusline \(sub == "statusline-install" ? "installed" : "removed")")
+    case "statusline-status":
+        let slSettings = option("--settings", in: args) ?? HookInstaller.defaultSettingsPath()
+        let currentHook = statusLineHookPath(in: args)
+        let st = try StatusLineInstaller.status(of: try? HookInstaller.read(slSettings), currentHookPath: currentHook)
+        print("settings: \(slSettings)")
+        switch st {
+        case .notInstalled:
+            print("status:   not installed")
+            exit(3)
+        case .installed(let path, _):
+            print("status:   installed")
+            print("hook:     \(path)")
+        case .stale(let path, _):
+            print("status:   stale")
+            print("hook:     \(path)")
+            exit(4)
+        }
     case "-h", "--help", "help":
-        print("usage: lmux-hook [install|uninstall|status] [--codex] [--settings <path>] [--dry-run]")
-        print("Use --hook-path <path> with install --codex to select a hook binary.")
+        print("usage: lmux-hook [install|uninstall|status|statusline|statusline-install|statusline-uninstall|statusline-status] [--codex|--agy] [--settings <path>] [--hook-path <path>] [--dry-run]")
+        print("statusline-install and statusline-status require an absolute --hook-path when supplied.")
         print("Claude Code install adds shell startup blocks and removes legacy lmux hooks from --settings (default ~/.claude/settings.json).")
     default:
         // Unknown args in hook context must still never break claude.

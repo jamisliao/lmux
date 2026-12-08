@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import LmuxHooks
 import LmuxTerminal
 import LmuxTranscript
@@ -10,10 +11,41 @@ private let hookLog = Logger(subsystem: "dev.lmux.app", category: "hooks")
 // Agent awareness (R13-R15): hook events -> PaneAgent per pane -> sidebar,
 // ring, unread, and the single notification path.
 
+/// Non-blocking kqueue probe for `execve` on a pid so cached foreground argv cannot race async dispatch.
+final class ProcExecProbe {
+    private var fd: Int32
+
+    init?(pid: pid_t) {
+        let q = kqueue()
+        guard q >= 0 else { return nil }
+        var ch = kevent64_s(ident: UInt64(pid), filter: Int16(EVFILT_PROC),
+                            flags: UInt16(EV_ADD | EV_ONESHOT),
+                            fflags: UInt32(NOTE_EXEC), data: 0, udata: 0, ext: (0, 0))
+        guard kevent64(q, &ch, 1, nil, 0, 0, nil) == 0 else {
+            close(q)
+            return nil
+        }
+        self.fd = q
+    }
+
+    deinit {
+        if fd >= 0 { close(fd) }
+    }
+
+    func didExec() -> Bool {
+        guard fd >= 0 else { return false }
+        var ev = kevent64_s()
+        var ts = timespec(tv_sec: 0, tv_nsec: 0)
+        return kevent64(fd, nil, 0, &ev, 1, 0, &ts) > 0
+    }
+}
+
 extension LmuxController {
     func startHookServer() {
         let server = HookSocketServer(path: paths.hookSocket, onEvent: { [weak self] event in
-            DispatchQueue.main.async { self?.handleSocketHook(event) }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleSocketHook(event) } }
+        }, onStatusLine: { [weak self] message in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleStatusLine(message) } }
         }, onError: { msg in
             // Sizes and parse errors only (HookSocketServer never puts line content in `msg`).
             hookLog.error("hook socket: \(msg, privacy: .private)")
@@ -46,6 +78,20 @@ extension LmuxController {
         hookLog.notice("hook event dropped: no valid pane token (kind \(e.kind.rawValue, privacy: .private))")
     }
 
+    func handleStatusLine(_ message: StatusLineMessage) {
+        guard let pane = pane(token: message.token), pane.id == message.paneID,
+              pane.agentKind == .claude, pane.codexReport == nil,
+              let sessionID = message.payload.sessionID, !sessionID.isEmpty,
+              sessionID == pane.claudeSessionID,
+              let boundAt = pane.statusLineBoundAtNanos,
+              message.sentAtNanos >= boundAt else { return }
+        if let pgid = message.origin?.pgid,
+           isNestedClaude(pane, pgid: pgid, ancestorGroups: message.origin?.ancestorGroups ?? []) == true {
+            return
+        }
+        model.telemetryStore?.recordStatusLine(message, boundAtNanos: boundAt)
+    }
+
     /// One hook event for the pane named by its LMUX_PANE_ID.
     public func handleHook(_ event: HookEvent) {
         hookTap?(event)
@@ -54,7 +100,7 @@ extension LmuxController {
         handleHook(event, on: pane)
     }
 
-    func handleHook(_ event: HookEvent, on pane: Pane) {
+    func handleHook(_ event: HookEvent, on pane: Pane, matchedOSCTurn: UUID? = nil, sharedCodexDelivery: Bool = false) {
         let e = codexRunnerAsCodex(pane, event)
         if e.agent == .claude { heardHook(pane) }  // (the hooks hint is about Claude Code's hooks)
         if e.agent == .codex { pane.ranCodex = true }
@@ -62,6 +108,25 @@ extension LmuxController {
             log("hook ignored: \(e.name) session=\(e.sessionID ?? "-") pid=\(e.claudePID ?? 0) pane=\(pane.claudeSessionID ?? "-")")
             return
         }
+        // A delayed startup can predate the current binding or Clear Status, even after a session switch.
+        if e.agent == .claude, !e.isSubagent, e.kind == .sessionStart,
+           let sessionID = e.sessionID, !sessionID.isEmpty,
+           (e.source != "compact" || sessionID != pane.claudeSessionID),
+           let sentAt = e.sentAtNanos, sentAt > 0,
+           let boundAt = pane.statusLineBoundAtNanos, sentAt < boundAt { return }
+        // Connections can deliver work from a turn the user already cleared or interrupted.
+        let clearedAt = pane.hudClearedAt ?? .distantPast
+        switch e.kind {
+        case .subagentStart, .preToolUse, .postToolUse, .postToolUseFailure, .permissionRequest:
+            if hudEventTime(e) <= max(clearedAt, pane.hudInterruptedAt ?? .distantPast) { return }
+        case .subagentStop:
+            if hudEventTime(e) <= clearedAt { return }
+        default:
+            break
+        }
+        // An interrupt for the previous turn cannot stop a newer hook-driven turn.
+        if !(e.agent == .codex && pane.codexReport != nil), !e.isSubagent, e.kind == .interrupt,
+           let activity = pane.hudActivity, hudEventTime(e) < activity.startedAt { return }
         // Hooks win over a program's own reports (Claude Code printing OSC 7501 too: one source, one alert).
         if pane.programApp != nil { forgetProgramReport(pane) }
         if e.agent == .codex {
@@ -90,11 +155,33 @@ extension LmuxController {
                 return
             }
         }
-        processHook(pane, e)
+        let directOSCTurn = pane.hudActivity.flatMap { activity -> UUID? in
+            guard !sharedCodexDelivery, e.agent == .codex, !e.isSubagent,
+                  e.kind == .sessionStart || e.kind == .userPromptSubmit,
+                  let session = e.sessionID, !session.isEmpty, session != pane.claudeSessionID,
+                  pane.claudeSessionID == nil || (e.kind == .sessionStart && e.source == "startup"),
+                  pane.codexReport != nil, activity.startedAt == pane.codexTurnStartedAt else { return nil }
+            let foreground = pane.foregroundPID
+            let startedAt = hudEventTime(e)
+            guard foreground > 0, e.claudePGID == foreground,
+                  pane.hudClearedAt.map({ startedAt > $0 }) ?? true,
+                  abs(startedAt.timeIntervalSince(activity.startedAt)) <= Self.codexBindWindow else { return nil }
+            return activity.id
+        }
+        processHook(pane, e, matchedOSCTurn: matchedOSCTurn ?? directOSCTurn)
+    }
+
+    private func hudEventTime(_ event: HookEvent) -> Date {
+        (event.sentAtNanos ?? event.receivedAtNanos)
+            .map { Date(timeIntervalSince1970: Double($0) / 1_000_000_000) } ?? Date()
     }
 
     /// `handleHook` once the event is accepted (and, for a Codex permission request, still pending).
-    func processHook(_ pane: Pane, _ e: HookEvent) {
+    func processHook(_ pane: Pane, _ e: HookEvent, matchedOSCTurn: UUID? = nil) {
+        if e.isSubagent, let sid = e.sessionID, let bound = pane.claudeSessionID, sid != bound { return }
+        let eventTime = hudEventTime(e)
+        let usesCodexOSC = e.agent == .codex && pane.codexReport != nil
+        let parentTranscript = pane.transcriptPath
         noteAgentActivity(pane)
         // The header's mode badge follows the main agent's `permission_mode` (every event has it).
         if !e.isSubagent, let m = e.permissionMode, Self.permissionModes.contains(m), pane.permissionMode != m {
@@ -102,49 +189,164 @@ extension LmuxController {
         }
         // Remember the session for `claude --resume` / `codex resume` on restore.
         let before = pane.claudeSessionID
+        var verifiedCodexStart: Date?
         if e.kind == .sessionEnd {
             pane.claudeSessionID = nil
             pane.claudePID = nil
             pane.resumeCommand = nil
             pane.resumeEnvironment = [:]
             pane.claudeEnvironment = [:]
-        } else if let sid = e.sessionID, !sid.isEmpty {
+        } else if !e.isSubagent, let sid = e.sessionID, !sid.isEmpty {
             if sid != pane.claudeSessionID {
+                let handoff = pane.hudActivity.flatMap { activity in
+                    usesCodexOSC && activity.id == matchedOSCTurn ? activity : nil
+                }
                 pane.claudePID = e.claudePID
                 pane.agentKind = e.agent
                 pane.claudeSessionID = sid
+                if let handoff {
+                    pane.hudActivity = handoff
+                    verifiedCodexStart = abs(eventTime.timeIntervalSince(handoff.startedAt)) <= Self.codexBindWindow
+                        ? min(handoff.startedAt, eventTime) : handoff.startedAt
+                }
             }
             if let tp = e.transcriptPath, !tp.isEmpty, tp != pane.transcriptPath { pane.transcriptPath = tp }
             if pane.claudePID == nil { pane.claudePID = e.claudePID }
         }
+        if !e.isSubagent, e.kind == .sessionStart, e.source == "clear" {
+            pane.clearHUDActivity(at: eventTime)
+            if e.agent == .codex {
+                pane.hudCodexQuotaInvalidatedAt = max(pane.hudCodexQuotaInvalidatedAt, eventTime)
+            }
+        }
+        let isNewAgyTurn = !e.isSubagent && e.kind == .preInvocation
+            && (pane.agent.state == .idle || pane.agent.state == .done || e.invocationNum == 0)
+        if !usesCodexOSC && ((!e.isSubagent && e.kind == .userPromptSubmit) || isNewAgyTurn) {
+            pane.startHUDActivity(at: eventTime)
+        }
+        if !usesCodexOSC && !e.isSubagent && e.kind == .interrupt {
+            pane.finishHUDActivity(pane.openHUDActivityID, at: eventTime)
+        }
         // A new prompt or session: a pending look for an Esc interrupt is about the old turn.
-        if [.userPromptSubmit, .sessionStart, .sessionEnd].contains(e.kind) { interruptChecks[pane.id] = nil }
+        if [.userPromptSubmit, .sessionStart, .sessionEnd].contains(e.kind) || isNewAgyTurn { interruptChecks[pane.id] = nil }
         if pane.claudeSessionID != before {
             if e.kind == .sessionStart || before == nil { captureResumeCommand(pane, e) }
             scheduleSave()
         }
+        if !e.isSubagent {
+            updateStatusLineBinding(for: pane, previousSession: before, event: e)
+        }
+
+        let isResumed = e.source != "clear" && pane.restoredDoneSession != nil && e.sessionID == pane.restoredDoneSession
+        let resetForStart = e.kind == .sessionStart && e.source != "compact" && !isResumed
+        let codexRebind = e.agent == .codex && pane.claudeSessionID != nil && pane.claudeSessionID != before
+        if resetForStart || codexRebind {
+            // A SessionStart can follow the prompt that already bound this same matched turn.
+            if verifiedCodexStart == nil, let matchedOSCTurn, pane.hudActivity?.id == matchedOSCTurn,
+               usesCodexOSC, let before, e.sessionID == before {
+                verifiedCodexStart = pane.hudCodexQuotaSince
+            }
+            resetTelemetryWork(for: pane, codexQuotaSince: verifiedCodexStart ?? Date())
+            model.telemetryStore?.clear(paneID: pane.id)
+            pane.hookModel = nil
+        }
+        if codexRebind { pane.hover.loadedPath = nil }
+
+        if !e.isSubagent, e.agent != .claude {
+            clearCommandHandoffTracking(for: pane.id)
+            if pane.commandHandoffs.hasAnyState {
+                pane.commandHandoffs.invalidate()
+            }
+        } else if !e.isSubagent, e.agent == .claude, e.kind != .sessionStart, e.kind != .sessionEnd,
+                  let tp = e.transcriptPath, !tp.isEmpty,
+                  pane.commandHandoffs.transcriptPath != tp {
+            let prevGen = pane.commandHandoffs.generation
+            pane.commandHandoffs.noteTranscriptPath(tp)
+            if pane.commandHandoffs.generation != prevGen {
+                clearCommandHandoffTracking(for: pane.id)
+            }
+        }
+
+        var shouldEvaluateResumeHandoffs = false
+        var shouldEvaluateMainStopHandoffs = false
 
         // Titles, message actions, History.
         switch e.kind {
         case .sessionStart:
             titleSessionStarted(pane, e)
+            if resetForStart { attended(pane) }
             pane.relaunchingSessionID = nil
             pane.rewoundFrom = nil
+            if !e.isSubagent, e.agent == .claude {
+                let nextSid = pane.claudeSessionID ?? e.sessionID
+                let nextTP = e.transcriptPath ?? pane.transcriptPath
+                let sameCompact = e.source == "compact"
+                    && nextSid != nil
+                    && nextSid == pane.commandHandoffs.sessionID
+                    && (nextTP == nil || nextTP == pane.commandHandoffs.transcriptPath)
+                if !sameCompact {
+                    let prevGen = pane.commandHandoffs.generation
+                    pane.commandHandoffs.noteSessionStart(
+                        sessionID: nextSid,
+                        transcriptPath: nextTP,
+                        source: e.source
+                    )
+                    if pane.commandHandoffs.generation != prevGen {
+                        clearCommandHandoffTracking(for: pane.id)
+                    }
+                }
+                if e.source == "resume" {
+                    noteCommandHandoffResumed(for: pane, sessionID: nextSid)
+                    shouldEvaluateResumeHandoffs = true
+                }
+            }
         case .userPromptSubmit:
             pane.promptAt = ProcessInfo.processInfo.systemUptime
             promptSubmitted(pane, prompt: e.prompt)
             attended(pane)
+            if !e.isSubagent, e.agent == .claude {
+                clearCommandHandoffTracking(for: pane.id)
+                pane.commandHandoffs.noteUserPromptSubmit(
+                    sessionID: pane.claudeSessionID ?? e.sessionID,
+                    transcriptPath: e.transcriptPath ?? pane.transcriptPath,
+                    existingLastTurnUUID: pane.hover.turns.last?.uuid
+                )
+            }
+        case .preInvocation:
+            if isNewAgyTurn {
+                pane.promptAt = ProcessInfo.processInfo.systemUptime
+                attended(pane)
+            }
         case .stop where !e.isSubagent:
             pane.lastReply = e.lastAssistantMessage
             pane.lastReplyAt = ProcessInfo.processInfo.systemUptime
             scheduleTitleRefresh(pane)
             history.scheduleRefresh()
+            if e.agent == .claude {
+                shouldEvaluateMainStopHandoffs = true
+            }
         case .sessionEnd:
             hideHoverActions(pane)
             history.scheduleRefresh()
             resetAfterClaude(pane)
         default:
             break
+        }
+        if !e.isSubagent, e.kind != .sessionEnd, let m = e.model, !m.isEmpty, pane.hookModel != m {
+            pane.hookModel = m
+        }
+        if (e.kind == .stop || (Self.shouldRefreshGitAfterTool(e.toolName) && (e.kind == .postToolUse || e.kind == .postToolUseFailure))),
+           pane.workspace === model.selected,
+           pane === pane.workspace?.focusedPane,
+           let cwd = pane.cwd {
+            model.gitDiffService.refresh(
+                cwd: cwd,
+                debounceMs: e.kind == .stop ? 400 : 1500,
+                includeHunks: model.inspectorVisible && model.inspectorTab == .diff
+            )
+        }
+        if [.sessionStart, .userPromptSubmit, .preInvocation, .postToolUse, .postToolUseFailure, .stop].contains(e.kind) {
+            scheduleTelemetryRefresh(pane, delay: e.kind == .stop ? 0.05 : 0.2)
         }
         if pane.workspace === model.selected { scheduleOverlayRefresh(pane, delay: 0.25) }
 
@@ -159,7 +361,7 @@ extension LmuxController {
         // 壓縮結束（SessionStart(compact) 或 PostCompact）：回合中的自動壓縮之後 Claude 可能還沒呼叫工具，別讓它一直顯示 Compacting。
         if e.kind == .postCompact || (e.kind == .sessionStart && e.source == "compact"), !e.isSubagent,
            pane.lastTool == "Compacting" { pane.lastTool = nil }
-        if e.kind == .userPromptSubmit {
+        if e.kind == .userPromptSubmit || isNewAgyTurn {
             if pane.failed { pane.failed = false }
             if pane.lastTool != nil { pane.lastTool = nil }
             if pane.alertDetail != nil { pane.alertDetail = nil }
@@ -168,6 +370,12 @@ extension LmuxController {
         // A codex that reports its own state (OSC 7501) has it from there: hooks only bring the
         // text of its alerts (and a late one fills in the row's detail, without a second alert).
         if e.agent == .codex, pane.codexReport != nil {
+            let isResumedCodex = e.kind == .sessionStart && e.source != "clear" && pane.restoredDoneSession != nil && e.sessionID == pane.restoredDoneSession
+            if e.kind == .sessionStart {
+                if e.source != "compact" && !isResumedCodex { pane.agent.resetToolStream() }
+                pane.restoredDoneSession = nil
+            }
+            pane.agent.recordToolEvent(e)
             switch e.kind {
             case .stop where !e.isSubagent:
                 pane.codexTurnReply = e.lastAssistantMessage
@@ -176,7 +384,7 @@ extension LmuxController {
                 }
             case .permissionRequest:
                 pane.codexAsk = e.toolName.map { "Permission: \($0)" }
-                if pane.needsInput, pane.alertDetail == Self.describe(.permission) { pane.alertDetail = pane.codexAsk }
+                if pane.needsInput, pane.alertDetail == Self.describe(.permission, agent: pane.agentKind) { pane.alertDetail = pane.codexAsk }
             case .subagentStart, .subagentStop:
                 // The count only (subagent events never change the state).
                 var agent = pane.agent
@@ -193,17 +401,38 @@ extension LmuxController {
         var agent = pane.agent
         let wasWaitingForUsageLimit = agent.usageLimitResets != nil
         // The restored agent resuming its own session: it still sits on the done turn it ended on.
-        let resumed = e.kind == .sessionStart && e.source != "clear" && e.sessionID == pane.restoredDoneSession
+        let resumed = e.kind == .sessionStart && e.source != "clear" && pane.restoredDoneSession != nil && e.sessionID == pane.restoredDoneSession
         if e.kind == .sessionStart { pane.restoredDoneSession = nil }
         let t = resumed ? nil : agent.handle(e, focused: focused)
+        if let t, t.from != .done, t.to == .done, let activity = pane.hudActivity, activity.endedAt == nil {
+            guard eventTime >= activity.startedAt else { return }
+            pane.finishHUDActivity(activity.id, at: eventTime)
+        }
         if agent != pane.agent {
             if (agent.state == .done) != (pane.agent.state == .done) { scheduleSave() }  // (a relaunch shows ✓ again)
             // A wait that ended or began: its deadline is computed afresh (even within one burst of events).
             if agent.usageLimitResets != pane.agent.usageLimitResets { pane.usageLimitDeadline = nil }
             pane.agent = agent
         }
-        // Hidden tool activity can move the next quiet deadline later. The armed timer
-        // recalculates it when it fires, and the row already observes any tool text change.
+        if shouldEvaluateResumeHandoffs {
+            evaluateCommandHandoffsAfterHook(pane)
+        }
+        if shouldEvaluateMainStopHandoffs && pane.agent.state == .done {
+            noteCommandHandoffMainStop(
+                for: pane,
+                sessionID: e.sessionID ?? pane.claudeSessionID,
+                transcriptPath: e.transcriptPath ?? pane.transcriptPath,
+                expectedReply: e.lastAssistantMessage,
+                at: pane.lastReplyAt ?? ProcessInfo.processInfo.systemUptime
+            )
+            evaluateCommandHandoffsAfterHook(pane)
+        }
+        if e.kind == .subagentStop || (e.kind == .stop && !e.isSubagent)
+            || (e.isSubagent && [.preToolUse, .postToolUse, .postToolUseFailure, .permissionRequest].contains(e.kind)) {
+            loadHUDChildUsage(pane, event: e, parentPath: parentTranscript)
+        }
+        // Background tool activity updates the sidebar through observed fields. The existing
+        // attention timer can recalculate the later quiet deadline when it next fires.
         if pane.workspace !== model.selected, attentionWork != nil,
            !wasWaitingForUsageLimit, agent.usageLimitResets == nil,
            let t, t.from == .running, t.to == .running, t.alert == nil, t.notify == nil,
@@ -213,13 +442,27 @@ extension LmuxController {
         apply(t, to: pane, focused: focused)
     }
 
+    private static let readOnlyTools: Set<String> = [
+        "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch",
+        "TodoRead", "TodoWrite", "TaskOutput", "TaskList", "TaskGet",
+        "AskUserQuestion", "NotebookRead",
+        "read_file", "view_file", "list_dir", "find_by_name",
+        "grep_search", "search_web", "read_url_content", "list_permissions",
+        "ask_question", "ask_permission",
+    ]
+
+    static func shouldRefreshGitAfterTool(_ toolName: String?) -> Bool {
+        guard let name = toolName, !name.isEmpty else { return false }
+        return !readOnlyTools.contains(name)
+    }
+
     /// Badge, row detail, bell list and the one notification for a state transition.
     func apply(_ t: AgentTransition?, to pane: Pane, focused: Bool) {
         if let alert = t?.alert {
             switch alert {
             case .needsInput(let reason, let message):
                 pane.failed = false
-                pane.alertDetail = message ?? Self.describe(reason)
+                pane.alertDetail = message ?? Self.describe(reason, agent: pane.agentKind)
             case .done(let last):
                 pane.failed = false
                 pane.alertDetail = last.flatMap(Self.firstLine)
@@ -241,7 +484,7 @@ extension LmuxController {
                 message: pane.alertDetail ?? pane.display.label, kind: kind, read: focused))
         }
         if let n = t?.notify {
-            notifier.post(title: pane.workspace?.title ?? "lmux", body: Self.body(n), paneID: pane.id,
+            notifier.post(title: pane.workspace?.title ?? "lmux", body: Self.body(n, agent: pane.agentKind), paneID: pane.id,
                           kind: Self.kind(n))
         }
         schedulePaneChrome(pane)
@@ -262,17 +505,18 @@ extension LmuxController {
         chromeScheduled = false
         let ids = chromePending
         chromePending = []
+        let inspectorFocused = inspectorTerminalHasFocus
         let active = isAppActive
         let sel = model.selected
         var shown = false
         for id in ids {
             guard let p = pane(id: id), let ws = p.workspace else { continue }
-            let focused = ws === sel && ws.focusedPane === p
+            let focused = !inspectorFocused && ws === sel && ws.focusedPane === p
             if p.isFocused != focused { p.isFocused = focused }
             if focused && active && p.unread > 0 { p.unread = 0 }
             if ws === sel {
                 shown = true
-                p.view.ring.setShown(p.showsRing && settings.unreadRing)
+                p.view.ring.setShown(p.showsRing && settings.unreadRing, animated: !model.reduceMotion)
                 p.view.header.focused = focused
                 p.view.header.needsInput = p.needsInput
                 p.view.header.modeBadge = p.modeBadge
@@ -292,14 +536,18 @@ extension LmuxController {
     /// is a shell again: no agent state, no input label, and its title goes back to the shell's
     /// (the session's auto title lives on in History). A title the user set stays.
     func resetAfterClaude(_ pane: Pane) {
+        resetTelemetryWork(for: pane)
+        model.telemetryStore?.clear(paneID: pane.id)
         forgetCodexReport(pane)
         pane.claudeSessionID = nil
+        pane.hookModel = nil
         pane.lastReply = nil
         pane.claudePID = nil
         pane.resumeCommand = nil
         pane.resumeEnvironment = [:]
         pane.claudeEnvironment = [:]
         pane.agent = PaneAgent()
+        pane.hudActivity = nil
         pane.failed = false
         pane.alertDetail = nil
         pane.lastTool = nil
@@ -307,6 +555,8 @@ extension LmuxController {
         if !pane.titleState.isManual { pane.titleState = TitleState() }
         pane.titleSession = nil
         pane.transcriptPath = nil
+        clearCommandHandoffTracking(for: pane.id)
+        pane.commandHandoffs.invalidate()
         hideHoverActions(pane)
         refreshInputLabel(pane)
         if let ws = pane.workspace { refreshHeaders(ws) }
@@ -325,31 +575,60 @@ extension LmuxController {
     /// waits for a usage limit: Claude sits at its prompt then (`✳`), and the wait isn't stopped by a key.
     func interruptKeyPressed(_ pane: Pane, esc: Bool = true) {
         if esc { pane.lastEscKey = Date() }
-        guard pane.runsClaude, !pane.runsCodex, pane.agent.state == .running, pane.agent.usageLimitResets == nil,
+        let activity = pane.openHUDActivityID
+        guard pane.agentKind == .claude, pane.runsClaude,
+              activity != nil || pane.agent.state == .running || pane.needsInput,
+              pane.agent.usageLimitResets == nil, !pane.agent.awaitingBackgroundSubagents,
               let path = pane.transcriptPath, TranscriptPath.isClaudeTranscript(path) else { return }
+        guard interruptChecks[pane.id] == nil else { return }
+        let offset = FileStamp.of(path)?.size
+        let session = pane.claudeSessionID
+        let wasAtPrompt = pane.surface?.title.hasPrefix("✳") == true
+        let generation = telemetryGeneration[pane.id, default: 0]
         let token = UUID()
         interruptChecks[pane.id] = token
         Task { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            defer {
+                if self.interruptChecks[pane.id] == token { self.interruptChecks[pane.id] = nil }
+            }
+            @MainActor func stillChecking() -> Bool {
+                self.interruptChecks[pane.id] == token && pane.transcriptPath == path
+                    && pane.claudeSessionID == session && pane.openHUDActivityID == activity
+                    && self.telemetryGeneration[pane.id, default: 0] == generation
+                    && pane.agent.usageLimitResets == nil && !pane.agent.awaitingBackgroundSubagents
+            }
             for (n, delay) in [300, 900].enumerated() {
                 await sleepMs(delay)
-                guard let self, let pane, self.interruptChecks[pane.id] == token,
-                      pane.agent.state == .running, pane.transcriptPath == path else { return }
-                let last = await self.loadTurns(pane).last
-                guard self.interruptChecks[pane.id] == token, pane.agent.state == .running,
-                      pane.agent.usageLimitResets == nil else { return }
+                guard stillChecking() else { return }
+                let snapshot = await self.transcripts.snapshot(pane: pane.id, path: path)
+                guard stillChecking() else { return }
+                if let snapshot { self.apply(snapshot, path: path, to: pane, telemetryGen: generation) }
+                let newMarker = offset.map { boundary in
+                    snapshot?.turns.last?.interruptOffset.map { $0 >= boundary } ?? false
+                } ?? false
                 // 壓縮中按 Esc：Claude 取消壓縮，不會寫中斷標記，標題也不一定變回 ✳（beat: compaction-running-state.feature）。
                 // 看狀態機的旗標，不看第 2 行的文字：回合中的自動壓縮結束後，旗標是 false。
-                let compacting = pane.agent.isCompacting
-                if last?.interrupted == true || (n == 1 && (compacting || pane.surface?.title.hasPrefix("✳") == true)) {
-                    self.interruptChecks[pane.id] = nil
-                    pane.agent.userInterrupted()
+                let returnedToPrompt = !wasAtPrompt && pane.surface?.title.hasPrefix("✳") == true
+                if newMarker || (n == 1 && (pane.agent.isCompacting || returnedToPrompt)) {
+                    self.confirmClaudeInterruption(pane, activity: activity)
                     self.log("interrupted with no hook: pane=\(pane.id) idle")
-                    self.schedulePaneChrome(pane)
                     return
                 }
             }
-            if let self, let pane, self.interruptChecks[pane.id] == token { self.interruptChecks[pane.id] = nil }
         }
+    }
+
+    func confirmClaudeInterruption(_ pane: Pane, activity: UUID?) {
+        guard pane.runsClaude, pane.openHUDActivityID == activity,
+              pane.agent.usageLimitResets == nil, !pane.agent.awaitingBackgroundSubagents,
+              activity != nil || pane.agent.state == .running || pane.needsInput else { return }
+        let interruptedAt = Date()
+        pane.hudInterruptedAt = max(pane.hudInterruptedAt ?? .distantPast, interruptedAt)
+        pane.agent.userInterrupted(confirmedActiveTurn: activity != nil)
+        pane.finishHUDActivity(activity, at: interruptedAt)
+        interruptChecks[pane.id] = nil
+        schedulePaneChrome(pane)
     }
 
     /// The pane's title changed (a shell prints its prompt after every command): if lmux still
@@ -373,7 +652,19 @@ extension LmuxController {
     /// missed (cmux #1027/#2576): the agent process is untouched, and the next hook event updates
     /// the pane normally again.
     public func clearStatus(_ pane: Pane) {
+        let clearedAt = Date()
+        pane.hudCodexQuotaInvalidatedAt = max(pane.hudCodexQuotaInvalidatedAt, clearedAt)
+        resetTelemetryWork(for: pane, codexQuotaSince: clearedAt)
+        model.telemetryStore?.clear(paneID: pane.id)
+        if let previousBoundary = pane.statusLineBoundAtNanos {
+            pane.statusLineBoundAtNanos = max(previousBoundary, clock_gettime_nsec_np(CLOCK_REALTIME))
+        }
         pane.agent = PaneAgent()
+        pane.clearHUDActivity(at: clearedAt)
+        interruptChecks[pane.id] = nil
+        pane.codexTurnStartedAt = nil
+        pane.codexTurnClaimed = nil
+        pane.codexHeld.removeAll()
         pane.failed = false
         pane.alertDetail = nil
         pane.lastTool = nil
@@ -405,7 +696,11 @@ extension LmuxController {
         // Allowlisted names only (lmux-hook filters too; never trust the wire for this).
         if e.claudePID != nil { pane.claudeEnvironment = e.claudeEnvironment.filter { HookClient.replayable($0.key) } }
         pane.resumeEnvironment = pane.claudeEnvironment
-        if pane.agentKind == .codex { return captureCodexResumeCommand(pane, e, sessionID: sid) }
+        switch pane.agentKind {
+        case .codex: return captureCodexResumeCommand(pane, e, sessionID: sid)
+        case .agy: return captureAgyResumeCommand(pane, e, sessionID: sid)
+        case .claude: break
+        }
         let p = e.claudePID ?? ClaudeProcess.representative(ofGroup: pane.foregroundPID)
         guard let cl = p.flatMap(ClaudeProcess.commandLine), let executable = cl.argv.firstIndex(where: {
             ($0 as NSString).lastPathComponent == "claude" || $0.hasSuffix("/cli.js") || $0.hasSuffix("/cli.mjs")
@@ -466,6 +761,7 @@ extension LmuxController {
         // Codex says `clear` (it quits) without its name. After its SessionEnd it has nothing left to clear.
         guard s.app == "codex" || (s.app.isEmpty && s.state == .clear && pane.programApp == nil
                                    && (pane.codexReport != nil || pane.ranCodex)) else { return otherProgramStatus(pane, s) }
+        if let clearedAt = pane.hudClearedAt, s.at <= clearedAt { return }
         if s.state == .clear, pane.codexReport == nil, pane.codexHeld.isEmpty {
             log("codex report: pane=\(pane.id.prefix(8)) clear (already a shell)")
             return
@@ -499,12 +795,15 @@ extension LmuxController {
         let state: PaneAgent.ProgramState
         var message: String?
         switch s.state {
-        case .idle: state = .idle
+        case .idle:
+            state = .idle
+            pane.finishHUDActivity(pane.openHUDActivityID, at: s.at)
         case .working:
             state = .working
-            if was != .working, was != .blocked {
+            if pane.codexTurnStartedAt == nil || (was != .working && was != .blocked) {
                 // A new turn: the previous one's reply and request are no longer this turn's.
                 pane.codexTurnStartedAt = s.at
+                pane.startHUDActivity(at: s.at)
                 pane.codexTurnReply = nil
                 pane.codexAsk = nil
                 if pane.failed { pane.failed = false }
@@ -514,11 +813,22 @@ extension LmuxController {
         case .blocked:
             switch s.kind {
             case "question": state = .blocked(.question); message = "Codex has a question"
-            case "auth": state = .blocked(.permission); message = "Codex needs you to sign in"
+            case "auth":
+                state = .blocked(.permission)
+                message = "Codex needs you to sign in"
+                let invalidatedAt = max(pane.hudCodexQuotaInvalidatedAt, Date())
+                pane.hudCodexQuotaInvalidatedAt = invalidatedAt
+                pane.hudCodexQuotaSince = invalidatedAt
+                telemetryGeneration[pane.id, default: 0] &+= 1
+                model.telemetryStore?.quotaStore.remove(paneID: pane.id, provider: .codex)
             default: state = .blocked(.permission); message = pane.codexAsk
             }
-        case .done: state = .done
-        case .error: state = .error
+        case .done:
+            state = .done
+            pane.finishHUDActivity(pane.openHUDActivityID, at: s.at)
+        case .error:
+            state = .error
+            pane.finishHUDActivity(pane.openHUDActivityID, at: s.at)
         case .clear:
             state = .clear
             pane.codexTurnStartedAt = nil
@@ -574,7 +884,9 @@ extension LmuxController {
         let state: PaneAgent.ProgramState
         var message: String?
         switch s.state {
-        case .idle: state = .idle
+        case .idle:
+            state = .idle
+            pane.finishHUDActivity(pane.openHUDActivityID, at: s.at)
         case .working:
             state = .working
             if was != .working, was != .blocked {
@@ -611,9 +923,9 @@ extension LmuxController {
         let fg = pane.foregroundPID
         let argv = foregroundArgv(pane, fg)
         if let argv, ProgramReporter.namesItself(app, argv: argv) {
-            if pane.programGroup != fg || pane.programExitWatch == nil {
+            if pane.programGroup != fg || pane.programExitWatch == nil || pane.programExitWatch?.isCancelled == true {
                 pane.programGroup = fg
-                watchReporterExit(pane, group: fg, pid: ClaudeProcess.liveMember(ofGroup: fg) ?? fg)
+                watchReporterExit(pane, group: fg, member: ClaudeProcess.liveMember(ofGroup: fg) ?? fg)
             }
             return true
         }
@@ -633,47 +945,65 @@ extension LmuxController {
         return false
     }
 
+    func invalidateProgramArgv(_ pane: Pane) {
+        pane.programArgvWatch?.cancel()
+        pane.programArgvWatch = nil
+        pane.programArgvExec = nil
+        pane.programArgv = nil
+    }
+
     /// The foreground job's argv, looked up once per job. Looked at again when its leader execs
     /// (kqueue, no polling: a shell in front may be one that just forked the next job and hasn't
     /// exec'd it yet, the group is the job's already) and at a title change.
     func foregroundArgv(_ pane: Pane, _ fg: pid_t) -> [String]? {
-        if let c = pane.programArgv, c.group == fg { return c.argv }
+        if let c = pane.programArgv, c.group == fg {
+            if pane.programArgvExec?.didExec() == true {
+                invalidateProgramArgv(pane)
+            } else {
+                return c.argv
+            }
+        }
         argvLookups += 1
-        guard let pid = ClaudeProcess.representative(ofGroup: fg),
-              let argv = ClaudeProcess.commandLine(pid)?.argv else { return nil }
-        pane.programArgvWatch?.cancel()
+        guard let pid = ClaudeProcess.representative(ofGroup: fg) else { return nil }
+        invalidateProgramArgv(pane)
+        // Register exec/exit watchers before reading argv so an execve cannot slip between read and watch.
+        let probe = ProcExecProbe(pid: pid)
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: [.exec, .exit], queue: .main)
-        src.setEventHandler { [weak pane, weak src] in
+        src.setEventHandler { [weak self, weak pane, weak src] in
             src?.cancel()
-            if let pane, pane.programArgv?.group == fg { pane.programArgv = nil }
+            if let pane, pane.programArgv?.group == fg { self?.invalidateProgramArgv(pane) }
         }
         src.resume()
         pane.programArgvWatch = src
+        pane.programArgvExec = probe
+        guard let argv = ClaudeProcess.commandLine(pid)?.argv else {
+            invalidateProgramArgv(pane)
+            return nil
+        }
         pane.programArgv = (fg, argv)
-        if !ClaudeProcess.alive(pid) { src.cancel(); pane.programArgv = nil }  // (gone already: no event comes)
+        if !ClaudeProcess.alive(pid) { invalidateProgramArgv(pane) }  // (gone already: no event comes)
         return argv
     }
 
     /// The reporter's exit, from the kernel (no polling): its row doesn't stay running or waiting
     /// until the next title change. A moment later, so its last words (still in the pty) come first.
-    private func watchReporterExit(_ pane: Pane, group: pid_t, pid: pid_t) {
+    private func watchReporterExit(_ pane: Pane, group: pid_t, member: pid_t) {
         pane.programExitWatch?.cancel()
-        let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        let src = DispatchSource.makeProcessSource(identifier: member, eventMask: .exit, queue: .main)
         let exited: () -> Void = { [weak self, weak pane, weak src] in
             guard let src, !src.isCancelled else { return }  // (once: a dead pid can also get the event)
             src.cancel()
-            DispatchQueue.main.asyncAfter(deadline: .now() + (self?.reporterExitGrace ?? 0.5)) { [weak self, weak pane, weak src] in
-                MainActor.assumeIsolated {
-                    guard let self, let pane, let src, self.pane(id: pane.id) === pane,
-                          pane.programGroup == group, pane.programExitWatch === src else { return }
-                    self.reporterExited(pane, group: group, pid: pid)
-                }
-            }
+            guard let self, let pane else { return }
+            self.reconcileReporterExit(pane, group: group, source: src, after: self.reporterExitGrace)
         }
         src.setEventHandler(handler: exited)
-        // Registration is asynchronous. Check for a process that exited before the kernel watch.
+        // Registration is asynchronous. The member might have gone before the kernel watch was installed.
         src.setRegistrationHandler {
-            if !ClaudeProcess.isLiveMember(pid, ofGroup: group) { exited() }
+            switch ClaudeProcess.groupStatus(group, preferring: member) {
+            case .gone: exited()
+            case .live(let current) where current != member: exited()
+            default: break
+            }
         }
         pane.programExitWatch = src
         src.resume()
@@ -681,24 +1011,32 @@ extension LmuxController {
 
     /// The reporter exited (a moment ago): gone as below, but its last words still count once
     /// until the next title change (a big burst of output can still be in the pty).
-    private func reporterExited(_ pane: Pane, group: pid_t, pid: pid_t) {
-        guard let app = pane.programApp else { return }
-        if let next = ClaudeProcess.liveMember(ofGroup: group, excluding: pid) {
-            watchReporterExit(pane, group: group, pid: next)
-            return
+    private func reconcileReporterExit(_ pane: Pane, group: pid_t, source: DispatchSourceProcess,
+                                       after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak pane, weak source] in
+            guard let self, let pane, let source, self.pane(id: pane.id) === pane,
+                  pane.programGroup == group, pane.programExitWatch === source,
+                  let app = pane.programApp else { return }
+            switch ClaudeProcess.groupStatus(group) {
+            case .live(let member):
+                self.watchReporterExit(pane, group: group, member: member)
+            case .gone:
+                self.clearExitedProgramReport(pane)
+                pane.lastWords = (app, group)
+            case .unknown:
+                // Retry only after an inconclusive snapshot, backing off to avoid busy polling.
+                self.reconcileReporterExit(pane, group: group, source: source, after: min(max(delay * 2, 0.25), 2))
+            }
         }
-        clearExitedProgram(pane)
-        pane.lastWords = (app, group)
     }
 
-    /// The reporter is gone without a clear: a done or failed turn stays (as Claude's does), a
-    /// running or waiting one ends.
     func programMayBeGone(_ pane: Pane) {
-        guard pane.programApp != nil, ClaudeProcess.liveMember(ofGroup: pane.programGroup) == nil else { return }
-        clearExitedProgram(pane)
+        guard pane.programApp != nil, !ClaudeProcess.groupAlive(pane.programGroup) else { return }
+        clearExitedProgramReport(pane)
     }
 
-    private func clearExitedProgram(_ pane: Pane) {
+    /// A done turn stays after the reporter exits, while a running or waiting one ends.
+    private func clearExitedProgramReport(_ pane: Pane) {
         log("program gone without a clear: pane=\(pane.id.prefix(8))")
         forgetProgramReport(pane)
         if pane.agent.state != .done { pane.agent = PaneAgent() }
@@ -729,6 +1067,9 @@ extension LmuxController {
         pane.codexTurnReply = nil
         pane.codexAsk = nil
         pane.codexHeld = []
+        if !pane.runsClaude {
+            pane.hudActivity = nil
+        }
     }
 
     func foregroundIsCodex(_ pane: Pane) -> Bool {
@@ -739,7 +1080,7 @@ extension LmuxController {
     /// The pane's current turn, as a session from the shared server could be matched to it.
     func codexTurn(_ pane: Pane) -> CodexSessionBinder.Turn? {
         guard pane.codexReport != nil, let t = pane.codexTurnStartedAt else { return nil }
-        return CodexSessionBinder.Turn(pane: pane.id, at: t, claimedAt: pane.codexTurnClaimed)
+        return CodexSessionBinder.Turn(pane: pane.id, at: t, claimedAt: pane.codexTurnClaimed, clearedAt: pane.hudClearedAt)
     }
 
     func waitsForCodexSession(_ pane: Pane) -> Bool {
@@ -827,22 +1168,31 @@ extension LmuxController {
         for b in r.bound {
             guard let p = pane(id: b.pane) else { continue }
             log("codex session \(b.session) bound to pane=\(p.id.prefix(8))")
-            for e in b.events { deliverSharedCodex(e, to: p, at: b.since) }
+            // Pass the same matched activity through the whole batch. Later hooks can bind tools
+            // and text, but only the initial bind carries the already recorded timing interval.
+            let matchedOSCTurn = p.hudActivity.flatMap { activity in
+                b.turnAt == activity.startedAt ? activity.id : nil
+            }
+            for e in b.events { deliverSharedCodex(e, to: p, at: b.since, matchedOSCTurn: matchedOSCTurn) }
         }
         for p in model.workspaces.flatMap(\.panes) where !p.codexHeld.isEmpty { releaseHeldCodexReports(p) }
     }
 
     /// A shared app-server's event (that came at `at`), as if the pane's own codex had run the hook.
-    func deliverSharedCodex(_ event: HookEvent, to pane: Pane, at: Date) {
-        if [.sessionStart, .userPromptSubmit].contains(event.kind) { pane.codexTurnClaimed = at }
+    func deliverSharedCodex(_ event: HookEvent, to pane: Pane, at: Date, matchedOSCTurn: UUID? = nil) {
         var e = event
+        if e.receivedAtNanos == nil { e.receivedAtNanos = UInt64(at.timeIntervalSince1970 * 1_000_000_000) }
+        if [.sessionStart, .userPromptSubmit].contains(e.kind),
+           pane.hudClearedAt.map({ hudEventTime(e) > $0 }) ?? true {
+            pane.codexTurnClaimed = at
+        }
         let fg = pane.foregroundPID
         if fg > 0 {
             e.claudePGID = fg
             e.claudePID = ClaudeProcess.representative(ofGroup: fg) ?? e.claudePID
         }
         e.claudeAncestorGroups = []
-        handleHook(e, on: pane)
+        handleHook(e, on: pane, matchedOSCTurn: matchedOSCTurn, sharedCodexDelivery: true)
     }
 
     /// Codex (0.166) runs its hooks from its app-server: a child of the pane's foreground codex in
@@ -850,23 +1200,58 @@ extension LmuxController {
     /// above it (whose argv `codex resume` replays, whose exit ends the session), never for a
     /// nested agent: those run under the app-server, so their first ancestor group isn't the pane's.
     func codexRunnerAsCodex(_ pane: Pane, _ e: HookEvent) -> HookEvent {
-        guard e.agent == .codex, let pgid = e.claudePGID, let parent = e.claudeAncestorGroups.first else { return e }
+        guard e.agent == .codex, let pgid = e.claudePGID,
+              let parentGroup = e.claudeAncestorGroups.first, parentGroup > 0, parentGroup != pgid else { return e }
         let fg = pane.foregroundPID
-        guard fg > 0, pgid != fg, parent == fg else { return e }
+        guard fg == parentGroup else { return e }
         var e = e
         e.claudePGID = fg
         e.claudePID = ClaudeProcess.representative(ofGroup: fg) ?? e.claudePID
         return e
     }
 
+    /// true: the hook ran in a claude started underneath the pane's foreground claude (its
+    /// own group, the foreground group among its ancestors'). false: the foreground claude.
+    /// nil: can't tell (an older lmux-hook, no pty yet, or a claude from elsewhere).
+    func isNestedClaude(_ pane: Pane, _ e: HookEvent) -> Bool? {
+        guard let pgid = e.claudePGID else { return nil }
+        return isNestedClaude(pane, pgid: pgid, ancestorGroups: e.claudeAncestorGroups)
+    }
+
+    private func isNestedClaude(_ pane: Pane, pgid: Int32, ancestorGroups: [Int32]) -> Bool? {
+        let fg = pane.foregroundPID
+        guard fg > 0 else { return nil }
+        if pgid == fg { return false }
+        return ancestorGroups.contains(fg) ? true : nil
+    }
+
+    private func updateStatusLineBinding(for pane: Pane, previousSession: String?, event: HookEvent) {
+        let boundSession = pane.claudeSessionID
+        let sessionChanged = boundSession != previousSession
+        let restarted = event.kind == .sessionStart && event.source != "compact"
+        let previousBoundary = pane.statusLineBoundAtNanos
+        if sessionChanged || restarted || event.agent != .claude {
+            model.telemetryStore?.clearStatusLine(paneID: pane.id)
+        }
+        let eventAt = event.sentAtNanos.flatMap { $0 > 0 ? $0 : nil }
+            ?? clock_gettime_nsec_np(CLOCK_REALTIME)
+        if let previousBoundary, sessionChanged, boundSession == nil || event.agent != .claude {
+            pane.statusLineBoundAtNanos = max(previousBoundary, eventAt)
+        }
+        guard event.agent == .claude, let boundSession, !boundSession.isEmpty,
+              event.sessionID == boundSession, previousBoundary == nil || sessionChanged || restarted else { return }
+        // Hook delivery can race a newer SessionStart or a user clearing the pane.
+        pane.statusLineBoundAtNanos = max(previousBoundary ?? 0, eventAt)
+    }
+
     /// `permission_mode` values (Claude Code 2.1; Codex sends default / bypassPermissions / dontAsk).
     static let permissionModes: Set<String> = ["default", "plan", "acceptEdits", "auto", "bypassPermissions", "dontAsk"]
 
-    static func describe(_ r: NeedsInputReason) -> String {
+    static func describe(_ r: NeedsInputReason, agent: AgentKind = .claude) -> String {
         switch r {
         case .permission: return "Permission"
         case .elicitation: return "Question from an MCP server"
-        case .question: return "Claude has a question"
+        case .question: return "\(agent.displayName) has a question"
         case .planApproval: return "Plan ready for review"
         }
     }
@@ -875,9 +1260,9 @@ extension LmuxController {
         s.split(whereSeparator: \.isNewline).first.map { String($0.prefix(200)) }
     }
 
-    static func body(_ a: AgentAlert) -> String {
+    static func body(_ a: AgentAlert, agent: AgentKind = .claude) -> String {
         switch a {
-        case .needsInput(let r, let m): return "Needs input · " + (m ?? describe(r))
+        case .needsInput(let r, let m): return "Needs input · " + (m ?? describe(r, agent: agent))
         case .done(let last): return "Done" + (last.flatMap(firstLine).map { " · " + $0 } ?? "")
         case .failed(let type): return "Failed" + (type.map { " · " + $0 } ?? "")
         }

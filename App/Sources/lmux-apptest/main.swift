@@ -85,6 +85,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runScrollback()
             } else if args.contains("--gpu-idle") || args.contains("--gpu-idle-control") {
                 code = await runGpuIdle(control: args.contains("--gpu-idle-control"))
+            } else if args.contains("--statusline") {
+                code = await runStatusLineTelemetryTests()
+            } else if args.contains("--liquid-glass-telemetry") {
+                code = await runLiquidGlassTelemetry()
+            } else if args.contains("--liquid-glass-workbench") {
+                code = await runLiquidGlassWorkbench()
+            } else if args.contains("--liquid-glass-restore") {
+                code = await runLiquidGlassRestore()
+            } else if args.contains("--liquid-glass") {
+                code = await runLiquidGlass()
             } else if args.contains("--codex-real-restore") {
                 code = await runCodexRealRestore()
             } else if args.contains("--codex-real") {
@@ -95,12 +105,20 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runAgents()
             } else if args.contains("--codex") {
                 code = await runCodex()
+            } else if args.contains("--agy-restore") {
+                code = await runAgyRestore()
+            } else if args.contains("--agy") {
+                code = await runAgy()
             } else if args.contains("--e2e-bench") {
                 code = await runRewindBench()
             } else if args.contains("--e2e-hover") {
                 code = await runE2EHover()
             } else if args.contains("--e2e-running") {
                 code = await runE2ERunning()
+            } else if args.contains("--command-dock-transport") {
+                code = await runCommandDockTransportE2E()
+            } else if args.contains("--command-dock") {
+                code = await runCommandDockE2E()
             } else if args.contains("--e2e") {
                 code = await runE2E()
             } else if args.contains("--rewind") {
@@ -177,9 +195,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 code = await runPolishShots(URL(fileURLWithPath: args[i + 1]))
             } else if let i = args.firstIndex(of: "--screenshots"), i + 1 < args.count {
                 code = await runScreenshots(URL(fileURLWithPath: args[i + 1]))
+            } else if let index = args.firstIndex(of: "--inspector-terminal") {
+                code = await runInspectorTerminal(args.dropFirst(index + 1).first)
+            } else if let index = args.firstIndex(of: "--session-command-dock") {
+                code = await runSessionCommandDock(Array(args.dropFirst(index + 1)))
+            } else if args.contains("--inspector-ask") {
+                code = await runInspectorAsk()
             } else {
                 code = await runMain()
             }
+            traceHeadlessWindow("exit")
             fflush(stdout)
             _exit(code)
         }

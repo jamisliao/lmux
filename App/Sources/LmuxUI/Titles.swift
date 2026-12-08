@@ -72,6 +72,7 @@ extension LmuxController {
 
     /// After a Stop (Claude writes its `ai-title` around then): read it, debounced.
     func scheduleTitleRefresh(_ pane: Pane, delay: TimeInterval = LmuxController.titleDebounce) {
+        guard pane.agentKind != .agy else { return }
         titleWork[pane.id]?.cancel()
         let work = DispatchWorkItem { [weak self, weak pane] in
             MainActor.assumeIsolated {
@@ -84,21 +85,54 @@ extension LmuxController {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    /// Cancels debounced telemetry/title work and bumps the pane's telemetry epoch so in-flight async reads drop stale snapshots.
+    func resetTelemetryWork(for pane: Pane, codexQuotaSince: Date = Date()) {
+        telemetryGeneration[pane.id, default: 0] &+= 1
+        pane.hudCodexQuotaSince = max(codexQuotaSince, pane.hudCodexQuotaInvalidatedAt)
+        pane.hudChildReads.removeAll()
+        if !pane.sessionDocuments.isEmpty { pane.sessionDocuments = [] }
+        pane.hover.loadedPath = nil
+        pane.hover.stamp = nil
+        pane.hover.codexCwd = nil
+        telemetryWork.removeValue(forKey: pane.id)?.cancel()
+        titleWork.removeValue(forKey: pane.id)?.cancel()
+    }
+
+    /// Debounced incremental telemetry refresh from the active transcript/rollout via `TranscriptCache`.
+    func scheduleTelemetryRefresh(_ pane: Pane, delay: TimeInterval = 0.2) {
+        guard pane.agentKind != .agy, pane.transcriptPath != nil else { return }
+        telemetryWork[pane.id]?.cancel()
+        let work = DispatchWorkItem { [weak self, weak pane] in
+            MainActor.assumeIsolated {
+                guard let self, let pane else { return }
+                self.telemetryWork[pane.id] = nil
+                self.refreshTurns(pane)
+            }
+        }
+        telemetryWork[pane.id] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     /// Adopt Claude's `custom-title` / `ai-title` from the transcript (appended bytes only).
     func refreshTitleFromClaude(_ pane: Pane) {
-        guard let path = pane.transcriptPath else { return }
+        guard pane.agentKind != .agy, let path = pane.transcriptPath else { return }
         let sid = pane.titleSession
         let state = pane.titleState
         let codex = pane.runsCodex
+        let gen = telemetryGeneration[pane.id, default: 0]
+        let quotaSince = pane.hudCodexQuotaSince
         Task { [weak self, weak pane] in
             guard let self, let pane else { return }
-            let snap = codex ? await self.transcripts.codexSnapshot(pane: pane.id, path: path, withTitle: true)
+            let snap = codex ? await self.transcripts.codexSnapshot(pane: pane.id, path: path, withTitle: true, weeklyQuotaAfter: quotaSince)
                              : await self.transcripts.snapshot(pane: pane.id, path: path)
-            guard let snap else { return }
+            guard let snap, pane.transcriptPath == path, pane.titleSession == sid else { return }
+            if self.telemetryGeneration[pane.id, default: 0] == gen {
+                self.model.telemetryStore?.recordSnapshot(snap.telemetry, for: pane.id)
+            }
             var s = state
             s.apply(customTitle: snap.customTitle, aiTitle: snap.aiTitle)
             // A rename (or another session) while the file was read wins.
-            guard s != state, pane.titleSession == sid, pane.titleState == state else { return }
+            guard s != state, pane.titleState == state else { return }
             pane.titleState = s
             self.titlesChanged(pane)
         }
@@ -138,9 +172,15 @@ extension LmuxController {
         guard !headless else { return }
         let alert = NSAlert()
         alert.messageText = "Rename Tab"
+        let agentTitleName: String
+        switch pane.agentKind {
+        case .claude: agentTitleName = "Claude Code"
+        case .codex: agentTitleName = "Codex"
+        case .agy: agentTitleName = "Antigravity"
+        }
         alert.informativeText = pane.preview != nil
             ? "Leave empty to use the file name."
-            : "Leave empty to use \(pane.runsCodex ? "Codex" : "Claude Code")’s own title for the session."
+            : "Leave empty to use \(agentTitleName)’s own title for the session."
         let field = NSTextField(string: pane.titleState.isManual ? (pane.titleState.title ?? "") : "")
         field.placeholderString = pane.headerTitle
         field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)

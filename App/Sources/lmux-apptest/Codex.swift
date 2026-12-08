@@ -177,7 +177,8 @@ func runCodex() async -> Int32 {
     let dir = state.appendingPathComponent("fakecodex", isDirectory: true)
     try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
     let steps: [[(String, [String: Any])]] = [
-        [("SessionStart", ["source": "startup"]), ("UserPromptSubmit", ["prompt": "Run `cat note.txt`"]),
+        [("SessionStart", ["source": "startup"])],
+        [("UserPromptSubmit", ["prompt": "Run `cat note.txt`"]),
          ("PreToolUse", ["tool_name": "Bash", "tool_input": ["command": "cat note.txt"], "tool_use_id": "exec-1"]),
          ("PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "cat note.txt", "description": "May I read note.txt?"]])],
         [("PostToolUse", ["tool_name": "Bash", "tool_input": ["command": "cat note.txt"], "tool_response": "hello\n", "tool_use_id": "exec-1"]),
@@ -186,7 +187,7 @@ func runCodex() async -> Int32 {
     ]
     var script = "#!/bin/sh\n# fake codex: real payloads through the real lmux-hook, as Codex runs it\n"
     for (i, step) in steps.enumerated() {
-        if i > 0 { script += "while [ ! -f '\(dir.path)/go\(i)' ]; do sleep 0.05; done\n" }
+        script += "while [ ! -f '\(dir.path)/go\(i)' ]; do sleep 0.05; done\n"
         for (j, (name, extra)) in step.enumerated() {
             let f = dir.appendingPathComponent("\(i)-\(j)-\(name).json")
             try? CodexFixture.payload(name, extra).write(to: f, atomically: true, encoding: .utf8)
@@ -208,9 +209,23 @@ func runCodex() async -> Int32 {
     let ws = c.newWorkspace(select: false, program: launcher.path)
     ws.customTitle = "codex pane"
     let p = ws.panes[0]
+    // The synthetic CLI launches immediately. Let the pane acquire its foreground group
+    // before sending the first hook, then observe SessionStart before any other hook can bind it.
+    let foregroundReady = await waitFor(5) { c.foregroundIsCodex(p) }
+    r.check("the fake Codex is the pane's foreground process", foregroundReady, "pgid=\(p.foregroundPID)")
+    guard foregroundReady else { return finish(r, c) }
+    func releaseStep(_ step: Int) {
+        do {
+            try Data().write(to: dir.appendingPathComponent("go\(step)"), options: .atomic)
+        } catch {
+            r.check("release Codex fixture step \(step)", false, "\(error)")
+        }
+    }
+    releaseStep(0)
     r.check("SessionStart binds the pane to the Codex session (agent: codex)",
             await waitFor(5) { p.claudeSessionID == CodexFixture.sid } && p.agentKind == .codex && p.runsCodex,
             "\(p.claudeSessionID ?? "nil") \(p.agentKind)")
+    releaseStep(1)
     r.check("PermissionRequest: needs input, “Permission: Bash”", await waitFor(5) { p.needsInput }
             && p.alertDetail == "Permission: Bash", p.alertDetail ?? "nil")
     r.check("…one notification for it, ring + badge on the unfocused pane",
@@ -220,7 +235,7 @@ func runCodex() async -> Int32 {
     r.check("resume captured from the codex argv: session flags kept, prompt and image dropped",
             p.resumeCommand == "\(fake.path) resume -m gpt-6-luna -s workspace-write -c 'model_reasoning_effort=\"high\"' \(CodexFixture.sid)",
             p.resumeCommand ?? "nil")
-    try? "".write(to: dir.appendingPathComponent("go1"), atomically: true, encoding: .utf8)
+    releaseStep(2)
     r.check("Stop: done with the last reply", await waitFor(5) { p.display == .done("# Result") }, "\(p.display)")
     r.check("…exactly one more notification", c.notifier.postedCount == posted0 + 2
             && c.notifier.posted.last?.body == "Done · # Result", "\(c.notifier.posted.suffix(2))")
@@ -255,7 +270,7 @@ func runCodex() async -> Int32 {
     // Interrupt: back to idle, no alert.
     r.section = "codex interrupt"
     let before = c.notifier.postedCount
-    try? "".write(to: dir.appendingPathComponent("go2"), atomically: true, encoding: .utf8)
+    releaseStep(3)
     r.check("Interrupt after a new prompt: idle, no notification, no undo toast",
             await waitFor(5) { p.agent.state == .idle } && c.notifier.postedCount == before && c.pendingUndo == nil,
             "\(p.agent.state)")

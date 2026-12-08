@@ -1,0 +1,9 @@
+name: fix-command-handoff-leaf-and-one-click
+created: 2026-12-07
+phase: verify
+pipeline:
+  proposal: { status: skipped }
+  gherkin: { status: done, modified: ["beat/features/session-command-dock/session-command-dock.feature"] }
+  design: { status: skipped }
+  tasks: { status: done }
+verification: { status: passed, critical: 0, date: 2026-12-07 }

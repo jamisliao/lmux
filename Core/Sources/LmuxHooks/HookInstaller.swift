@@ -12,6 +12,11 @@ public enum HookInstaller {
     /// Which agent's file is edited: the events lmux listens to there, the argument the
     /// hook command passes to lmux-hook, and where lmux's group goes in each event array.
     public struct Target: Sendable, Equatable {
+        public enum GroupStyle: Sendable, Equatable {
+            case standard
+            case agyLifecycle
+        }
+
         public var events: [String]
         /// `lmux-hook <argument>` (tags the events with the agent); nil for Claude Code.
         public var argument: String?
@@ -19,6 +24,19 @@ public enum HookInstaller {
         /// trusted by their position (`<file>:<event>:<group>:<handler>`), so lmux's group goes
         /// last and the user's own hooks keep their positions (and their trust).
         public var appends: Bool
+        /// Top-level JSON key holding the hook events (`"hooks"` for Claude/Codex, `"lmux"` for Antigravity).
+        public var rootKey: String
+        /// Event array shape (`.standard` matcher-group wrappers vs `.agyLifecycle` flat/matcher hybrid).
+        public var style: GroupStyle
+
+        public init(events: [String], argument: String? = nil, appends: Bool,
+                    rootKey: String = "hooks", style: GroupStyle = .standard) {
+            self.events = events
+            self.argument = argument
+            self.appends = appends
+            self.rootKey = rootKey
+            self.style = style
+        }
 
         public static let claude = Target(events: HookInstaller.events, argument: nil, appends: false)
     }
@@ -35,15 +53,18 @@ public enum HookInstaller {
     public enum InstallError: Error, Equatable, CustomStringConvertible {
         case notAnObject(String)
         case duplicateKey(String)
+        case disabledGroupContainsForeignHooks(String)
         /// The file is no longer what the change was planned from (edited since): plan again.
         case changedSincePlanned(String)
         public var description: String {
             switch self {
             case .changedSincePlanned(let p): return "\(p) changed since the change was shown; nothing was written"
-            case .notAnObject(let w): return "unexpected settings shape: \(w) is not what Claude Code expects; refusing to edit"
+            case .notAnObject(let w): return "unexpected hooks file shape: \(w) has an invalid type; refusing to edit"
             case .duplicateKey(let k):
-                return "\"\(k)\" appears more than once in settings.json (Claude Code only reads the last one); "
+                return "\"\(k)\" appears more than once in the hooks file (JSON parsers only read the last one); "
                     + "merge them first, lmux won't guess which one to edit"
+            case .disabledGroupContainsForeignHooks(let k):
+                return "The disabled \"\(k)\" hook group contains other hooks. Move those hooks to a separate group before installing lmux hooks."
             }
         }
     }
@@ -52,7 +73,9 @@ public enum HookInstaller {
         public var installedEvents: [String]
         public var missingEvents: [String]
         public var commands: [String]
-        public var isComplete: Bool { missingEvents.isEmpty }
+        public var isDisabled: Bool = false
+        public var commandsByEvent: [String: [String]] = [:]
+        public var isComplete: Bool { !isDisabled && missingEvents.isEmpty }
     }
 
     public struct Change: Sendable {
@@ -67,20 +90,55 @@ public enum HookInstaller {
         public var changed: Bool { removesFile || before != after }
     }
 
-    /// Shell command for one hook entry. Outside lmux (`LMUX_PANE_ID` unset) or when the
-    /// binary is gone, the shell exits 0 without spawning anything.
-    public static func command(hookPath: String, argument: String? = nil) -> String {
-        let q = "'" + hookPath.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let arg = argument.map { " " + $0 } ?? ""
-        return "[ -n \"$LMUX_PANE_ID\" ] && [ -x \(q) ] && exec \(q)\(arg); exit 0 \(marker)"
+    private static func shellQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    static func group(hookPath: String, argument: String? = nil) -> JSONValue {
-        .object([.init("hooks", .array([.object([
+    private static func shellSafeArg(_ s: String) -> String {
+        let isSimple = !s.isEmpty && s.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-" || $0 == "."
+        }
+        return isSimple ? s : shellQuote(s)
+    }
+
+    /// Shell command for one hook entry. Outside lmux (`LMUX_PANE_ID` unset) or when the
+    /// binary is gone, the shell exits 0 without spawning anything.
+    public static func command(hookPath: String, argument: String? = nil, event: String? = nil,
+                               style: Target.GroupStyle = .standard, additionalArguments: [String] = []) -> String {
+        let q = shellQuote(hookPath)
+        var invocation = q
+        if let argument { invocation += " " + shellSafeArg(argument) }
+        if style == .agyLifecycle, let event { invocation += " " + shellSafeArg(event) }
+        for argument in additionalArguments { invocation += " " + shellSafeArg(argument) }
+        switch style {
+        case .standard:
+            return "[ -n \"$LMUX_PANE_ID\" ] && [ -x \(q) ] && exec \(invocation); exit 0 \(marker)"
+        case .agyLifecycle:
+            let fallback = (event == "PreToolUse" || event == "Stop") ? "{\"decision\":\"allow\"}" : "{}"
+            return "[ -n \"$LMUX_PANE_ID\" ] && [ -x \(q) ] && exec \(invocation); printf '%s\\n' '\(fallback)'; exit 0 \(marker)"
+        }
+    }
+
+    static func isFlatEvent(_ event: String, target: Target) -> Bool {
+        target.style == .agyLifecycle && event != "PreToolUse" && event != "PostToolUse"
+    }
+
+    private static func handler(command: String) -> JSONValue {
+        .object([
             .init("type", .string("command")),
-            .init("command", .string(command(hookPath: hookPath, argument: argument))),
+            .init("command", .string(command)),
             .init("timeout", .number("5")),
-        ])]))])
+        ])
+    }
+
+    static func desired(for event: String, hookPath: String, target: Target, additionalArguments: [String] = []) -> JSONValue {
+        let h = handler(command: command(hookPath: hookPath, argument: target.argument, event: event,
+                                         style: target.style, additionalArguments: additionalArguments))
+        if isFlatEvent(event, target: target) { return h }
+        if target.style == .agyLifecycle {
+            return .object([.init("matcher", .string("*")), .init("hooks", .array([h]))])
+        }
+        return .object([.init("hooks", .array([h]))])
     }
 
     static func isLmuxHandler(_ v: JSONValue) -> Bool {
@@ -102,30 +160,49 @@ public enum HookInstaller {
             return bom + (try install(into: String(text.dropFirst()), hookPath: hookPath, target: target))
         }
         let events = target.events
-        let desired = group(hookPath: hookPath, argument: target.argument)
+        let rootKey = target.rootKey
         guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            let fresh = JSONValue.object([.init("hooks", .object(events.map { .init($0, .array([desired])) }))])
+            let fresh = JSONValue.object([.init(rootKey, .object(events.map {
+                .init($0, .array([desired(for: $0, hookPath: hookPath, target: target)]))
+            }))])
             return fresh.render() + "\n"
         }
-        var doc = try document(text, events: events)
-        guard doc.root.member("hooks") != nil else {
-            try doc.prependMember([], key: "hooks", .object(events.map { .init($0, .array([desired])) }))
+        var doc = try document(text, events: events, target: target)
+        guard doc.root.member(rootKey) != nil else {
+            try doc.prependMember([], key: rootKey, .object(events.map {
+                .init($0, .array([desired(for: $0, hookPath: hookPath, target: target)]))
+            }))
             return doc.text
         }
         for event in events.reversed() {
-            let path: [JSONText.Step] = [.key("hooks"), .key(event)]
+            let path: [JSONText.Step] = [.key(rootKey), .key(event)]
+            let want = desired(for: event, hookPath: hookPath, target: target)
+            let flat = isFlatEvent(event, target: target)
             if let arr = doc.span(path) {
-                guard case .array(let groups) = try doc.value(arr) else { throw InstallError.notAnObject("hooks.\(event)") }
-                if groups.filter(containsLmux) == [desired] { continue }  // already exactly installed
-                try strip(&doc, path)
-                if target.appends { try doc.appendElement(path, desired) } else { try doc.prependElement(path, desired) }
+                guard case .array(let groups) = try doc.value(arr) else { throw InstallError.notAnObject("\(rootKey).\(event)") }
+                if groups.filter({ containsLmux($0, flat: flat) }) == [want] { continue }  // already exactly installed
+                try strip(&doc, path, flat: flat)
+                if target.appends { try doc.appendElement(path, want) } else { try doc.prependElement(path, want) }
             } else {
-                try doc.prependMember([.key("hooks")], key: event, .array([desired]))
+                try doc.prependMember([.key(rootKey)], key: event, .array([want]))
             }
         }
         // Drop lmux entries from events we no longer use.
-        for m in doc.span([.key("hooks")])?.members.reversed() ?? [] where !events.contains(m.key) {
-            try removeLmux(&doc, event: m.key)
+        for m in doc.span([.key(rootKey)])?.members.reversed() ?? [] where !events.contains(m.key) {
+            try removeLmux(&doc, event: m.key, target: target)
+        }
+        if target.style == .agyLifecycle, let group = doc.span([.key(rootKey)]),
+           case .object(let members) = try doc.value(group),
+           members.contains(where: { $0.key == "enabled" && $0.value == .bool(false) }) {
+            guard !members.contains(where: { member in
+                guard case .array(let entries) = member.value else { return false }
+                if isFlatEvent(member.key, target: target) { return !entries.allSatisfy(isLmuxHandler) }
+                return entries.contains { entry in
+                    guard case .array(let handlers)? = entry["hooks"] else { return true }
+                    return !handlers.allSatisfy(isLmuxHandler)
+                }
+            }) else { throw InstallError.disabledGroupContainsForeignHooks(rootKey) }
+            try doc.removeMember([.key(rootKey)], "enabled")
         }
         return doc.text
     }
@@ -138,10 +215,10 @@ public enum HookInstaller {
         public init(hooks: Bool = false, events: Set<String> = []) { self.hooks = hooks; self.events = events }
 
         /// What `original` (the settings text before install; nil = no file) already had.
-        public init(original: String?) {
+        public init(original: String?, target: Target = .claude) {
             guard var t = original else { return }
             if t.hasPrefix(HookInstaller.bom) { t.removeFirst() }
-            guard case .object(let hm)? = (try? JSONValue.parse(t))?["hooks"] else { return }
+            guard case .object(let hm)? = (try? JSONValue.parse(t))?[target.rootKey] else { return }
             hooks = true
             events = Set(hm.compactMap { m -> String? in if case .array = m.value { return m.key }; return nil })
         }
@@ -152,15 +229,23 @@ public enum HookInstaller {
         guard let text else { return nil }
         if text.hasPrefix(bom) { return try uninstall(from: String(text.dropFirst()), target: target, kept: kept).map { bom + $0 } }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return text }
-        var doc = try document(text, events: target.events)
-        guard let hooks = doc.root.member("hooks") else { return text }
+        var doc = try document(text, events: target.events, target: target)
+        guard let hooks = doc.root.member(target.rootKey) else { return text }
         var touched = false
-        for m in hooks.members.reversed() where try removeLmux(&doc, event: m.key, keepEmpty: kept?.events.contains(m.key) ?? false) {
+        for m in hooks.members.reversed() where try removeLmux(&doc, event: m.key, target: target, keepEmpty: kept?.events.contains(m.key) ?? false) {
             touched = true
         }
         guard touched else { return text }
-        if kept?.hooks != true, let h = doc.span([.key("hooks")]), h.members.isEmpty { try doc.removeMember([], "hooks") }
+        if kept?.hooks != true, let h = doc.span([.key(target.rootKey)]), h.members.isEmpty { try doc.removeMember([], target.rootKey) }
         return doc.text
+    }
+
+    private static func matchesTargetEvent(_ command: String, event: String, target: Target) -> Bool {
+        guard target.style == .agyLifecycle else { return true }
+        var args = ""
+        if let arg = target.argument { args += " " + shellSafeArg(arg) }
+        args += " " + shellSafeArg(event)
+        return command.contains("\(args);")
     }
 
     public static func status(of text: String?, target: Target = .claude) throws -> Status {
@@ -172,27 +257,46 @@ public enum HookInstaller {
         // What Claude Code sees: JSON.parse keeps the LAST of duplicate keys.
         guard case .object(let root) = try JSONValue.parse(text) else { throw InstallError.notAnObject("settings root") }
         var hooks: [JSONValue.Member] = []
-        if case .object(let m)? = root.last(where: { $0.key == "hooks" })?.value {
+        if case .object(let m)? = root.last(where: { $0.key == target.rootKey })?.value {
             for mem in m {
                 hooks.removeAll { $0.key == mem.key }
                 hooks.append(mem)
             }
         }
+        if target.style == .agyLifecycle, case .bool(false)? = hooks.last(where: { $0.key == "enabled" })?.value {
+            return Status(installedEvents: [], missingEvents: events, commands: [], isDisabled: true, commandsByEvent: [:])
+        }
         var installed: [String] = []
         var commands: [String] = []
+        var commandsByEvent: [String: [String]] = [:]
+        func record(_ h: JSONValue, for event: String, matchesAllTools: Bool = true) {
+            guard isLmuxHandler(h), case .string(let c)? = h["command"] else { return }
+            if !commands.contains(c) { commands.append(c) }
+            if !(commandsByEvent[event]?.contains(c) ?? false) {
+                commandsByEvent[event, default: []].append(c)
+            }
+            if matchesAllTools, matchesTargetEvent(c, event: event, target: target), !installed.contains(event) {
+                installed.append(event)
+            }
+        }
         for m in hooks {
             guard case .array(let groups) = m.value else { continue }
-            for g in groups {
-                guard case .array(let hs)? = g["hooks"] else { continue }
-                for h in hs where isLmuxHandler(h) {
-                    if !installed.contains(m.key) { installed.append(m.key) }
-                    if case .string(let c)? = h["command"], !commands.contains(c) { commands.append(c) }
+            if isFlatEvent(m.key, target: target) {
+                for h in groups { record(h, for: m.key) }
+            } else {
+                for g in groups {
+                    guard case .array(let hs)? = g["hooks"] else { continue }
+                    let matchesAllTools = target.style != .agyLifecycle || g["matcher"] == nil
+                        || g["matcher"] == .string("*") || g["matcher"] == .string("")
+                    for h in hs { record(h, for: m.key, matchesAllTools: matchesAllTools) }
                 }
             }
         }
         return Status(installedEvents: installed,
                       missingEvents: events.filter { !installed.contains($0) },
-                      commands: commands)
+                      commands: commands,
+                      isDisabled: false,
+                      commandsByEvent: commandsByEvent)
     }
 
     // MARK: File operations
@@ -221,7 +325,7 @@ public enum HookInstaller {
                           removesFile: rec.original == nil)
         }
         // Edited since install: cut lmux's lines out, keeping the empty containers the original had.
-        let kept = pristineDirectory.flatMap { Pristine.load($0, settingsPath) }.map { Kept(original: $0.original) }
+        let kept = pristineDirectory.flatMap { Pristine.load($0, settingsPath) }.map { Kept(original: $0.original, target: target) }
         return Change(path: settingsPath, before: before, after: try uninstall(from: before, target: target, kept: kept) ?? "",
                       kind: .uninstall)
     }
@@ -334,32 +438,41 @@ public enum HookInstaller {
 
     // MARK: Helpers
 
-    private static func containsLmux(_ group: JSONValue) -> Bool {
+    private static func containsLmux(_ group: JSONValue, flat: Bool = false) -> Bool {
+        if flat { return isLmuxHandler(group) }
         if case .array(let hs)? = group["hooks"] { return hs.contains(where: isLmuxHandler) }
         return false
     }
 
-    /// Parse and check the shape Claude Code expects (root and `hooks` objects, arrays per event).
-    private static func document(_ text: String, events: [String]) throws -> JSONText {
+    /// Parse and check the shape the agent expects (root and `rootKey` objects, arrays per event).
+    private static func document(_ text: String, events: [String], target: Target = .claude) throws -> JSONText {
         let v = try JSONValue.parse(text)
+        let rootKey = target.rootKey
         guard case .object(let rootMembers) = v else { throw InstallError.notAnObject("settings root") }
-        if rootMembers.filter({ $0.key == "hooks" }).count > 1 { throw InstallError.duplicateKey("hooks") }
-        if case .object(let hm)? = v["hooks"] {
+        if rootMembers.filter({ $0.key == rootKey }).count > 1 { throw InstallError.duplicateKey(rootKey) }
+        if case .object(let hm)? = v[rootKey] {
             var seen = Set<String>()
-            for m in hm where !seen.insert(m.key).inserted { throw InstallError.duplicateKey("hooks.\(m.key)") }
+            for m in hm where !seen.insert(m.key).inserted { throw InstallError.duplicateKey("\(rootKey).\(m.key)") }
         }
-        if let h = v["hooks"] {
-            guard case .object(let hookEvents) = h else { throw InstallError.notAnObject("hooks") }
+        if let h = v[rootKey] {
+            guard case .object(let hookEvents) = h else { throw InstallError.notAnObject(rootKey) }
             for e in hookEvents where events.contains(e.key) {
-                guard case .array = e.value else { throw InstallError.notAnObject("hooks.\(e.key)") }
+                guard case .array = e.value else { throw InstallError.notAnObject("\(rootKey).\(e.key)") }
             }
         }
         return try JSONText(text)
     }
 
     /// Remove lmux handlers from the event array at `path`; a group goes only if lmux emptied it.
-    private static func strip(_ doc: inout JSONText, _ path: [JSONText.Step]) throws {
+    private static func strip(_ doc: inout JSONText, _ path: [JSONText.Step], flat: Bool = false) throws {
         guard let arr = doc.span(path), arr.kind == .array else { return }
+        if flat {
+            for hi in arr.elements.indices.reversed() {
+                let h = try doc.value(arr.elements[hi])
+                if isLmuxHandler(h) { try doc.removeElement(path, hi) }
+            }
+            return
+        }
         for gi in arr.elements.indices.reversed() {
             let g = try doc.value(arr.elements[gi])
             guard containsLmux(g), case .array(let hs)? = g["hooks"] else { continue }
@@ -375,12 +488,13 @@ public enum HookInstaller {
 
     /// `strip`, and drop the event key if lmux's entries were all it had. True if anything changed.
     @discardableResult
-    private static func removeLmux(_ doc: inout JSONText, event: String, keepEmpty: Bool = false) throws -> Bool {
-        let path: [JSONText.Step] = [.key("hooks"), .key(event)]
+    private static func removeLmux(_ doc: inout JSONText, event: String, target: Target = .claude, keepEmpty: Bool = false) throws -> Bool {
+        let flat = isFlatEvent(event, target: target)
+        let path: [JSONText.Step] = [.key(target.rootKey), .key(event)]
         guard let arr = doc.span(path), arr.kind == .array,
-              case .array(let groups) = try doc.value(arr), groups.contains(where: containsLmux) else { return false }
-        try strip(&doc, path)
-        if !keepEmpty, let after = doc.span(path), after.elements.isEmpty { try doc.removeMember([.key("hooks")], event) }
+              case .array(let groups) = try doc.value(arr), groups.contains(where: { containsLmux($0, flat: flat) }) else { return false }
+        try strip(&doc, path, flat: flat)
+        if !keepEmpty, let after = doc.span(path), after.elements.isEmpty { try doc.removeMember([.key(target.rootKey)], event) }
         return true
     }
 }

@@ -64,6 +64,7 @@ for f in "$APP_DIR/Resources/Fonts/"*; do
 done
 xcrun swift "$APP_DIR/scripts/check-fonts.swift" "$OUT/Contents/Resources/Fonts"
 cp "$APP_DIR/../LICENSE" "$APP_DIR/THIRD_PARTY_NOTICES.md" "$OUT/Contents/Resources/"
+cp -R "$APP_DIR/Resources/Mermaid" "$OUT/Contents/Resources/"
 
 cat > "$OUT/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -124,10 +125,14 @@ if [ "$CONFIG" = release ]; then
   strip -x "$OUT/Contents/MacOS/lmux" "$OUT/Contents/Resources/bin/lmux" "$OUT/Contents/Resources/bin/lmux-hook"
 fi
 
-# Ad-hoc sign so TCC / input methods treat it as a stable app identity.
+# Sign before publishing the bundle. A fixed identity keeps its TCC requirement stable.
 STAGED_APP="$STAGING/lmux.app"
 mv "$OUT" "$STAGED_APP"
-codesign --force --sign - "$STAGED_APP" >/dev/null 2>&1 || true
+if [ -n "${LMUX_CODESIGN_IDENTITY:-}" ]; then
+  codesign --force --sign "$LMUX_CODESIGN_IDENTITY" "$STAGED_APP"
+else
+  codesign --force --sign - "$STAGED_APP" >/dev/null 2>&1 || true
+fi
 
 # Rename on the same volume. Unlike mv, rename cannot accidentally put the
 # new bundle inside another bundle that has just appeared at the output path.

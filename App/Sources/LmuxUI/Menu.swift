@@ -36,6 +36,8 @@ extension LmuxController {
         add(appMenu, "Uninstall Claude Code Hooks…", #selector(uninstallHooksMenu(_:)))
         add(appMenu, "Install Codex Hooks…", #selector(installCodexHooksMenu(_:)))
         add(appMenu, "Uninstall Codex Hooks…", #selector(uninstallCodexHooksMenu(_:)))
+        add(appMenu, "Install Antigravity Hooks…", #selector(installAgyHooksMenu(_:)))
+        add(appMenu, "Uninstall Antigravity Hooks…", #selector(uninstallAgyHooksMenu(_:)))
         appMenu.addItem(.separator())
         secureInputMenuItem = add(appMenu, "Secure Keyboard Entry", #selector(menuToggleSecureInput(_:)))
         secureInputMenuItem?.state = secureKeyboardEntry ? .on : .off
@@ -67,8 +69,17 @@ extension LmuxController {
 
         let editItem = NSMenuItem()
         let edit = NSMenu(title: "Edit")
-        add(edit, "Undo Send", #selector(menuUndoSend(_:)), fallback: ("z", .command))
+        undoSendMenuItem = add(edit, "Undo Send", #selector(menuUndoSend(_:)), fallback: ("z", .command))
+        let undoItem = NSMenuItem(title: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        undoItem.keyEquivalentModifierMask = .command
+        edit.addItem(undoItem)
+        let redoItem = NSMenuItem(title: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(redoItem)
         edit.addItem(.separator())
+        let cutItem = NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        cutItem.keyEquivalentModifierMask = .command
+        edit.addItem(cutItem)
         edit.addItem(withTitle: "Copy", action: #selector(SurfaceView.copy(_:)), keyEquivalent: "c")
         add(edit, "Copy Original Reply", #selector(menuCopyOriginal(_:)), fallback: ("c", [.command, .option]))
         edit.addItem(withTitle: "Paste", action: #selector(SurfaceView.paste(_:)), keyEquivalent: "v")
@@ -81,9 +92,12 @@ extension LmuxController {
         editItem.submenu = edit
         main.addItem(editItem)
 
-        let viewItem = NSMenuItem()
+        let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let view = NSMenu(title: "View")
         add(view, "Toggle Sidebar", #selector(menuToggleSidebar(_:)), fallback: ("s", [.command, .control]), id: "toggleSidebar")
+        add(view, "Toggle Inspector", #selector(menuToggleInspector(_:)), fallback: ("b", [.command, .option]), id: "toggleInspector")
+        add(view, "Open Inspector Terminal", #selector(menuOpenInspectorTerminal(_:)),
+            fallback: ("t", [.command, .control]), id: "openInspectorTerminal")
         add(view, "Search History", #selector(menuSearchHistory(_:)), fallback: ("h", [.command, .shift]))
         view.addItem(.separator())
         splitZoomMenuItem = add(view, "Zoom Split", #selector(menuToggleSplitZoom(_:)), ghostty: "toggle_split_zoom",
@@ -112,6 +126,7 @@ extension LmuxController {
         win.addItem(.separator())
         add(win, "Next Pane", #selector(menuNextPane(_:)), ghostty: "goto_split:next", fallback: ("]", .command))
         add(win, "Previous Pane", #selector(menuPreviousPane(_:)), ghostty: "goto_split:previous", fallback: ("[", .command))
+        add(win, "Focus Command Dock", #selector(menuFocusCommandDock(_:)), fallback: ("k", [.command, .shift]), id: "focusCommandDock")
         add(win, "Next Tab", #selector(menuNextTab(_:)), ghostty: "next_tab", fallback: ("]", [.command, .shift]))
         add(win, "Previous Tab", #selector(menuPreviousTab(_:)), ghostty: "previous_tab", fallback: ("[", [.command, .shift]))
         add(win, "Move Tab Right", #selector(menuMoveTabRight(_:)), fallback: ("]", [.command, .shift, .option]), id: "moveTabRight")
@@ -153,6 +168,7 @@ extension LmuxController {
                      fallback: (String, NSEvent.ModifierFlags)? = nil, id: String? = nil) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
         item.target = self
+        if let id { item.identifier = NSUserInterfaceItemIdentifier(id) }
         if let id, let s = settings.shortcuts[id], let (key, mods) = parseShortcut(s) {
             // An lmux-only shortcut the user changed (imported from cmux).
             item.keyEquivalent = key
@@ -220,8 +236,9 @@ extension LmuxController {
     @objc func menuGhosttyBinding(_ s: Any?) {
         guard let action = (s as? NSMenuItem)?.representedObject as? String else { return }
         // Font size or Clear Screen would redraw a pane lmux is reading to drive Claude's rewind.
-        guard focusedPane?.surface?.inputHeld != true else { NSSound.beep(); return }
-        _ = focusedPane?.surface?.performBindingAction(action)
+        let surface = focusedInspectorTerminal ?? focusedPane?.surface
+        guard surface?.inputHeld != true else { NSSound.beep(); return }
+        _ = surface?.performBindingAction(action)
     }
 
     @objc func menuNewWorkspace(_ s: Any?) {
@@ -234,9 +251,12 @@ extension LmuxController {
     @objc func menuMoveTabRight(_ s: Any?) { moveFocusedTab(1) }
     @objc func menuMoveTabLeft(_ s: Any?) { moveFocusedTab(-1) }
     @objc func menuSelectTab(_ s: Any?) { if let tag = (s as? NSMenuItem)?.tag { selectTab(number: tag) } }
-    @objc func menuRenameTab(_ s: Any?) { if let p = focusedPane { promptRenamePane(p) } }
+    @objc func menuRenameTab(_ s: Any?) {
+        guard !inspectorTerminalHasFocus, let p = focusedPane else { return }
+        promptRenamePane(p)
+    }
     @objc func menuCloseOtherTabs(_ s: Any?) {
-        guard let p = focusedPane, let leaf = p.workspace?.root.find(p) else { return }
+        guard !inspectorTerminalHasFocus, let p = focusedPane, let leaf = p.workspace?.root.find(p) else { return }
         requestCloseTabs(leaf.tabs, anchor: p)
     }
     /// The focused pane is one of several tabs (⌘W says "Close Tab").
@@ -245,11 +265,30 @@ extension LmuxController {
     @objc func menuSplitDown(_ s: Any?) { if let p = focusedPane { split(p, .down) } }
     @objc func menuForkSession(_ s: Any?) { if let p = focusedPane { forkSession(p) } }
     @objc func menuClosePane(_ s: Any?) {
+        if let terminal = focusedInspectorTerminal {
+            requestCloseInspectorTerminal(terminal)
+            return
+        }
         if model.isMultiSelection { requestCloseWorkspaces(model.selectedWorkspaces) } else if let p = focusedPane { requestClosePane(p) }
     }
     @objc func menuCloseWorkspace(_ s: Any?) { requestCloseWorkspaces(model.selectedWorkspaces) }
     @objc func menuRename(_ s: Any?) { if let w = model.selected { promptRename(w) } }
     @objc func menuToggleSidebar(_ s: Any?) { toggleSidebar() }
+    @objc func menuToggleInspector(_ s: Any?) { toggleInspector() }
+    func revealAndLaunchInspectorTerminal() {
+        guard let workspace = model.selected else { return }
+        showInspectorTab(.terminal)
+        root?.layoutSubtreeIfNeeded()
+        guard root?.rightInspectorHost.isHidden == false else {
+            pendingInspectorTerminalFocus = nil
+            return
+        }
+        openInspectorTerminal(in: workspace)
+        updateInspectorTerminalVisibility()
+    }
+    @objc func menuOpenInspectorTerminal(_ s: Any?) {
+        revealAndLaunchInspectorTerminal()
+    }
     @objc func menuToggleSplitZoom(_ s: Any?) { toggleSplitZoom() }
     @objc func menuSearchHistory(_ s: Any?) { searchHistory() }
 
@@ -280,6 +319,7 @@ extension LmuxController {
     @objc func menuNextNeedsInput(_ s: Any?) { jumpToNextNeedsInput() }
     @objc func menuNextPane(_ s: Any?) { moveFocus(.next) }
     @objc func menuPreviousPane(_ s: Any?) { moveFocus(.previous) }
+    @objc func menuFocusCommandDock(_ s: Any?) { focusCommandDock() }
     @objc func menuNextWorkspace(_ s: Any?) { selectRelative(1) }
     @objc func menuPreviousWorkspace(_ s: Any?) { selectRelative(-1) }
     @objc func menuSelectWorkspace(_ s: Any?) {

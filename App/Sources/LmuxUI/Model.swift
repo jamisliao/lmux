@@ -90,8 +90,10 @@ public final class Pane: Identifiable {
 
     /// Terminal title (OSC 0/2).
     public var title: String = ""
-    /// Working directory (OSC 7 via Ghostty's pwd action).
+    /// Working directory seeded at launch and updated by terminal or preview activity.
     public var cwd: String?
+    /// Latest working directory reported by the terminal through OSC 7.
+    @ObservationIgnored var reportedWorkingDirectory: String?
     public var branch: String?
 
     // Sidebar rows observe their presentation independently of the agent's internal state.
@@ -113,9 +115,50 @@ public final class Pane: Identifiable {
         didSet {
             let presentation = AgentPresentation(agent)
             if presentation != agentPresentation { agentPresentation = presentation }
-            if agent.state != oldValue.state { agentStateChanged() }
+            if agent.state != oldValue.state {
+                if agent.state == .done { finishHUDActivity(openHUDActivityID, at: Date()) }
+                agentStateChanged()
+            }
         }
     }
+    struct HUDActivity {
+        let id = UUID()
+        let startedAt: Date
+        var endedAt: Date?
+    }
+
+    // The turn can outlive a transient idle presentation (for example after a permission reply).
+    var hudActivity: HUDActivity?
+    var hudActivityStartedAt: Date? { hudActivity?.startedAt }
+    var hudActivityEndedAt: Date? { hudActivity?.endedAt }
+    var openHUDActivityID: UUID? { hudActivity?.endedAt == nil ? hudActivity?.id : nil }
+    @ObservationIgnored var hudClearedAt: Date?
+    @ObservationIgnored var hudInterruptedAt: Date?
+
+    func startHUDActivity(at time: Date) {
+        guard hudClearedAt.map({ time > $0 }) ?? true,
+              hudActivity.map({ time > $0.startedAt }) ?? true else { return }
+        hudActivity = HUDActivity(startedAt: time)
+    }
+
+    func finishHUDActivity(_ id: UUID?, at time: Date) {
+        guard let id, var activity = hudActivity, activity.id == id,
+              activity.endedAt == nil, time >= activity.startedAt else { return }
+        activity.endedAt = time
+        hudActivity = activity
+    }
+
+    func clearHUDActivity(at time: Date) {
+        guard hudActivity.map({ time >= $0.startedAt }) ?? true else { return }
+        hudActivity = nil
+        hudClearedAt = max(hudClearedAt ?? .distantPast, time)
+    }
+    var hudCodexQuotaSince = Date()
+    /// An explicit clear or auth report invalidates quota even if a delayed binder proves an earlier start.
+    @ObservationIgnored var hudCodexQuotaInvalidatedAt = Date.distantPast
+    enum HUDChildReadState: Equatable { case loading(token: UInt64, final: Bool), loaded }
+    @ObservationIgnored var hudChildReads: [String: HUDChildReadState] = [:]
+    @ObservationIgnored var hudChildReadToken: UInt64 = 0
     /// Last main-agent tool name while running.
     public var lastTool: String?
     /// Detail text of the last alert (permission message, last reply, error).
@@ -124,6 +167,12 @@ public final class Pane: Identifiable {
     public var failed = false {
         didSet { if failed != oldValue { agentStateChanged() } }
     }
+    /// True while one or more native ask sessions are queued for this pane.
+    public var hasPendingAsk = false {
+        didSet { if hasPendingAsk != oldValue { agentStateChanged() } }
+    }
+    /// Title of the active pending ask session shown in sidebar/notification detail.
+    public var pendingAskTitle: String?
     /// When the state `lmux list` shows last changed, and when lmux last typed into the pane on
     /// request (`lmux send`, `new-workspace --cmd`): `lmux wait` only ends on a state that came after.
     @ObservationIgnored var stateChangedAt = Date.distantPast
@@ -141,9 +190,25 @@ public final class Pane: Identifiable {
     /// that state instead of resetting it.
     @ObservationIgnored var restoredDoneSession: String?
     /// Claude Code (or Codex) session running here (from hook events), for resume on restore.
-    public var claudeSessionID: String?
+    public var claudeSessionID: String? {
+        didSet {
+            if oldValue != claudeSessionID {
+                hudActivity = nil
+                hudCodexQuotaSince = Date()
+                hudChildReads.removeAll()
+                sessionDocuments = []
+            }
+        }
+    }
+    /// Existing `.md` and `.html` files created or modified during this pane's active session.
+    public var sessionDocuments: [SessionDocument] = []
+    /// Observable command handoffs for the active Claude session in this pane.
+    public var commandHandoffs = SessionCommandHandoffState()
+    @ObservationIgnored var statusLineBoundAtNanos: UInt64?
     /// Which agent that session belongs to (the hook events say; persisted).
     public var agentKind: AgentKind = .claude
+    /// Model identifier reported by hook events before transcript usage arrives.
+    public var hookModel: String?
     /// pid of the claude process running that session (from lmux-hook), if known.
     @ObservationIgnored var claudePID: Int32?
     /// Its replayable environment (`CLAUDE_CONFIG_DIR`, …) as lmux-hook reported it.
@@ -197,6 +262,8 @@ public final class Pane: Identifiable {
     /// Drops `programArgv` when that job's leader execs (kqueue): a shell that forked the next job
     /// becomes it in place, same group.
     @ObservationIgnored var programArgvWatch: DispatchSourceProcess?
+    /// Non-blocking kqueue probe for `exec` on the cached foreground pid before async dispatch runs.
+    @ObservationIgnored var programArgvExec: ProcExecProbe?
     @ObservationIgnored var programIgnoredLogged: pid_t = 0
     /// Title of the Claude session in this pane (R16: Claude's own, or a manual name), persisted.
     public var titleState = TitleState()
@@ -269,6 +336,9 @@ public final class Pane: Identifiable {
     }
 
     public var display: AgentDisplay {
+        if hasPendingAsk {
+            return .needsInput(pendingAskTitle ?? "待確認")
+        }
         switch agentPresentation.state {
         case .idle: return .idle
         case .running: return .running(runningDetail)
@@ -312,6 +382,7 @@ public final class Pane: Identifiable {
     }
 
     public var needsInput: Bool {
+        if hasPendingAsk { return true }
         if case .needsInput = agentPresentation.state { return true }
         return false
     }
@@ -338,7 +409,7 @@ public final class Pane: Identifiable {
     var terminalTitle: String? {
         let t = Pane.displayTitle(title)
         if t.isEmpty || Pane.isPathTitle(t) { return nil }
-        if ["claude code", "claude", "codex"].contains(t.lowercased()) { return nil }
+        if ["claude code", "claude", "codex", "agy", "antigravity"].contains(t.lowercased()) { return nil }
         return t
     }
 
@@ -481,7 +552,13 @@ public final class SplitNode {
     }
 
     /// The leaf's tab strip (made the first time it shows).
-    private(set) lazy var strip = TabStripView(node: self)
+    private(set) var existingStrip: TabStripView?
+    var strip: TabStripView {
+        if let existingStrip { return existingStrip }
+        let strip = TabStripView(node: self)
+        existingStrip = strip
+        return strip
+    }
     /// More than one tab (saved as tabs, ⌘W closes a tab).
     var hasTabs: Bool { tabs.count > 1 }
     /// The strip shows on every leaf (cmux's default), or only on one with tabs (the setting off).
@@ -511,7 +588,12 @@ public final class Workspace: Identifiable {
     public private(set) var panes: [Pane] = []
     /// Left unattended past the reminder delay (the row's glyph breathes): since when.
     public internal(set) var unattendedSince: Date?
-    public var focusedPane: Pane?
+    public var focusedPane: Pane? {
+        didSet { if let focusedPane, focusedPane.surface != nil { lastHUDTerminal = focusedPane } }
+    }
+    weak var lastHUDTerminal: Pane?
+    var inspectorTerminal: SurfaceView?
+    var startingDirectory: String?
     /// sidebar 是否展開這個 workspace 的 Tab 子列（beat: sidebar-tab-tree.feature）。存進 layout.json。
     /// 只剩 1 個 tab 時不顯示 Tab 子列，但這個值不變，所以 tab 數回到 2 個以上會回到原本的狀態。
     public var tabsExpanded = false
@@ -525,11 +607,16 @@ public final class Workspace: Identifiable {
     /// until toggled back. Saved in layout.json, so a relaunch comes back zoomed.
     public var zoomedPane: Pane?
 
-    init(id: String, accent: Int, root: SplitNode) {
+    init(id: String, accent: Int, root: SplitNode, startingDirectory: String? = nil) {
         self.id = id
         self.accent = accent
         self.root = root
         structureChanged()
+        self.startingDirectory = ([startingDirectory].compactMap { $0 } + panes.compactMap { $0.surface == nil ? nil : $0.cwd })
+            .first { path in
+                var directory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+            }
     }
 
     func structureChanged() {
@@ -561,7 +648,7 @@ public final class Workspace: Identifiable {
         let shown = title
         func own(_ p: Pane) -> String {
             let t = p.headerTitle
-            return t == shown ? (running(p) ?? t) : t
+            return (!p.titleState.isManual && t == shown) ? (running(p) ?? t) : t
         }
         let groups = Dictionary(grouping: panes.enumerated(), by: { own($0.element) })
         for (title, members) in groups {
@@ -771,12 +858,66 @@ public struct NotificationEntry: Identifiable, Equatable {
     }
 }
 
+public enum InspectorTab: String, Codable, CaseIterable {
+    case ask
+    case preview
+    case documents
+    case diff
+    case trace
+    case terminal
+}
+
+public enum WorkspaceFilter: String, CaseIterable {
+    case all
+    case active
+    case needsInput
+
+    public var title: String {
+        switch self {
+        case .all: return "全部"
+        case .active: return "進行中"
+        case .needsInput: return "需要確認"
+        }
+    }
+
+    @MainActor
+    public func matches(_ ws: Workspace) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .active:
+            if case .running = ws.rowState { return true }
+            return false
+        case .needsInput:
+            if case .needsInput = ws.rowState { return true }
+            return false
+        }
+    }
+}
+
 @MainActor @Observable
 public final class AppModel {
     public var workspaces: [Workspace] = [] { didSet { for w in workspaces { w.model = self } } }
     public var selectedID: String?
     public var sidebarVisible = true
     public var sidebarWidth: CGFloat = LmuxTokens.Layout.sidebarWidthDefault
+    public var inspectorVisible: Bool = true
+    public var inspectorWidth: CGFloat = LmuxTokens.Layout.rightInspectorWidthDefault
+    public var inspectorTab: InspectorTab = .preview
+    public var lastNonAskInspectorTab: InspectorTab = .preview
+    public var inspectorAutoOpenedByAsk: Bool = false
+    /// Changing it drops the multi-selection, so ⌘W never closes rows the filter hides.
+    public var workspaceFilter: WorkspaceFilter = .all { didSet { if workspaceFilter != oldValue { selection = [] } } }
+    public var filteredWorkspaces: [Workspace] {
+        if workspaceFilter == .all { return workspaces }
+        return workspaces.filter { workspaceFilter.matches($0) }
+    }
+    public var inspectorPreviewURLByWorkspace: [String: URL] = [:]
+    public var inspectorPreviewRootByWorkspace: [String: PreviewRoot] = [:]
+    public var reduceMotionOverride: Bool?
+    @ObservationIgnored var telemetryStore: AgentTelemetryStore?
+    @ObservationIgnored public let gitDiffService = GitDiffService()
+    public let askStore = AskSessionStore()
     /// What the sidebar's elapsed times are measured against: moved by a minute tick that
     /// only runs while a visible sidebar shows a Done / Failed row.
     public var clock = Date()
@@ -849,7 +990,7 @@ public final class AppModel {
     }
     /// The selected workspaces in sidebar order (the active one alone without a multi-selection).
     public var selectedWorkspaces: [Workspace] {
-        isMultiSelection ? workspaces.filter { selection.contains($0.id) } : (selected.map { [$0] } ?? [])
+        isMultiSelection ? filteredWorkspaces.filter { selection.contains($0.id) } : (selected.map { [$0] } ?? [])
     }
     public var totalUnread: Int { workspaces.reduce(0) { $0 + $1.unread } }
 

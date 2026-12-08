@@ -69,6 +69,7 @@ extension LmuxController {
     func insert(_ tab: Pane, into leaf: SplitNode, at index: Int, _ ws: Workspace, select: Bool) {
         let pc = leaf.pinnedCount
         let at = tab.pinned ? min(index, pc) : max(index, pc)
+        let prevFocused = ws.focusedPane
         leaf.tabs.insert(tab, at: min(max(at, 0), leaf.tabs.count))
         tab.surface?.setOcclusion(visible: false)
         ws.structureChanged()
@@ -81,6 +82,7 @@ extension LmuxController {
         if ws === model.selected {
             rebuildContent()
             focusCurrent()
+            if ws.focusedPane !== prevFocused { activePaneDidChange(to: ws.focusedPane, in: ws) }
         }
         scheduleSave()
     }
@@ -88,11 +90,13 @@ extension LmuxController {
     /// Bring `tab` to the front of its leaf (and focus it there).
     public func selectTab(_ tab: Pane) {
         guard let ws = tab.workspace, let leaf = ws.root.find(tab) else { return }
+        let prevFocused = ws.focusedPane
         let changed = showTab(tab, in: leaf, ws)
         ws.focusedPane = tab
         if ws === model.selected {
             if changed { rebuildContent() }
             focusCurrent()
+            if ws.focusedPane !== prevFocused { activePaneDidChange(to: tab, in: ws) }
         }
         if changed { scheduleSave() }
     }
@@ -130,6 +134,8 @@ extension LmuxController {
     /// (the left one for the last), the leaf stays. Closing a tab behind keeps the shown one.
     func closeTab(_ tab: Pane, in leaf: SplitNode) {
         guard let ws = tab.workspace, let i = leaf.tabs.firstIndex(where: { $0 === tab }) else { return }
+        let prevFocused = ws.focusedPane
+        let focusedInspector = focusedInspectorTerminal
         leaf.tabs.remove(at: i)
         if leaf.shownTab === tab {
             let next = leaf.tabs[min(i, leaf.tabs.count - 1)]
@@ -138,12 +144,13 @@ extension LmuxController {
             if ws.zoomedPane === tab { ws.zoomedPane = next }
         }
         // Down to one tab with the strip off for one: no strip (it may still sit in the closed tab's view).
-        if !leaf.hasStrip { leaf.strip.removeFromSuperview() }
+        if !leaf.hasStrip { leaf.existingStrip?.removeFromSuperview() }
         discard(tab)
         ws.structureChanged()
         if ws === model.selected {
             rebuildContent()
-            focusCurrent()
+            restoreFocusAfterCentralClose(focusedInspector)
+            if ws.focusedPane !== prevFocused { activePaneDidChange(to: ws.focusedPane, in: ws) }
         }
         scheduleSave()
     }
@@ -159,7 +166,7 @@ extension LmuxController {
         tabs.insert(tab, at: to)
         leaf.tabs = tabs
         ws.structureChanged()
-        leaf.strip.update()
+        leaf.existingStrip?.update()
         scheduleSave()
     }
 
@@ -222,8 +229,8 @@ extension LmuxController {
 
     // MARK: Moving tabs between panes
 
-    /// Take `tab` out of its leaf without closing it (it moves): the leaf shows its next tab, or (its
-    /// last tab) goes like a closed pane, or (the workspace's last pane) the workspace goes.
+    /// Take `tab` out of its leaf without closing it (it moves). The leaf shows its next tab or
+    /// collapses. A workspace with a live Inspector shell gets a replacement central pane.
     func detach(_ tab: Pane) {
         guard let ws = tab.workspace, let leaf = ws.root.find(tab), let i = leaf.tabs.firstIndex(where: { $0 === tab }) else { return }
         // The zoom ends only if it was on this tab's pane (it goes, or shows another tab).
@@ -237,7 +244,7 @@ extension LmuxController {
             leaf.tabs.remove(at: i)
             if leaf.shownTab === tab { leaf.content = .pane(leaf.tabs[min(i, leaf.tabs.count - 1)]) }
             if ws.focusedPane === tab { ws.focusedPane = leaf.shownTab }
-        } else if !removeLeaf(leaf, in: ws, leaving: tab) {
+        } else if !removeLeaf(leaf, in: ws, leaving: tab), !replaceLastPaneForInspector(in: ws) {
             // The workspace's only pane: the workspace goes, the pane lives on where it went.
             leaf.tabs = []
             ws.structureChanged()
@@ -379,7 +386,7 @@ extension LmuxController {
             switch n.content {
             case .pane:
                 guard n.hasStrip else { return }
-                let s = n.strip
+                guard let s = ws === model.selected ? n.strip : n.existingStrip else { return }
                 if s.controller == nil { s.controller = self }
                 s.update()
             case .split(_, let a, let b): walk(a); walk(b)
@@ -515,7 +522,7 @@ public final class TabStripView: NSView {
     private(set) var selected = 0
     private var hovered: Int?
     private var hoveredButton: Int?
-    /// The pane is focused (the accent line has its color).
+    /// Whether the shown tab has keyboard focus.
     private(set) var focused = false
     /// The leaf's pane is zoomed (the shown tab gets the exit-zoom button).
     private(set) var zoomed = false
@@ -587,10 +594,22 @@ public final class TabStripView: NSView {
     private var tabsWidth: CGFloat { max(0, bounds.width - Self.laneWidth - badgeWidth) }
     private var badgeWidth: CGFloat { modeBadge.map { ModeBadge.size($0).width + 8 } ?? 0 }
     private var contentWidth: CGFloat { items.reduce(0) { $0 + $1.width } }
+    private var isOverflowing: Bool { !items.isEmpty && contentWidth + 24 > tabsWidth }
+    private var tabsClipWidth: CGFloat { isOverflowing ? max(0, tabsWidth - 24) : tabsWidth }
 
     func tabRect(_ i: Int) -> NSRect {
         let x = items.prefix(i).reduce(0) { $0 + $1.width } - scroll
         return NSRect(x: x, y: 0, width: items.indices.contains(i) ? items[i].width : 0, height: bounds.height)
+    }
+
+    public var newTabRect: NSRect {
+        let x: CGFloat
+        if isOverflowing {
+            x = max(0, tabsWidth - 22)
+        } else {
+            x = (items.last.map { _ in tabRect(items.count - 1).maxX } ?? 0) + 4
+        }
+        return NSRect(x: x, y: (bounds.height - 20) / 2, width: 20, height: 20)
     }
 
     func closeRect(_ i: Int) -> NSRect {
@@ -605,18 +624,21 @@ public final class TabStripView: NSView {
         return NSRect(x: c.minX - 2 - Self.slot, y: c.minY, width: Self.slot, height: Self.slot)
     }
 
-    /// The buttons on the right: 0 new tab, 1 split right, 2 split down.
-    func buttonRect(_ b: Int) -> NSRect {
+    /// The buttons on the right: 0 split right, 1 split down, 2 close pane.
+    public func buttonRect(_ b: Int) -> NSRect {
         let x = bounds.width - Self.laneWidth + 6 + CGFloat(b) * (Self.buttonWidth + Self.buttonGap)
-        return NSRect(x: x, y: 0, width: Self.buttonWidth, height: bounds.height)
+        return NSRect(x: x, y: (bounds.height - Self.buttonWidth) / 2, width: Self.buttonWidth, height: Self.buttonWidth)
     }
 
     func index(at p: NSPoint) -> Int? {
-        guard p.x >= 0, p.x < tabsWidth else { return nil }
+        guard p.x >= 0, p.x < tabsClipWidth else { return nil }
         return items.indices.first { tabRect($0).minX <= p.x && p.x < tabRect($0).maxX }
     }
 
-    func button(at p: NSPoint) -> Int? { (0..<3).first { buttonRect($0).contains(p) } }
+    func button(at p: NSPoint) -> Int? {
+        if newTabRect.maxX <= tabsWidth && newTabRect.contains(p) { return 100 }
+        return (0..<3).first { buttonRect($0).contains(p) }
+    }
 
     /// Where a tab dropped at `x` goes: before the tab whose middle is right of `x`.
     func insertionIndex(at x: CGFloat) -> Int {
@@ -625,18 +647,18 @@ public final class TabStripView: NSView {
 
     func insertionX(_ i: Int) -> CGFloat {
         guard !items.isEmpty else { return 0 }
-        return i < items.count ? tabRect(i).minX : min(tabRect(items.count - 1).maxX, tabsWidth)
+        return i < items.count ? tabRect(i).minX : min(tabRect(items.count - 1).maxX, tabsClipWidth)
     }
 
     private func clampScroll() {
-        scroll = min(max(0, scroll), max(0, contentWidth - tabsWidth))
+        scroll = min(max(0, scroll), max(0, contentWidth - tabsClipWidth))
     }
 
     /// The shown tab scrolled into view.
     private func revealSelected() {
         guard items.indices.contains(selected) else { clampScroll(); return }
         let r = tabRect(selected)
-        if r.minX < 0 { scroll += r.minX } else if r.maxX > tabsWidth { scroll += r.maxX - tabsWidth }
+        if r.minX < 0 { scroll += r.minX } else if r.maxX > tabsClipWidth { scroll += r.maxX - tabsClipWidth }
         clampScroll()
     }
 
@@ -647,19 +669,9 @@ public final class TabStripView: NSView {
 
     private func showsClose(_ i: Int) -> Bool { !items[i].pinned && (i == selected || i == hovered) }
 
+    func showsFocus(at index: Int) -> Bool { focused && index == selected }
+
     // MARK: Drawing
-
-    private var isLight: Bool {
-        guard let c = background.usingColorSpace(.sRGB) else { return false }
-        return 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent > 0.5
-    }
-
-    private func shade(_ amount: CGFloat, alpha: CGFloat = 1) -> NSColor {
-        guard let c = background.usingColorSpace(.sRGB) else { return background }
-        let d = isLight ? -amount : amount
-        return NSColor(srgbRed: min(1, max(0, c.redComponent + d)), green: min(1, max(0, c.greenComponent + d)),
-                       blue: min(1, max(0, c.blueComponent + d)), alpha: alpha)
-    }
 
     private func symbol(_ name: String, _ size: CGFloat, _ color: NSColor, in r: NSRect, weight: NSFont.Weight = .semibold) {
         guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
@@ -671,28 +683,44 @@ public final class TabStripView: NSView {
     public override func draw(_ dirtyRect: NSRect) {
         background.setFill()
         bounds.fill()
-        let separator = shade(isLight ? 0.12 : 0.16, alpha: isLight ? 0.26 : 0.36)
+        T.Colors.glassCard.nsColor.setFill()
+        bounds.fill()
         let active = T.Colors.textPrimary.nsColor, inactive = T.Colors.textSecondary.nsColor
         NSGraphicsContext.saveGraphicsState()
-        NSRect(x: 0, y: 0, width: tabsWidth, height: bounds.height).clip()
+        NSRect(x: 0, y: 0, width: tabsClipWidth, height: bounds.height).clip()
         for (i, item) in items.enumerated() {
             let r = tabRect(i)
-            guard r.maxX > 0, r.minX < tabsWidth, r.intersects(dirtyRect) else { continue }
+            guard r.maxX > 0, r.minX < tabsClipWidth, r.intersects(dirtyRect) else { continue }
             let sel = i == selected
+            let hasFocus = showsFocus(at: i)
+            let pillRect = r.insetBy(dx: 2, dy: 4)
+            let path = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
             if sel {
-                shade(isLight ? 0.065 : 0.12).setFill()
-                r.fill()
+                T.Colors.glassCardSelected.nsColor.setFill()
+                path.fill()
+                T.Colors.glassHighlightBorder.nsColor.setStroke()
+                path.lineWidth = 0.75
+                path.stroke()
             } else if i == hovered {
-                shade(isLight ? 0.03 : 0.07, alpha: 0.78).setFill()
-                r.fill()
+                T.Colors.glassCardHover.nsColor.setFill()
+                path.fill()
+                T.Colors.glassBorder.nsColor.setStroke()
+                path.lineWidth = 0.5
+                path.stroke()
             }
-            separator.setFill()
-            NSRect(x: r.maxX - 1, y: 0, width: 1, height: r.height - (i + 1 == selected ? 1 : 0)).fill()
-            let color = sel ? active : inactive
-            symbol(item.agent ? "sparkle" : (item.preview ? "doc.text" : "terminal"), 10, color,
-                   in: NSRect(x: r.minX + Self.padX, y: (r.height - Self.iconSize) / 2, width: Self.iconSize, height: Self.iconSize),
-                   weight: .medium)
-            let tx = r.minX + Self.padX + Self.iconSize + Self.spacing
+            let color = hasFocus ? active : inactive
+
+            // Status dot with subtle focus halo
+            let dotRect = NSRect(x: pillRect.minX + 7, y: pillRect.midY - 2.5, width: 5, height: 5)
+            let dotColor: NSColor = hasFocus ? T.Colors.activePaneRing.nsColor : (item.badge ? T.Colors.stateNeedsInput.nsColor : T.Colors.textTertiary.nsColor)
+            if hasFocus {
+                dotColor.withAlphaComponent(0.28).setFill()
+                NSBezierPath(ovalIn: dotRect.insetBy(dx: -2, dy: -2)).fill()
+            }
+            dotColor.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+
+            let tx = dotRect.maxX + 6
             let right = (zoomRect(i)?.minX ?? closeRect(i).minX) - 2
             let para = NSMutableParagraphStyle()
             para.lineBreakMode = .byTruncatingTail
@@ -705,30 +733,41 @@ public final class TabStripView: NSView {
                 symbol("xmark", 9, inactive, in: c)
             } else if item.pinned && (sel || i == hovered || !item.badge) {
                 symbol("pin.fill", 9, inactive, in: c)
-            } else if item.badge {
-                NSColor.systemBlue.setFill()
-                NSBezierPath(ovalIn: NSRect(x: c.midX - 3, y: c.midY - 3, width: 6, height: 6)).fill()
             }
         }
-        // The bottom rule, open under the shown tab; the accent line on its top edge.
-        separator.setFill()
-        let y = bounds.height - 1
-        let sr = items.indices.contains(selected) ? tabRect(selected) : .zero
-        NSRect(x: 0, y: y, width: max(0, sr.minX), height: 1).fill()
-        NSRect(x: sr.maxX, y: y, width: max(0, tabsWidth - sr.maxX), height: 1).fill()
-        if items.indices.contains(selected) {
-            (focused ? NSColor.controlAccentColor : NSColor.systemGray).setFill()
-            NSRect(x: sr.minX, y: 0, width: max(0, sr.width - 1), height: Self.indicator).fill()
-        }
         NSGraphicsContext.restoreGraphicsState()
-        separator.setFill()
-        NSRect(x: tabsWidth, y: y, width: max(0, bounds.width - tabsWidth), height: 1).fill()
+        if newTabRect.maxX <= tabsWidth && newTabRect.intersects(dirtyRect) {
+            let ntr = newTabRect
+            if hoveredButton == 100 {
+                T.Colors.glassCardHover.nsColor.setFill()
+                let p = NSBezierPath(roundedRect: ntr, xRadius: 4, yRadius: 4)
+                p.fill()
+                T.Colors.glassBorder.nsColor.setStroke()
+                p.lineWidth = 0.5
+                p.stroke()
+            }
+            symbol("plus", 11, hoveredButton == 100 ? active : inactive, in: ntr, weight: .regular)
+        }
+
+        // 0.5pt glass bottom border
+        T.Colors.glassBorder.nsColor.setFill()
+        NSRect(x: 0, y: bounds.height - 0.5, width: bounds.width, height: 0.5).fill()
+
         if let b = modeBadge {
             let sz = ModeBadge.size(b)
             ModeBadge.draw(b, in: NSRect(x: tabsWidth + 4, y: (bounds.height - sz.height) / 2, width: sz.width, height: sz.height))
         }
-        for (b, name) in ["terminal", "square.split.2x1", "square.split.1x2"].enumerated() {
-            symbol(name, 12, b == hoveredButton ? active : inactive, in: buttonRect(b), weight: .regular)
+        for (b, name) in ["square.split.2x1", "square.split.1x2", "xmark"].enumerated() {
+            let br = buttonRect(b)
+            if b == hoveredButton {
+                T.Colors.glassCardHover.nsColor.setFill()
+                let p = NSBezierPath(roundedRect: br, xRadius: 4, yRadius: 4)
+                p.fill()
+                T.Colors.glassBorder.nsColor.setStroke()
+                p.lineWidth = 0.5
+                p.stroke()
+            }
+            symbol(name, 11, b == hoveredButton ? active : inactive, in: br, weight: .regular)
         }
     }
 
@@ -790,9 +829,11 @@ public final class TabStripView: NSView {
     func pressButton(_ b: Int) {
         guard let shown = node?.shownTab, let c = controller else { return }
         switch b {
-        case 0: c.newTab(shown)
-        case 1: c.split(shown, .right)
-        default: c.split(shown, .down)
+        case 100: c.newTab(shown)
+        case 0: c.split(shown, .right)
+        case 1: c.split(shown, .down)
+        case 2: c.requestClosePane(shown)
+        default: break
         }
     }
 

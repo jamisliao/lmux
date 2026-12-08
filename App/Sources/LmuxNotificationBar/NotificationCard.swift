@@ -36,13 +36,23 @@ struct NotificationCard: View {
         + lineHeight(T.Typography.rowTitle.size) + lineHeight(T.Typography.rowMeta.size)
         + lineHeight(T.Typography.rowSubtitle.size) * 2 + T.Layout.rowLineGap * 3
 
+    @MainActor
+    static func cardWorkspaceText(_ entry: NotificationEntry, in model: AppModel) -> String {
+        let ws = workspaceName(entry, in: model)
+        if let b = sourcePane(entry, in: model)?.branch?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+            return "\(ws) · \(b)"
+        }
+        return ws
+    }
+
     var body: some View {
         let workspace = workspaceName(entry, in: model)
+        let wsText = Self.cardWorkspaceText(entry, in: model)
         let task = taskTitle(entry, in: model)
         let first = task ?? workspace
         HStack(alignment: .top, spacing: 6) {
             Circle()
-                .fill(entry.read ? Color.clear : T.Colors.accent.color)
+                .fill(entry.read ? Color.clear : T.Colors.activePaneRing.color)
                 .frame(width: 6, height: 6)
                 .frame(width: 14, height: Self.lineHeight(T.Typography.rowTitle.size))
             VStack(alignment: .leading, spacing: T.Layout.rowLineGap) {
@@ -57,8 +67,8 @@ struct NotificationCard: View {
                         .font(T.Typography.rowMeta.font.monospacedDigit())
                         .foregroundStyle(T.Colors.textTertiary.color)
                 }
-                if task != nil, workspace != first {
-                    Text(workspace)
+                if task != nil, wsText != first, workspace != first {
+                    Text(wsText)
                         .font(T.Typography.rowMeta.font)
                         .foregroundStyle(T.Colors.textTertiary.color)
                         .lineLimit(1)
@@ -77,7 +87,18 @@ struct NotificationCard: View {
         .background(
             RoundedRectangle(cornerRadius: T.Radius.row, style: .continuous)
                 .fill(background)
+                .overlay(
+                    RoundedRectangle(cornerRadius: T.Radius.row, style: .continuous)
+                        .strokeBorder(T.Colors.glassHighlightBorder.color, lineWidth: 0.5)
+                        .opacity(Self.showsGlassBorder(highlighted: highlighted, hover: hover) ? 1 : 0)
+                )
         )
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(T.Colors.glassBorder.color.opacity(0.45))
+                .frame(height: 0.5)
+                .padding(.horizontal, Self.innerPaddingX)
+        }
         .padding(.horizontal, Self.outerPaddingX)
         .padding(.vertical, Self.outerPaddingY)
         .contentShape(Rectangle())
@@ -88,10 +109,15 @@ struct NotificationCard: View {
         .accessibilityValue(entry.read ? "" : "unread")
     }
 
-    /// 反白：與 sidebar 選取列同色（視窗不在前景時用淡的那個）。反白時 hover 不改變底色。
+    /// 反白：與 sidebar 選取列同色（視窗不在前景時用淡的那個）；未讀通知帶淡藍底色。
     private var background: Color {
-        if highlighted { return (activeState == .inactive ? T.Colors.rowSelectedInactive : T.Colors.rowSelected).color }
-        return hover ? T.Colors.rowHover.color : .clear
+        if highlighted { return (activeState == .inactive ? T.Colors.rowSelectedInactive : T.Colors.glassCardSelected).color }
+        if hover { return T.Colors.glassCardHover.color }
+        return entry.read ? .clear : T.Colors.activePaneRing.color.opacity(0.04)
+    }
+
+    static func showsGlassBorder(highlighted: Bool, hover: Bool) -> Bool {
+        highlighted || hover
     }
 }
 

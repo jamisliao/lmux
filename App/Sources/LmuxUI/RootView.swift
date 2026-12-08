@@ -4,6 +4,22 @@ import SwiftUI
 
 private typealias T = LmuxTokens
 
+/// Titlebar chip host: avoids stealing keyboard focus, handles first mouse, and passes hits
+/// outside the centered capsule bounds through to the underlying titlebar drag strip.
+final class CenterChipHostingView<Content: View>: NSHostingView<Content> {
+    weak var chipState: TitlebarChipState?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var acceptsFirstResponder: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        let measured = chipState?.renderedPillWidth ?? 0
+        let pillW = measured > 1 ? min(bounds.width, ceil(measured)) : bounds.width
+        let pillRect = NSRect(x: (bounds.width - pillW) / 2, y: 0, width: pillW, height: bounds.height)
+        guard pillRect.contains(local) else { return nil }
+        return super.hitTest(point)
+    }
+}
+
 /// Window content: sidebar column (titlebar strip + SwiftUI list), titlebar
 /// buttons, content header and the workspace's split tree.
 ///
@@ -11,6 +27,7 @@ private typealias T = LmuxTokens
 /// which hides the traffic lights until the pointer reveals them).
 final class RootView: FlippedView {
     let model: AppModel
+    let hudClock: AgentHUDClock
     weak var controller: LmuxController?
     /// Height of the titlebar strip; measured from the live window (toolbar style, macOS version).
     private(set) var titlebarHeight: CGFloat
@@ -19,17 +36,32 @@ final class RootView: FlippedView {
     /// view's titlebar strip are drawn but never receive a click.
     private(set) weak var titlebarHost: NSView?
 
-    /// The sidebar's surface, full window height (titlebar included): translucent material + Nord tint.
+    /// Full 1:1 Apple Liquid Glass backdrops
+    let titlebarBackdrop = TitlebarBackdrop()
     let sidebarBackdrop = SidebarBackdrop()
-    /// Empty titlebar space over the sidebar: drags the window (paints nothing).
     let sidebarTitlebar = TitlebarDragView()
+    let workspaceFilterHeaderHost: SidebarHostingView<WorkspaceFilterHeader>
     let sidebarHost: SidebarHostingView<SidebarView>
-    let sidebarEdge = ColorView(T.Colors.separator.nsColor)
+    let sidebarEdge = ColorView(T.Colors.glassBorder.nsColor)
     let resizeHandle = SidebarResizeHandle()
+    private var resizeObservers: [NSObjectProtocol] = []
+    private var titlebarHostObserver: NSObjectProtocol?
+    let chipState: TitlebarChipState
     let cluster: SidebarHostingView<TitlebarCluster>
+    let centerChipHost: CenterChipHostingView<TitlebarCenterChip>
+    let rightClusterHost: SidebarHostingView<TitlebarRightCluster>
     let header = ContentHeaderView(frame: .zero)
-    /// Holds the selected workspace's split tree.
-    let content = FlippedView()
+    /// Holds the selected workspace's split tree with `paneGap` canvas margin.
+    let content = ContentCanvasView()
+    /// Right inspector column
+    let rightInspectorBackdrop = RightInspectorBackdrop()
+    let rightInspectorEdge = ColorView(T.Colors.glassBorder.nsColor)
+    let rightInspectorHost: SidebarHostingView<InspectorContainerView>
+    let rightInspectorHandle = RightInspectorResizeHandle()
+    /// Full-width 32pt footer
+    let footerBackdrop = FooterBackdrop()
+    let footerHost: SidebarHostingView<WindowFooterView>
+
     /// plugin 掛在 sidebar 最底部的橫列（`installSidebarAccessory`）；nil 表示沒有。
     var sidebarAccessory: (view: NSView, height: CGFloat)? {
         didSet {
@@ -47,18 +79,53 @@ final class RootView: FlippedView {
         self.model = model
         self.controller = controller
         self.titlebarHeight = titlebarHeight
+        let clock = AgentHUDClock()
+        self.hudClock = clock
+        self.chipState = TitlebarChipState(workspace: model.selected, availableWidth: 400)
         sidebarHost = SidebarHostingView(rootView: SidebarView(model: model, controller: controller))
+        workspaceFilterHeaderHost = SidebarHostingView(rootView: WorkspaceFilterHeader(model: model, controller: controller))
         cluster = SidebarHostingView(rootView: TitlebarCluster(model: model, controller: controller))
+        centerChipHost = CenterChipHostingView(rootView: TitlebarCenterChip(state: chipState, onDoubleClickTitle: { [weak controller] in
+            // AppKit can move a full-screen titlebar into a separate window. Only
+            // there does the gesture handle the rename instead of LmuxWindow.
+            guard let controller, let workspace = controller.model.selected,
+                  let holder = controller.root?.centerChipHost.window, holder !== controller.window else { return }
+            controller.promptRename(workspace)
+        }))
+        centerChipHost.chipState = chipState
+        rightClusterHost = SidebarHostingView(rootView: TitlebarRightCluster(model: model, controller: controller))
+        rightInspectorHost = SidebarHostingView(rootView: InspectorContainerView(model: model, controller: controller, hudClock: clock))
+        footerHost = SidebarHostingView(rootView: WindowFooterView(model: model, onInspectTab: { [weak controller] tab in
+            controller?.showInspectorTab(tab)
+        }, onToggleInspector: { [weak controller] in
+            controller?.toggleInspector()
+        }, hudClock: clock))
         super.init(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
         // SwiftUI hosting views size themselves to content by default; lmux lays them out.
         sidebarHost.sizingOptions = []
+        workspaceFilterHeaderHost.sizingOptions = []
         cluster.sizingOptions = []
-        // With a full-size content view the titlebar is an unsafe area: SwiftUI would push the
-        // buttons' content down out of their frame (drawn one row low, clicks landing nowhere).
-        // lmux places these views itself, so no safe-area insets.
+        centerChipHost.sizingOptions = []
+        rightClusterHost.sizingOptions = []
+        rightInspectorHost.sizingOptions = []
+        footerHost.sizingOptions = []
+
         sidebarHost.safeAreaRegions = []
+        workspaceFilterHeaderHost.safeAreaRegions = []
         cluster.safeAreaRegions = []
-        for v in [content, header, sidebarBackdrop, sidebarTitlebar, sidebarHost, sidebarEdge, resizeHandle, cluster] as [NSView] {
+        centerChipHost.safeAreaRegions = []
+        rightClusterHost.safeAreaRegions = []
+        rightInspectorHost.safeAreaRegions = []
+        footerHost.safeAreaRegions = []
+
+        for v in [
+            content, header,
+            titlebarBackdrop,
+            sidebarBackdrop, sidebarTitlebar, workspaceFilterHeaderHost, sidebarHost, sidebarEdge, resizeHandle,
+            rightInspectorBackdrop, rightInspectorHost, rightInspectorEdge, rightInspectorHandle,
+            footerBackdrop, footerHost,
+            cluster, centerChipHost, rightClusterHost
+        ] as [NSView] {
             addSubview(v)
         }
         resizeHandle.onDrag = { [weak self] x in
@@ -67,19 +134,78 @@ final class RootView: FlippedView {
             self.needsLayout = true
             self.controller?.scheduleSave()
         }
-        trackSidebarState()
-        header.onDoubleClickTitle = { [weak self] in
-            guard let self, let ws = self.model.selected else { return }
-            self.controller?.promptRename(ws)
+        resizeHandle.onDragStateChange = { [weak self] active in
+            self?.setAllBackdropsResizing(active)
         }
+        rightInspectorHandle.onDrag = { [weak self] x in
+            guard let self else { return }
+            let W = self.bounds.width
+            let effectiveSw: CGFloat = self.model.sidebarVisible ? min(self.model.sidebarWidth, max(0, W - 120)) : 0
+            let maxByHalf = floor(W * 0.5)
+            let maxByCenter = max(T.Layout.rightInspectorWidthMin, W - effectiveSw - 120)
+            let maxWidth = max(T.Layout.rightInspectorWidthMin, min(T.Layout.rightInspectorWidthMax, min(maxByHalf, maxByCenter)))
+            let newWidth = min(max(W - x, T.Layout.rightInspectorWidthMin), maxWidth)
+            self.model.inspectorWidth = newWidth
+            self.needsLayout = true
+            self.controller?.scheduleSave()
+        }
+        rightInspectorHandle.onDragStateChange = { [weak self] active in
+            self?.setAllBackdropsResizing(active)
+        }
+        let nc = NotificationCenter.default
+        resizeObservers.append(nc.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let w = self.window, note.object as AnyObject? === w else { return }
+                self.setAllBackdropsResizing(true)
+            }
+        })
+        for name in [NSWindow.didEndLiveResizeNotification, NSWindow.didResignKeyNotification] {
+            resizeObservers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self, let w = self.window, note.object as AnyObject? === w else { return }
+                    self.setAllBackdropsResizing(false)
+                }
+            })
+        }
+        resizeObservers.append(nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.setAllBackdropsResizing(false)
+            }
+        })
+        trackSidebarState()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        resizeObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        if let titlebarHostObserver {
+            NotificationCenter.default.removeObserver(titlebarHostObserver)
+        }
+    }
+
+    func setAllBackdropsResizing(_ active: Bool) {
+        if !active {
+            resizeHandle.cancelDragIfNeeded()
+            rightInspectorHandle.cancelDragIfNeeded()
+        }
+        sidebarBackdrop.isResizing = active
+        titlebarBackdrop.isResizing = active
+        rightInspectorBackdrop.isResizing = active
+        footerBackdrop.isResizing = active
+        content.canvasBackdrop.isResizing = active
+        content.commandDockView.isResizing = active
+    }
 
     /// Re-layout when the sidebar is toggled or resized (from anywhere).
     private func trackSidebarState() {
         withObservationTracking {
             _ = model.sidebarVisible
             _ = model.sidebarWidth
+            _ = model.inspectorVisible
+            _ = model.showsHUDTrace
+            _ = model.inspectorWidth
+            _ = model.inspectorTab
+            _ = model.selectedID
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 self?.needsLayout = true
@@ -92,11 +218,17 @@ final class RootView: FlippedView {
 
     /// Move the titlebar buttons into the window's titlebar view (see `titlebarHost`).
     func attachTitlebar(_ host: NSView) {
+        if let titlebarHostObserver {
+            NotificationCenter.default.removeObserver(titlebarHostObserver)
+            self.titlebarHostObserver = nil
+        }
         titlebarHost = host
-        cluster.removeFromSuperview()
-        host.addSubview(cluster)
+        for v in [cluster, centerChipHost, rightClusterHost] as [NSView] {
+            v.removeFromSuperview()
+            host.addSubview(v)
+        }
         host.postsFrameChangedNotifications = true
-        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: host, queue: .main) { [weak self] _ in
+        titlebarHostObserver = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: host, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.needsLayout = true }
         }
         needsLayout = true
@@ -143,7 +275,9 @@ final class RootView: FlippedView {
         lightsObservers.forEach(NotificationCenter.default.removeObserver)
         lightsObservers = []
         guard on, let w = window, let close = w.standardWindowButton(.closeButton) else { return }
-        let relayout: () -> Void = { DispatchQueue.main.async { [weak self] in self?.needsLayout = true } }
+        let relayout: () -> Void = { [weak self] in
+            DispatchQueue.main.async { [weak self] in self?.needsLayout = true }
+        }
         var v: NSView? = close
         while let x = v {
             lightsObservations += [x.observe(\.isHidden) { _, _ in relayout() }, x.observe(\.alphaValue) { _, _ in relayout() },
@@ -160,62 +294,159 @@ final class RootView: FlippedView {
         super.layout()
         if let w = window, w.styleMask.contains(.titled), !w.styleMask.contains(.fullScreen) {
             let h = w.frame.height - w.contentLayoutRect.height
-            if h > 0 { titlebarHeight = h }
+            if h > 0 { titlebarHeight = max(T.Layout.titlebarHeight, h) }
         }
         let W = bounds.width, H = bounds.height, tb = titlebarHeight
-        let sw = sidebarWidth
         let visible = model.sidebarVisible
-        for v in [sidebarBackdrop, sidebarTitlebar, sidebarHost, sidebarEdge, resizeHandle] as [NSView] { v.isHidden = !visible }
+        let centerMinimum: CGFloat = 120
+        let inspectorMinimum = T.Layout.rightInspectorWidthMin
+        let showsAsk = model.inspectorVisible && model.inspectorTab == .ask
+        let prioritizeInspector = model.showsHUDTrace || showsAsk
+        let reservedWidth = prioritizeInspector && W >= centerMinimum + inspectorMinimum ? inspectorMinimum : 0
+        let effectiveSw: CGFloat = visible ? min(model.sidebarWidth, max(0, W - centerMinimum - reservedWidth)) : 0
+
+        // Footer layout
+        let footerH: CGFloat = (H >= 120) ? T.Layout.footerHeight : 0
+        let midH = max(0, H - tb - footerH)
+        footerBackdrop.isHidden = (footerH == 0)
+        footerHost.isHidden = (footerH == 0)
+        hudClock.setSurfaceVisible(footerH > 0, for: .footer)
+        hudClock.setWindowVisible(controller?.windowShown == true)
+        if footerH > 0 {
+            footerBackdrop.frame = NSRect(x: 0, y: H - footerH, width: W, height: footerH)
+            footerHost.frame = NSRect(x: 0, y: H - footerH, width: W, height: footerH)
+        }
+
+        // Right Inspector layout & narrow-window protection (keep >= 120pt center content)
+        let wasInspectorHidden = rightInspectorHost.isHidden
+        let fittedWidth = min(model.inspectorWidth, W - effectiveSw - centerMinimum)
+        let canFitInspector = model.inspectorVisible && fittedWidth >= inspectorMinimum
+        let rw: CGFloat = canFitInspector ? fittedWidth : 0
+
+        rightInspectorBackdrop.isHidden = !canFitInspector
+        rightInspectorEdge.isHidden = !canFitInspector
+        rightInspectorHost.isHidden = !canFitInspector
+        hudClock.setSurfaceVisible(canFitInspector && model.showsHUDTrace, for: .trace)
+        rightInspectorHandle.isHidden = !canFitInspector
+
+        if wasInspectorHidden != rightInspectorHost.isHidden {
+            controller?.syncCommandDockState()
+        }
+        let inspectorJustHidden = !wasInspectorHidden && rightInspectorHost.isHidden
+        let terminalJustShown = wasInspectorHidden && !rightInspectorHost.isHidden &&
+            model.inspectorTab == .terminal && model.selected?.inspectorTerminal != nil
+        if inspectorJustHidden || terminalJustShown {
+            DispatchQueue.main.async { [weak controller] in
+                MainActor.assumeIsolated {
+                    controller?.updateInspectorTerminalVisibility()
+                    if controller?.root.rightInspectorHost.isHidden == true { controller?.ensureFocus() }
+                }
+            }
+        }
+
+        if canFitInspector {
+            let ix = W - rw
+            rightInspectorBackdrop.frame = NSRect(x: ix, y: tb, width: rw, height: midH)
+            rightInspectorEdge.frame = NSRect(x: ix, y: tb, width: 1, height: midH)
+            rightInspectorHost.frame = NSRect(x: ix, y: tb, width: rw, height: midH)
+            rightInspectorHandle.frame = NSRect(x: ix - 4, y: tb, width: 8, height: midH)
+        }
+
+        // Left Sidebar layout
+        for v in [sidebarBackdrop, sidebarTitlebar, workspaceFilterHeaderHost, sidebarHost, sidebarEdge, resizeHandle] as [NSView] {
+            v.isHidden = !visible
+        }
         updateClusterAppearance()
 
-        sidebarBackdrop.frame = NSRect(x: 0, y: 0, width: max(0, sw - 1), height: H)
-        sidebarTitlebar.frame = NSRect(x: 0, y: 0, width: sw, height: tb)
-        sidebarHost.frame = NSRect(x: 0, y: tb, width: max(0, sw - 1), height: H - tb)
-        sidebarEdge.frame = NSRect(x: sw - 1, y: 0, width: 1, height: H)
-        resizeHandle.frame = NSRect(x: sw - 4, y: tb, width: 8, height: H - tb)
+        let headerH = T.Layout.workspaceFilterHeaderHeight
+        // Keep sidebarBackdrop and sidebarEdge below the 44pt unified titlebar so only a single NSVisualEffectView sits in the titlebar (ADR-0003).
+        sidebarBackdrop.frame = NSRect(x: 0, y: tb, width: max(0, effectiveSw - 1), height: midH)
+        sidebarTitlebar.frame = NSRect(x: 0, y: 0, width: effectiveSw, height: tb)
+        workspaceFilterHeaderHost.frame = NSRect(x: 0, y: tb, width: max(0, effectiveSw - 1), height: headerH)
+        sidebarHost.frame = NSRect(x: 0, y: tb + headerH, width: max(0, effectiveSw - 1), height: max(0, midH - headerH))
+        sidebarEdge.frame = NSRect(x: effectiveSw - 1, y: tb, width: 1, height: midH)
+        resizeHandle.frame = NSRect(x: effectiveSw - 4, y: tb, width: 8, height: midH)
 
+        // Titlebar layout
+        titlebarBackdrop.frame = NSRect(x: 0, y: 0, width: W, height: tb)
         let cw = TitlebarCluster.width, bs = T.Layout.titlebarButtonSize
+        let rcw = TitlebarRightCluster.width
         let lights = trafficLightsFrame
         // Full screen hides the traffic lights: the buttons go to the left edge (like Finder, Xcode),
         // and right after the lights again while the pointer reveals them (or full screen ends).
         let fullScreen = (window?.styleMask.contains(.fullScreen) ?? false) && !exitingFullScreen
         let inset = fullScreen && !trafficLightsVisible ? T.Layout.rowInsetX
             : lights.map { max(T.Layout.trafficLightsInset, $0.maxX + 12) } ?? T.Layout.trafficLightsInset
-        // Fixed right after the traffic lights whether the sidebar is shown or not (like Finder,
-        // Notes, Xcode): the toggle never moves under the pointer, so a second click toggles back.
         let clusterX = inset
+        let rightClusterX = max(clusterX + cw + 16, W - rcw - 8)
+
         if let host = titlebarHost, let lights {
-            // Vertically centered on the traffic lights, in the titlebar view's coordinates.
-            let mid = host.convert(NSPoint(x: clusterX, y: lights.midY), from: nil)
-            cluster.frame = NSRect(x: mid.x, y: mid.y - bs / 2, width: cw, height: bs)
+            let midLeft = host.convert(NSPoint(x: clusterX, y: lights.midY), from: nil)
+            cluster.frame = NSRect(x: midLeft.x, y: midLeft.y - bs / 2, width: cw, height: bs)
+
+            let midRight = host.convert(NSPoint(x: rightClusterX, y: lights.midY), from: nil)
+            rightClusterHost.frame = NSRect(x: midRight.x, y: midRight.y - bs / 2, width: rcw, height: bs)
         } else {
             cluster.frame = NSRect(x: clusterX, y: (tb - bs) / 2, width: cw, height: bs)
+            rightClusterHost.frame = NSRect(x: rightClusterX, y: (tb - bs) / 2, width: rcw, height: bs)
         }
 
-        let contentX = visible ? sw : clusterX + cw + 8
-        header.frame = NSRect(x: contentX, y: 0, width: W - contentX, height: tb)
-        content.frame = NSRect(x: sw, y: tb, width: W - sw, height: H - tb)
+        // Center Chip layout
+        let leftBound = clusterX + cw + 12
+        let rightBound = rightClusterX - 12
+        let maxChipW = max(0, rightBound - leftBound)
+        let chipW = min(400, maxChipW)
+        centerChipHost.isHidden = maxChipW < 40
+        let chipX = max(leftBound, min(rightBound - chipW, (W - chipW) / 2))
+        if abs(chipState.availableWidth - chipW) > 0.5 { chipState.availableWidth = chipW }
+        if chipState.workspace !== model.selected { chipState.workspace = model.selected }
+
+        if let host = titlebarHost, let lights {
+            let midCenter = host.convert(NSPoint(x: chipX, y: lights.midY), from: nil)
+            centerChipHost.frame = NSRect(x: midCenter.x, y: midCenter.y - bs / 2, width: chipW, height: bs)
+        } else {
+            centerChipHost.frame = NSRect(x: chipX, y: (tb - bs) / 2, width: chipW, height: bs)
+        }
+
+        // Content & Content Header layout (extend header across inspector gap to rightClusterX
+        // so the full non-button titlebar area remains draggable / double-clickable)
+        let contentX = visible ? effectiveSw : clusterX + cw + 8
+        header.frame = NSRect(x: contentX, y: 0, width: max(0, rightClusterX - contentX), height: tb)
+        let activePane = model.selected?.zoomedPane ?? model.selected?.focusedPane
+        content.showsCommandDock = activePane?.surface != nil
+        content.frame = NSRect(x: effectiveSw, y: tb, width: max(0, W - effectiveSw - rw), height: midH)
 
         // plugin 的 bar 放在 sidebar 最底部。集中寫在 layout() 最後：上面的版面計算怎麼改，
         // 這裡都是在它算完之後才扣掉 bar 的高度，rebase 時不必記得補回去。
         if let a = sidebarAccessory {
-            // 視窗縮小時也替 workspace 清單和 History 搜尋欄留空間（sidebarListMinHeight）。
             let h = min(a.height, max(0, sidebarHost.frame.height - Self.sidebarListMinHeight))
             sidebarHost.frame.size.height -= h
-            a.view.frame = NSRect(x: 0, y: H - h, width: max(0, sw - 1), height: h)
+            a.view.frame = NSRect(x: 0, y: H - footerH - h, width: max(0, effectiveSw - 1), height: h)
             a.view.isHidden = !visible
         }
     }
 
-    /// The titlebar buttons sit on the sidebar, or on the content header when it's hidden: they read
-    /// like what's under them (the terminal's color: header, a sidebar that matches it).
+    /// Sidebar contents follow the terminal background only when sidebarMatchesTerminal is enabled.
+    /// Unified 44pt titlebar controls stay on TitlebarBackdrop and inherit system/window appearance.
     func updateClusterAppearance() {
-        cluster.adoptAppearance(on: model.sidebarVisible ? sidebarBackdrop.matchColor : model.selected?.focusedPane?.surface?.terminalBackground)
+        let matchBg = model.sidebarVisible ? sidebarBackdrop.matchColor : nil
+        cluster.appearance = nil
+        centerChipHost.appearance = nil
+        rightClusterHost.appearance = nil
+        workspaceFilterHeaderHost.adoptAppearance(on: matchBg)
         // plugin 的 bar 與 sidebar 的列用同一套外觀（applySidebarLook 會先設定 sidebarHost 再呼叫這裡）。
         if let v = sidebarAccessory?.view, v.appearance?.name != sidebarHost.appearance?.name { v.appearance = sidebarHost.appearance }
     }
 
-    /// Content header (POLISH.md 5): chip · title · `⎇ branch · ~/path`, without repeats.
+    func updateAllBackdropAppearances() {
+        updateClusterAppearance()
+        // Use NSApp.appearance (nil in .system mode) so inspector/footer track live Light/Dark switches dynamically.
+        let appAppearance = NSApp.appearance
+        rightInspectorHost.appearance = appAppearance
+        footerHost.appearance = appAppearance
+    }
+
+    /// Content header (`TitlebarCenterChip`): keeps chip state synced with the active workspace.
     func updateHeader() {
         guard let ws = model.selected else { return }
         header.dotColor = T.Colors.workspaceAccents[ws.accent % T.Colors.workspaceAccents.count].nsColor
@@ -230,17 +461,8 @@ final class RootView: FlippedView {
         // On the terminal's background: its text takes the appearance that reads there.
         header.adoptAppearance(on: bg)
         updateClusterAppearance()
-        let (branch, path) = ws.headerMeta
-        // Same texts (most calls: a hook event, a focus refresh): no layout or redraw.
-        var changed = false
-        for (field, text) in [(header.title, ws.title), (header.branch, branch ?? ""), (header.subtitle, path ?? "")]
-            where field.stringValue != text {
-            field.stringValue = text
-            changed = true
-        }
-        guard changed else { return }
-        header.needsLayout = true
-        header.needsDisplay = true
+        if chipState.workspace !== ws { chipState.workspace = ws }
+        if chipState.modeBadge != header.modeBadge { chipState.modeBadge = header.modeBadge }
     }
 }
 
@@ -253,51 +475,33 @@ extension NSView {
     }
 }
 
-/// The sidebar's surface (POLISH.md 2): `NSVisualEffectView(.sidebar, .behindWindow)` with a
-/// `sidebarTint` layer on top, so the sidebar stays Nord and lets a little of the desktop through.
+/// The sidebar's surface: `NSVisualEffectView(.sidebar, .behindWindow)` with a
+/// `sidebarTint` layer on top (High-Key Crystal / Obsidian Midnight glass).
 /// Opaque `sidebarBackground` under Reduce Transparency, and in headless / offscreen snapshots
 /// (a material has nothing behind it to blend there).
-final class SidebarBackdrop: NSView {
-    let material = NSVisualEffectView()
-    let tint = ColorView(T.Colors.sidebarTint.nsColor)
-    /// Forced opaque (headless snapshots, tests).
-    var forceOpaque = false { didSet { update() } }
+final class SidebarBackdrop: GlassBackdropView {
     /// The terminal's background when the sidebar matches it (setting), else nil (translucent Nord).
     var matchColor: NSColor? { didSet { update() } }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        material.material = .sidebar
-        material.blendingMode = .behindWindow
-        material.state = .followsWindowActiveState
-        addSubview(material)
-        addSubview(tint)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.update() }
-        }
-        update()
+    init(frame: NSRect = .zero) {
+        super.init(
+            frame: frame,
+            materialStyle: .sidebar,
+            translucentTint: T.Colors.sidebarTint,
+            opaqueTint: T.Colors.sidebarBackground
+        )
     }
+
     required init?(coder: NSCoder) { fatalError() }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    var isOpaqueFallback: Bool { forceOpaque || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
-
-    private func update() {
+    override func update() {
         if let c = matchColor {
             material.isHidden = true
+            specular.isHidden = true
             tint.color = c
             return
         }
-        let opaque = isOpaqueFallback
-        material.isHidden = opaque
-        tint.color = (opaque ? T.Colors.sidebarBackground : T.Colors.sidebarTint).nsColor
-    }
-
-    override func layout() {
-        super.layout()
-        material.frame = bounds
-        tint.frame = bounds
+        super.update()
     }
 }
 
@@ -354,140 +558,137 @@ class TitlebarDragView: FlippedView {
     }
 }
 
-/// The content column's titlebar: draggable, draws the terminal background and a bottom rule.
+/// The content column's titlebar: draggable strip (retired labels kept hidden as compatibility anchors).
 final class ContentHeaderView: TitlebarDragView {
     let title = NSTextField(labelWithString: "")
-    /// `branch ·` (cut at its end when space runs out) and `~/…/folder` (kept whole).
     let branch = NSTextField(labelWithString: "")
     let subtitle = NSTextField(labelWithString: "")
-    /// A tiny glyph after the title while the workspace is split-zoomed (POLISH.md-style subtle
-    /// indicator): the only sign besides the menu item that the rest of the split is hidden.
     let zoomIcon = NSImageView()
-    var dotColor: NSColor = .clear { didSet { if dotColor != oldValue { needsDisplay = true } } }
-    var background: NSColor = T.Colors.windowBackground.nsColor { didSet { if background != oldValue { needsDisplay = true } } }
-    var zoomed = false { didSet { if zoomed != oldValue { zoomIcon.isHidden = !zoomed; needsLayout = true } } }
-    /// The shown pane's mode badge ("bypass", "auto") while no pane header shows it (one pane, or zoomed).
-    var modeBadge: String? { didSet { if modeBadge != oldValue { needsLayout = true; needsDisplay = true } } }
-    private var badgeRect: NSRect?
+    var dotColor: NSColor = .clear
+    var background: NSColor = T.Colors.windowBackground.nsColor
+    var zoomed = false
+    var modeBadge: String?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        title.font = T.Typography.windowTitle.nsFont
-        title.textColor = T.Colors.textPrimary.nsColor
-        title.lineBreakMode = .byTruncatingTail
-        for l in [branch, subtitle] {
-            l.font = .systemFont(ofSize: 11.5)
-            l.textColor = T.Colors.textTertiary.nsColor
-        }
-        branch.lineBreakMode = .byTruncatingTail
-        subtitle.lineBreakMode = .byTruncatingMiddle
         for l in [title, branch, subtitle] {
-            // Labels pass clicks to the header (drag / double-click), never select.
+            // Labels stay hidden and pass clicks to the header (drag / double-click).
             l.isSelectable = false
             l.refusesFirstResponder = true
+            l.isHidden = true
             addSubview(l)
         }
-        zoomIcon.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right",
-                                 accessibilityDescription: "Zoomed")?.withSymbolConfiguration(.init(pointSize: 9.5, weight: .regular))
-        zoomIcon.contentTintColor = T.Colors.textTertiary.nsColor
         zoomIcon.isHidden = true
         addSubview(zoomIcon)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // The labels are decoration: the whole header is one drag / double-click target.
+        // The labels are decoration: the whole header stays a standard titlebar drag / zoom strip.
         frame.contains(point) ? self : nil
-    }
-
-    /// Double-click on the title renames the workspace.
-    var onDoubleClickTitle: (() -> Void)?
-    override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2, title.frame.insetBy(dx: -6, dy: -6).contains(convert(event.locationInWindow, from: nil)) {
-            onDoubleClickTitle?()
-        } else {
-            super.mouseDown(with: event)
-        }
     }
 
     private let padX = T.Layout.contentHeaderPaddingX
     private let chip: CGFloat = 9
-    private static let branchGlyph = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "branch")?
-        .withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
-    private var branchGlyphX: CGFloat?
-    private var separatorX: CGFloat?
 
     override func layout() {
         super.layout()
-        let midY = (bounds.height - 1) / 2
-        var x = padX + chip + T.Spacing.m
-        let tw = min(ceil(title.attributedStringValue.size().width) + 4, max(0, bounds.width * 0.6))
-        let th = title.intrinsicContentSize.height
-        title.frame = NSRect(x: x, y: midY - th / 2, width: tw, height: th)
-        x += tw + 10
-        if zoomed {
-            zoomIcon.frame = NSRect(x: x, y: midY - 6, width: 13, height: 13)
-            x += 13 + 8
+        // Labels are retired (TitlebarCenterChip renders workspace metadata); keep `title.frame`
+        // as an anchor in the empty left drag strip for drag / double-click callers.
+        let x = padX + chip + T.Spacing.m
+        title.frame = NSRect(x: x, y: 0, width: min(160, max(0, bounds.width - x)), height: bounds.height)
+    }
+}
+
+/// Center canvas host: paints the subtle Liquid Glass canvas backdrop, insets the active
+/// split tree or pane view (`5pt` dark / `paneGap` light), and floats the centered 3-icon
+/// Session Command Dock over the bottom of the terminal canvas above the Window Footer.
+final class ContentCanvasView: FlippedView {
+    let canvasBackdrop = GlassBackdropView(
+        materialStyle: .underWindowBackground,
+        translucentTint: T.Colors.canvasTint,
+        opaqueTint: T.Colors.canvasBackdrop
+    )
+    let treeSlot = FlippedView()
+    let commandDockView = SessionCommandDockView()
+    var showsCommandDock = true {
+        didSet {
+            if showsCommandDock != oldValue {
+                commandDockView.isHidden = !showsCommandDock
+                needsLayout = true
+            }
         }
-        badgeRect = nil
-        if let b = modeBadge {
-            let sz = ModeBadge.size(b)
-            badgeRect = NSRect(x: x, y: midY - sz.height / 2, width: sz.width, height: sz.height)
-            x += sz.width + 8
-        }
-        let sh = subtitle.intrinsicContentSize.height
-        let y = midY - sh / 2 + 0.5   // the 11.5pt meta sits on the 13pt title's baseline
-        let hasBranch = !branch.stringValue.isEmpty, hasPath = !subtitle.stringValue.isEmpty
-        let glyphW: CGFloat = hasBranch ? 14 : 0
-        let sepW: CGFloat = hasBranch && hasPath ? 14 : 0
-        let avail = max(0, bounds.width - x - padX - glyphW - sepW)
-        // The branch keeps at least 12 characters; the path is middle-truncated into what is left.
-        let bNat = hasBranch ? ceil(branch.attributedStringValue.size().width) + 4 : 0
-        let bMin = hasBranch ? min(bNat, ceil(NSAttributedString(string: String(repeating: "m", count: 12),
-                                                                 attributes: [.font: branch.font!]).size().width)) : 0
-        let pNat = hasPath ? ceil(subtitle.attributedStringValue.size().width) + 4 : 0
-        let bw = min(bNat, max(bMin, avail - pNat))
-        let pw = min(pNat, max(0, avail - bw))
-        branchGlyphX = hasBranch ? x : nil
-        x += glyphW
-        branch.frame = NSRect(x: x, y: y, width: bw, height: sh)
-        x += bw
-        separatorX = sepW > 0 ? x : nil
-        x += sepW
-        subtitle.frame = NSRect(x: x, y: y, width: pw, height: sh)
+    }
+
+    override init(frame: NSRect = .zero) {
+        super.init(frame: frame)
+        addSubview(canvasBackdrop)
+        addSubview(treeSlot)
+        addSubview(commandDockView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var outerInset: CGFloat {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? T.Layout.commandDockCanvasInsetDark
+            : T.Layout.paneGap
+    }
+
+    private var dockVisibleForBounds: Bool {
+        showsCommandDock && bounds.height >= 100 && bounds.width >= 100
+    }
+
+    var paneFrame: NSRect {
+        let padX = bounds.width >= 32 ? outerInset : 0
+        let padTop = bounds.height >= 32 ? outerInset : 0
+        let padBottom = bounds.height >= 32 ? outerInset : 0
+        return NSRect(
+            x: padX,
+            y: padTop,
+            width: max(0, bounds.width - padX * 2),
+            height: max(0, bounds.height - padTop - padBottom)
+        )
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        background.setFill()
-        bounds.fill()
-        T.Colors.separator.nsColor.setFill()
-        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
-        dotColor.setFill()
-        let midY = (bounds.height - 1) / 2
-        NSBezierPath(roundedRect: NSRect(x: padX, y: midY - chip / 2, width: chip, height: chip), xRadius: 2.5, yRadius: 2.5).fill()
-        let meta = T.Colors.textTertiary.nsColor
-        if let gx = branchGlyphX, let img = Self.branchGlyph {
-            let tinted = NSImage(size: img.size, flipped: false) { r in img.draw(in: r); meta.set(); r.fill(using: .sourceAtop); return true }
-            tinted.draw(in: NSRect(x: gx, y: midY - img.size.height / 2 + 0.5, width: img.size.width, height: img.size.height))
+        if effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .darkAqua {
+            T.Colors.canvasBackdrop.nsColor.setFill()
+            dirtyRect.fill()
         }
-        if let b = modeBadge, let r = badgeRect { ModeBadge.draw(b, in: r) }
-        if let sx = separatorX {
-            let a: [NSAttributedString.Key: Any] = [.font: subtitle.font!, .foregroundColor: meta]
-            let sz = ("·" as NSString).size(withAttributes: a)
-            ("·" as NSString).draw(at: NSPoint(x: sx + (14 - sz.width) / 2, y: subtitle.frame.minY + 1), withAttributes: a)
+    }
+
+    override func layout() {
+        super.layout()
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        canvasBackdrop.isHidden = !isDark
+        canvasBackdrop.frame = bounds
+        let dockVisible = dockVisibleForBounds
+        commandDockView.isHidden = !dockVisible
+        let target = paneFrame
+        treeSlot.frame = target
+        for sub in treeSlot.subviews {
+            sub.frame = treeSlot.bounds
+        }
+        if dockVisible {
+            let natural = SessionCommandDockView.naturalSize
+            let dockW = min(natural.width, max(0, bounds.width - 8))
+            let dockH = natural.height
+            let dockX = round((bounds.width - dockW) / 2)
+            let dockY = max(
+                target.minY + 4,
+                target.maxY - T.Layout.commandDockFloatingMarginBottom - dockH
+            )
+            commandDockView.frame = NSRect(x: dockX, y: dockY, width: dockW, height: dockH)
         }
     }
 }
 
 /// Invisible strip on the sidebar edge; drag to resize the sidebar.
-final class SidebarResizeHandle: NSView {
-    var onDrag: ((CGFloat) -> Void)?
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override var mouseDownCanMoveWindow: Bool { false }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
-    override func mouseDown(with event: NSEvent) {}
-    override func mouseDragged(with event: NSEvent) {
-        guard let sv = superview else { return }
-        onDrag?(sv.convert(event.locationInWindow, from: nil).x)
-    }
-}
+typealias SidebarResizeHandle = VerticalResizeHandle

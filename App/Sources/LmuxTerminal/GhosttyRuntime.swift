@@ -28,6 +28,7 @@ public final class GhosttyRuntime {
     public var actionHandler: ((ghostty_target_s, ghostty_action_s, SurfaceView?) -> Bool?)?
 
     private var appearanceObserver: NSKeyValueObservation?
+    private let wakeups: DispatchSourceUserDataAdd
 
     /// Terminal background of the app-level (theme-resolved) config. New
     /// surfaces start with this; per-surface changes arrive via CONFIG_CHANGE.
@@ -51,6 +52,9 @@ public final class GhosttyRuntime {
         guard let config = LmuxConfig.load(simulatedUserConfig: simulatedUserConfig,
                                            fontProfile: profile) else { return nil }
         self.config = config
+        wakeups = DispatchSource.makeUserDataAddSource(queue: .main)
+        wakeups.setEventHandler { [weak self] in self?.tick() }
+        wakeups.activate()
 
         var runtime_cfg = ghostty_runtime_config_s(
             userdata: Unmanaged.passUnretained(self).toOpaque(),
@@ -105,14 +109,19 @@ public final class GhosttyRuntime {
         guard let app, let fresh = LmuxConfig.load(fontProfile: fontProfile, overrides: overrides) else { return false }
         if let old = config { ghostty_config_free(old) }
         config = fresh
-        ghostty_app_update_config(app, fresh)
+        // Fallback only if CONFIG_CHANGE does not fire; ghostty_app_update_config synchronously
+        // applies app.config_conditional_state and updates `background` via CONFIG_CHANGE.
         background = Self.background(of: fresh)
+        ghostty_app_update_config(app, fresh)
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ghostty_app_set_color_scheme(app, dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
         return true
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
         if let app { ghostty_app_free(app) }
+        wakeups.cancel()
         if let config { ghostty_config_free(config) }
     }
 
@@ -125,8 +134,8 @@ public final class GhosttyRuntime {
 
     static func wakeup(_ userdata: UnsafeMutableRawPointer?) {
         let state = Unmanaged<GhosttyRuntime>.fromOpaque(userdata!).takeUnretainedValue()
-        // Wakeup can be called from any thread so we schedule the tick on main.
-        DispatchQueue.main.async { state.tick() }
+        // A tick drains the mailbox. Coalesce notifications already pending on main.
+        state.wakeups.add(data: 1)
     }
 
     private static func runtime(_ app: ghostty_app_t) -> GhosttyRuntime? {
@@ -265,7 +274,11 @@ public final class GhosttyRuntime {
             guard let cfg = action.action.config_change.config,
                   let color = background(of: cfg) else { return true }
             if let view {
-                DispatchQueue.main.async { view.terminalBackground = color }
+                if Thread.isMainThread {
+                    view.terminalBackground = color
+                } else {
+                    DispatchQueue.main.async { view.terminalBackground = color }
+                }
             } else {
                 rt?.background = color
             }

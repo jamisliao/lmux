@@ -1,0 +1,10 @@
+name: session-command-dock
+created: 2026-12-03
+phase: archive
+verification: { status: passed, critical: 0, date: 2026-12-06 }
+preset: full
+pipeline:
+  proposal: { status: done }
+  gherkin: { status: done }
+  design: { status: done }
+  tasks: { status: done }

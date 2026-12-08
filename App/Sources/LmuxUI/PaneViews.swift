@@ -25,20 +25,22 @@ public class FlippedView: NSView {
 }
 
 /// The 1.5pt notification ring drawn over an unfocused pane that needs input.
-final class RingView: NSView {
+public final class RingView: NSView {
+    public static let strokeColor: LmuxTokens.DynamicColor = T.Colors.needsInputRing
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         alphaValue = 0
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) {
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    public override func draw(_ dirtyRect: NSRect) {
         let w = T.Layout.ringWidth
         let r = bounds.insetBy(dx: T.Layout.ringInset + w / 2, dy: T.Layout.ringInset + w / 2)
-        let path = NSBezierPath(roundedRect: r, xRadius: T.Radius.pane, yRadius: T.Radius.pane)
+        let path = NSBezierPath(roundedRect: r, xRadius: T.Layout.paneCornerRadius, yRadius: T.Layout.paneCornerRadius)
         path.lineWidth = w
-        T.Colors.notificationRing.nsColor.setStroke()
+        Self.strokeColor.nsColor.setStroke()
         path.stroke()
     }
 
@@ -142,10 +144,43 @@ public final class PaneView: FlippedView {
     let header = PaneHeaderView()
     let ring = RingView()
     let overlay = PaneOverlayView(frame: .zero)
+    public let topHighlight = SpecularHighlightView(T.Colors.terminalTopHighlight.nsColor)
     /// The scrollback's overlay scroller (over the terminal, under lmux's overlays). 預覽 tab 沒有捲軸，是 nil。
     let scroller: SurfaceScroller?
     /// The workspace is split; the header shows only if the pane also has a title.
     var showsHeader = false { didSet { updateHeaderVisibility() } }
+
+    public var isFocused: Bool = false {
+        didSet {
+            if isFocused != oldValue {
+                updateBorder()
+            }
+        }
+    }
+
+    public static func borderColor(isFocused: Bool) -> LmuxTokens.DynamicColor {
+        T.Colors.glassBorder
+    }
+
+    public static func borderWidth(isFocused: Bool) -> CGFloat {
+        0.5
+    }
+
+    public func updateBorder() {
+        guard let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.borderWidth = Self.borderWidth(isFocused: self.isFocused)
+            layer.borderColor = Self.borderColor(isFocused: self.isFocused).nsColor.cgColor
+            layer.backgroundColor = T.Colors.windowBackground.nsColor.cgColor
+            self.topHighlight.color = T.Colors.terminalTopHighlight.nsColor
+        }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        topHighlight.isHidden = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .darkAqua
+        updateBorder()
+    }
 
     /// Set the header text; an empty title collapses the header (no empty bar).
     func setHeaderTitle(_ t: String) {
@@ -175,6 +210,10 @@ public final class PaneView: FlippedView {
         self.pane = pane
         scroller = pane.surface.map { SurfaceScroller(surface: $0) }
         super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        wantsLayer = true
+        layer?.cornerRadius = T.Layout.paneCornerRadius
+        layer?.masksToBounds = true
+        updateBorder()
         header.isHidden = true
         addSubview(header)
         switch pane.content {
@@ -188,6 +227,7 @@ public final class PaneView: FlippedView {
             addSubview(preview)
         }
         addSubview(overlay)
+        addSubview(topHighlight)
         addSubview(ring)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -204,6 +244,8 @@ public final class PaneView: FlippedView {
         pane?.preview?.frame = sf
         scroller?.frame = sf
         overlay.frame = sf
+        topHighlight.isHidden = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .darkAqua
+        topHighlight.frame = NSRect(x: 0, y: 0, width: bounds.width, height: min(1, bounds.height))
         ring.frame = bounds
     }
 }
@@ -216,7 +258,9 @@ final class SplitContainerView: FlippedView {
     let second: NSView
     let divider = ColorView(T.Colors.separator.nsColor)
     var onRatioChange: (() -> Void)?
-    private let grab: CGFloat = 3  // extra hit area on each side of the divider
+    var onDragStateChange: ((Bool) -> Void)?
+    private var isDragging = false
+    private let grab: CGFloat = max(4, T.Layout.paneGap / 2)  // extra hit area covering the pane gap around the divider
 
     init(node: SplitNode, axis: SplitAxis, first: NSView, second: NSView) {
         self.node = node
@@ -234,17 +278,19 @@ final class SplitContainerView: FlippedView {
 
     override func layout() {
         super.layout()
+        let gap = T.Layout.paneGap
         let d = T.Layout.splitDividerWidth
-        let avail = max(0, length - d)
+        let avail = max(0, length - gap)
         let a = (avail * node.ratio).rounded()
+        let dividerOffset = ((gap - d) / 2).rounded()
         if axis == .horizontal {
             first.frame = NSRect(x: 0, y: 0, width: a, height: bounds.height)
-            divider.frame = NSRect(x: a, y: 0, width: d, height: bounds.height)
-            second.frame = NSRect(x: a + d, y: 0, width: avail - a, height: bounds.height)
+            divider.frame = NSRect(x: a + dividerOffset, y: 0, width: d, height: bounds.height)
+            second.frame = NSRect(x: a + gap, y: 0, width: avail - a, height: bounds.height)
         } else {
             first.frame = NSRect(x: 0, y: 0, width: bounds.width, height: a)
-            divider.frame = NSRect(x: 0, y: a, width: bounds.width, height: d)
-            second.frame = NSRect(x: 0, y: a + d, width: bounds.width, height: avail - a)
+            divider.frame = NSRect(x: 0, y: a + dividerOffset, width: bounds.width, height: d)
+            second.frame = NSRect(x: 0, y: a + gap, width: bounds.width, height: avail - a)
         }
     }
 
@@ -264,19 +310,39 @@ final class SplitContainerView: FlippedView {
         addCursorRect(dividerHitRect, cursor: axis == .horizontal ? .resizeLeftRight : .resizeUpDown)
     }
 
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) {
+        isDragging = true
+        onDragStateChange?(true)
+    }
 
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         setRatio(forPosition: axis == .horizontal ? p.x : p.y)
     }
 
+    override func mouseUp(with event: NSEvent) {
+        if isDragging {
+            isDragging = false
+            onDragStateChange?(false)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, isDragging {
+            isDragging = false
+            onDragStateChange?(false)
+        }
+    }
+
     /// Move the divider to `pos` (points from the leading edge), clamped so
     /// neither side gets smaller than ~2 cells.
     func setRatio(forPosition pos: CGFloat) {
         let minSide: CGFloat = 60
-        let avail = max(1, length - T.Layout.splitDividerWidth)
-        let clamped = min(max(pos, minSide), max(minSide, avail - minSide))
+        let gap = T.Layout.paneGap
+        let avail = max(1, length - gap)
+        let target = pos - gap / 2
+        let clamped = min(max(target, minSide), max(minSide, avail - minSide))
         node.ratio = clamped / avail
         needsLayout = true
         window?.invalidateCursorRects(for: self)

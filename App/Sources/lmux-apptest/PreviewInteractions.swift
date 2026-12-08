@@ -18,6 +18,7 @@ func runPreviewInteractionChecks(_ r: Report, _ c: LmuxController, _ fx: Preview
     // @scenario: 不是存在的可預覽檔案時，照原本流程
     // @scenario: shell 沒回報目前目錄時，相對路徑照原本流程
     // @scenario: 選「在新 tab 預覽」開出預覽 tab
+    // @scenario: 選「在右側欄即時預覽」載入檔案至右側 Inspector
     // @scenario: 選單的其他項目
     // @scenario: 不選任何項目就關掉選單
     do {
@@ -58,8 +59,8 @@ func runPreviewInteractionChecks(_ r: Report, _ c: LmuxController, _ fx: Preview
                 menu.items.first?.title == design.path && menu.items.first?.isEnabled == false
                     && menu.items.first?.toolTip == design.path,
                 "\(menu.items.first?.title ?? "nil") tip=\(menu.items.first?.toolTip ?? "nil")")
-        r.check("選單項目依序是 在新 tab 預覽、用預設 app 開、在 Finder 顯示、複製路徑",
-                menu.items.dropFirst(2).map(\.title) == ["在新 tab 預覽", "用預設 app 開", "在 Finder 顯示", "複製路徑"],
+        r.check("選單項目依序是 在右側欄即時預覽、在新 tab 預覽、用預設 app 開、在 Finder 顯示、複製路徑",
+                menu.items.dropFirst(2).map(\.title) == ["在右側欄即時預覽", "在新 tab 預覽", "用預設 app 開", "在 Finder 顯示", "複製路徑"],
                 "\(menu.items.map(\.title))")
         let longPath = "/" + String(repeating: "abcdefgh/", count: 15) + "design.md"
         let longMenu = LmuxController.makeOpenMenu(URL(fileURLWithPath: longPath), target: nil)
@@ -122,6 +123,24 @@ func runPreviewInteractionChecks(_ r: Report, _ c: LmuxController, _ fx: Preview
         click("docs/design.md")
         r.check("複製路徑：剪貼簿是完整路徑", GhosttyRuntime.standardPasteboard.string(forType: .string) == design.path,
                 GhosttyRuntime.standardPasteboard.string(forType: .string) ?? "nil")
+        answer = .inspectorPreview
+        c.model.inspectorVisible = false
+        c.model.inspectorTab = .diff
+        click("docs/design.md")
+        let inspectorPV = c.previewCoordinator.previewView
+        if let inspectorPV, let hostView = c.window?.contentView {
+            inspectorPV.frame = NSRect(x: 0, y: 0, width: 420, height: 320)
+            hostView.addSubview(inspectorPV)
+        }
+        let inspectorDOMReady = await waitPreviewJS(inspectorPV?.webView, "document.querySelector('h1')?.textContent === 'Design'")
+        inspectorPV?.removeFromSuperview()
+        r.check("在右側欄即時預覽：設定 inspectorTab == .preview 且 inspectorVisible == true 不更動分割數，並完成 WKWebView DOM 載入",
+                c.model.inspectorVisible && c.model.inspectorTab == .preview
+                && c.model.inspectorPreviewURLByWorkspace[ws.id] == design
+                && c.previewCoordinator.currentURL == design
+                && inspectorPV != nil
+                && inspectorDOMReady
+                && ws.panes.count == 2)
         r.check("其他項目都不開出預覽 tab", ws.panes.count == 2, "\(ws.panes.count)")
         answer = .preview
         click("docs/design.md")
@@ -246,6 +265,17 @@ func runPreviewInteractionChecks(_ r: Report, _ c: LmuxController, _ fx: Preview
         sendMonitorKey(0x24, chars: "\r")
         field.removeFromSuperview()
         r.check("焦點在文字輸入框時按 Return 不會誤觸確認", confirmed == 0 && p.view.overlay.card != nil)
+        c.showInspectorTab(.terminal)
+        c.openInspectorTerminal(in: ws, command: "/bin/sh")
+        let inspectorFocused = await waitFor {
+            guard let terminal = c.visibleInspectorTerminal else { return false }
+            return c.window.firstResponder === terminal
+        }
+        sendMonitorKey(0x24, chars: "\r")
+        r.check("右側終端機收到 Return 時不會確認中央預覽上的卡片",
+                inspectorFocused && confirmed == 0 && cancelled == 0 && p.view.overlay.card != nil)
+        if let terminal = ws.inspectorTerminal { c.closeInspectorTerminal(terminal) }
+        c.showInspectorTab(.preview)
         c.focus(p)
         sendMonitorKey(0x35, chars: "\u{1b}")
         r.check("回到預覽 tab 按 Esc 取消卡片並移除 monitor", cancelled == 1 && p.view.overlay.card == nil)
@@ -280,5 +310,237 @@ func runPreviewInteractionChecks(_ r: Report, _ c: LmuxController, _ fx: Preview
             .flatMap { ($0["panes"] as? [[String: Any]]) ?? [] }
             .compactMap { $0["id"] as? String }
         r.check("lmux list 不列出預覽 tab，仍列出終端機 tab", !ids.contains(p.id) && ids.contains(a.id), "\(ids)")
+    }
+
+    // MARK: WorkspacePreviewCoordinator（Task 10b-2）
+    // @feature: liquid-glass-app.feature
+    // @scenario: 右側 Inspector 即時預覽支援檔案切換、重整與雙軌開啟
+    do {
+        r.section = "preview-coordinator"
+        var prompts: [UntrustedURLPrompt] = []
+        UntrustedURLAlert.testHook = { prompts.append($0); return false }
+        defer { UntrustedURLAlert.testHook = nil }
+
+        let ws1 = c.newWorkspace(cwd: fx.root.path)
+        let ws2 = c.newWorkspace(cwd: fx.root.path)
+
+        let coord = WorkspacePreviewCoordinator(window: c.window)
+
+        // 1. 載入合法檔案
+        coord.load(url: design, workspaceID: ws1.id)
+        r.check("Coordinator 載入檔案後 workspaceID 與 currentURL 正確",
+                coord.workspaceID == ws1.id && coord.currentURL == design && coord.previewView != nil)
+        let pv1 = coord.previewView
+
+        // 2. 測試 ↗ 外開：若是合法 Markdown 檔，交給 GhosttyRuntime.openTerminalURL
+        prompts.removeAll()
+        coord.openCurrentExternally()
+        r.check("合法 Markdown 點 ↗ 外開：不觸發拒絕 prompt", prompts.isEmpty)
+
+        // 3. 測試 ↗ 與 openExternal 安全防護：.sh 腳本
+        let shScript = fx.root.appendingPathComponent("evil.sh")
+        try? "#!/bin/sh\necho hi\n".write(to: shScript, atomically: true, encoding: .utf8)
+        coord.openExternalTarget(shScript)
+        r.check("openExternal 遇 .sh 腳本被 UntrustedURLAlert 阻擋",
+                prompts.contains { prompt in
+                    if case .block(let reason, _) = prompt { return reason == .unsafeFile }
+                    return false
+                },
+                "\(prompts)")
+
+        // 4. 拒絕 /dev/zero 與 unsafe scalars
+        prompts.removeAll()
+        coord.openExternalTarget(URL(fileURLWithPath: "/dev/zero"))
+        r.check("openExternal 遇 /dev/zero 被 UntrustedURLAlert 阻擋",
+                prompts.contains { prompt in
+                    if case .block(let reason, _) = prompt { return reason == .inaccessibleFile }
+                    return false
+                },
+                "\(prompts)")
+
+        prompts.removeAll()
+        let unsafeScalarURL = URL(fileURLWithPath: "/tmp/evil\u{202E}txt.md")
+        coord.openExternalTarget(unsafeScalarURL)
+        r.check("openExternal 遇含 unsafe scalar (U+202E) 路徑被 UntrustedURLAlert 阻擋",
+                prompts.contains { prompt in
+                    if case .block(let reason, _) = prompt { return reason == .unsafeCharacters }
+                    return false
+                },
+                "\(prompts)")
+
+        coord.load(url: unsafeScalarURL, workspaceID: ws1.id)
+        r.check("Coordinator 拒絕載入含 unsafe scalar 的檔案", coord.currentURL == design)
+
+        coord.load(url: URL(fileURLWithPath: "/dev/zero"), workspaceID: ws1.id)
+        r.check("Coordinator 拒絕載入非一般／不可預覽檔案 (/dev/zero)", coord.currentURL == design)
+
+        let httpsURL = URL(string: "https://example.com" + design.path)!
+        coord.load(url: httpsURL, workspaceID: ws1.id)
+        r.check("Coordinator 拒絕載入非 file:// URL", coord.currentURL == design)
+
+        // 同 workspace 內切換候選檔 chip 應保留 WKWebView 瀏覽歷史，讓 ‹ / › 可前後導覽
+        if let pv1 {
+            pv1.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+            c.window!.contentView?.addSubview(pv1)
+            _ = await waitFor(5) { pv1.fileURL == design && !pv1.webView.isLoading && pv1.webView.backForwardList.currentItem != nil }
+        }
+        let chipNext = docs.appendingPathComponent("chip-next.md")
+        try? "# Chip Next\n".write(to: chipNext, atomically: true, encoding: .utf8)
+        coord.load(url: chipNext, workspaceID: ws1.id)
+        r.check("同 workspace 切換候選檔時保留瀏覽歷史並啟用 canGoBack",
+                await waitFor(5) { coord.currentURL == chipNext && coord.canGoBack && !(coord.previewView?.webView.isLoading ?? true) },
+                "current=\(coord.currentURL?.lastPathComponent ?? "nil") canGoBack=\(coord.canGoBack) backCount=\(coord.previewView?.webView.backForwardList.backList.count ?? -1)")
+        pv1?.removeFromSuperview()
+
+        // 5. 切換 workspace 後 backForwardList 清空且舊 PreviewWatcher 停止 (pv1.isClosed == true)
+        let page2 = docs.appendingPathComponent("page2.md")
+        try? "# Page 2\n".write(to: page2, atomically: true, encoding: .utf8)
+        coord.load(url: page2, workspaceID: ws2.id)
+        r.check("切換 workspace 後舊 PreviewView 已關閉 (isClosed == true 且 watcher 停止)",
+                pv1?.isClosed == true, "pv1.isClosed=\(pv1?.isClosed ?? false)")
+        r.check("切換 workspace 後新的 PreviewView backForwardList 為空",
+                coord.previewView !== pv1 && coord.previewView?.webView.backForwardList.backList.isEmpty == true)
+        r.check("切換 workspace 後 coordinator 狀態更新為新 workspace",
+                coord.workspaceID == ws2.id && coord.currentURL == page2)
+
+        // 5b. 直接呼叫 coord.load(url: workspaceID:) 傳入不存在檔案時會關閉舊 PreviewView 並清空狀態 (F24)
+        let pv2 = coord.previewView
+        let missingForWS1 = docs.appendingPathComponent("missing-\(UUID().uuidString).md")
+        coord.load(url: missingForWS1, workspaceID: ws1.id)
+        r.check("直接呼叫 coord.load(url: workspaceID:) 傳入無效檔案時關閉舊 PreviewView 並重設狀態",
+                pv2 != nil
+                && pv2?.isClosed == true
+                && coord.workspaceID == ws1.id
+                && coord.currentURL == nil
+                && coord.previewView == nil,
+                "pv2Closed=\(pv2?.isClosed ?? false) ws=\(String(describing: coord.workspaceID)) url=\(String(describing: coord.currentURL)) pv=\(String(describing: coord.previewView))")
+
+        // 6. 導覽歷程：連結跳轉、‹ (goBack)、› (goForward) 與 ↻ (reload)
+        let navA = docs.appendingPathComponent("nav-a.md")
+        let navB = docs.appendingPathComponent("nav-b.md")
+        try? "# Page A\n[Go to B](nav-b.md)\n".write(to: navA, atomically: true, encoding: .utf8)
+        try? "# Page B\n".write(to: navB, atomically: true, encoding: .utf8)
+        coord.load(url: navA, workspaceID: ws1.id)
+        if let pvNav = coord.previewView {
+            // Mount in window hierarchy so WKWebView processes navigation & KVO updates reliably in headless runs.
+            pvNav.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+            c.window!.contentView?.addSubview(pvNav)
+            defer { pvNav.removeFromSuperview() }
+            _ = await waitFor(5) { pvNav.fileURL == navA && !pvNav.webView.isLoading }
+            var hasLink = false
+            let linkDeadline = Date().addingTimeInterval(5)
+            while Date() < linkDeadline {
+                if let res = try? await pvNav.webView.evaluateJavaScript("Boolean(document.querySelector('a[href=\"nav-b.md\"]'))") as? Bool, res {
+                    hasLink = true
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if hasLink {
+                pvNav.noteUserClick()
+                _ = try? await pvNav.webView.evaluateJavaScript("document.querySelector('a[href=\"nav-b.md\"]').click()")
+                _ = await waitFor(5) { coord.currentURL == navB && coord.canGoBack }
+            }
+            r.check("WorkspacePreviewCoordinator 支援連結跳轉後 canGoBack 響應式啟用", coord.canGoBack && coord.currentURL == navB)
+            coord.goBack()
+            r.check("WorkspacePreviewCoordinator goBack() 退回上一頁並啟用 canGoForward",
+                    await waitFor(5) { coord.currentURL == navA && coord.canGoForward })
+            coord.goForward()
+            r.check("WorkspacePreviewCoordinator goForward() 前進下一頁",
+                    await waitFor(5) { coord.currentURL == navB })
+            try? "# Page B\nUpdated on disk\n".write(to: navB, atomically: true, encoding: .utf8)
+            coord.reload()
+            var reloaded = false
+            let reloadDeadline = Date().addingTimeInterval(5)
+            while Date() < reloadDeadline {
+                if coord.currentURL == navB, !pvNav.webView.isLoading,
+                   let txt = try? await pvNav.webView.evaluateJavaScript("document.body.innerText") as? String,
+                   txt.contains("Updated on disk") {
+                    reloaded = true
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            r.check("WorkspacePreviewCoordinator reload() 重新載入磁碟內容並維持 currentURL", reloaded)
+
+            let savedNavB = (try? String(contentsOf: navB, encoding: .utf8)) ?? "# Page B\n"
+            try? FileManager.default.removeItem(at: navB)
+            coord.reload()
+            let mdShowedMissing = await waitPreviewJS(pvNav.webView, "document.body.innerText.includes('檔案已不存在')")
+            try? (savedNavB + "\nRestored after delete\n").write(to: navB, atomically: true, encoding: .utf8)
+            coord.reload()
+            let mdRecovered = await waitPreviewJS(pvNav.webView, "document.body.innerText.includes('Restored after delete')")
+
+            let navHTML = docs.appendingPathComponent("nav-fallback.html")
+            defer { try? FileManager.default.removeItem(at: navHTML) }
+            try? "<h1>Initial HTML</h1>".write(to: navHTML, atomically: true, encoding: .utf8)
+            coord.load(url: navHTML, workspaceID: ws1.id)
+            var htmlFallbackOK = false
+            var htmlRecoveredOK = false
+            if let pvHTML = coord.previewView {
+                pvHTML.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+                c.window!.contentView?.addSubview(pvHTML)
+                defer { pvHTML.removeFromSuperview() }
+                let loadedInitial = await waitPreviewJS(pvHTML.webView, "document.body.innerText.includes('Initial HTML')", timeout: 10)
+                try? FileManager.default.removeItem(at: navHTML)
+                coord.reload()
+                let becameFallback = await waitFor(10) { pvHTML.isShowingFallbackPage }
+                try? "<h1>Restored HTML</h1>".write(to: navHTML, atomically: true, encoding: .utf8)
+                coord.reload()
+                let loadedRestored = await waitPreviewJS(pvHTML.webView, "document.body.innerText.includes('Restored HTML')", timeout: 10)
+                htmlFallbackOK = loadedInitial && becameFallback
+                htmlRecoveredOK = loadedRestored && !pvHTML.isShowingFallbackPage
+            }
+            r.check("WorkspacePreviewCoordinator reload() 透過 PreviewView.reload() 在檔案消失時顯示 fallback 並在恢復後重新載入",
+                    mdShowedMissing && mdRecovered && htmlFallbackOK && htmlRecoveredOK,
+                    "mdMissing=\(mdShowedMissing) mdRec=\(mdRecovered) htmlFallback=\(htmlFallbackOK) htmlRec=\(htmlRecoveredOK)")
+        } else {
+            r.check("WorkspacePreviewCoordinator 支援連結跳轉後 canGoBack 響應式啟用", false)
+            r.check("WorkspacePreviewCoordinator goBack() 退回上一頁並啟用 canGoForward", false)
+            r.check("WorkspacePreviewCoordinator goForward() 前進下一頁", false)
+            r.check("WorkspacePreviewCoordinator reload() 不改變 currentURL 且可重載", false)
+        }
+
+        // 7. ensureFocus() 與 showInspectorTab() 切換分頁離開 .preview 時歸還焦點
+        c.select(ws1)
+        c.model.inspectorVisible = true
+        c.model.inspectorTab = .preview
+        c.openInInspectorPreview(design, workspace: ws1)
+        if let pv = c.previewCoordinator.previewView {
+            c.window!.contentView?.addSubview(pv)
+            c.window!.makeFirstResponder(pv.webView)
+            c.ensureFocus()
+            r.check("ensureFocus() 在 inspectorPreview 焦點位於 WKWebView 時保留焦點",
+                    c.window!.firstResponder === pv.webView || (c.window!.firstResponder as? NSView)?.isDescendant(of: pv.webView) == true,
+                    "firstResponder=\(String(describing: c.window!.firstResponder))")
+
+            // 透過 controller.showInspectorTab(.diff) 離開 .preview：自動歸還焦點至終端機 pane
+            c.showInspectorTab(.diff)
+            r.check("showInspectorTab(.diff) 切離 inspectorPreview 後自動將焦點交還給終端機 pane",
+                    c.window!.firstResponder === ws1.panes[0].surface)
+            pv.removeFromSuperview()
+        }
+
+        // 背景 workspace 呼叫 openInInspectorPreview 不干擾前景 coordinator；onFileChange 同步記錄至 inspectorPreviewURLByWorkspace
+        c.select(ws1)
+        c.openInInspectorPreview(design, workspace: ws1)
+        c.openInInspectorPreview(page2, workspace: ws2)
+        r.check("背景 workspace openInInspectorPreview 不覆寫前景 previewCoordinator",
+                c.previewCoordinator.workspaceID == ws1.id
+                && c.previewCoordinator.currentURL == design
+                && c.model.inspectorPreviewURLByWorkspace[ws2.id] == page2)
+        let navigatedNote = docs.appendingPathComponent("nav-callback.md")
+        try? "# Callback\n".write(to: navigatedNote, atomically: true, encoding: .utf8)
+        c.previewCoordinator.onFileChange?(navigatedNote)
+        r.check("previewCoordinator.onFileChange 同步寫回 inspectorPreviewURLByWorkspace",
+                c.model.inspectorPreviewURLByWorkspace[ws1.id] == navigatedNote)
+
+        coord.switchWorkspace(to: ws2.id, targetURL: nil)
+        r.check("switchWorkspace(to:) 未指定 targetURL 時同步清空 currentURL 與 previewView",
+                coord.currentURL == nil && coord.previewView == nil && !coord.canGoBack && !coord.canGoForward)
+
+        coord.closeCurrent()
+        c.closeWorkspace(ws1)
+        c.closeWorkspace(ws2)
     }
 }

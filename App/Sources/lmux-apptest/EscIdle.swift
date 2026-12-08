@@ -15,7 +15,8 @@ func runEscIdle() async -> Int32 {
     let w = c.window!
     r.section = "esc idle"
     let base = await idleCost(5)
-    let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lmux-escidle-\(getpid())")
+    let dir = URL(fileURLWithPath: env["TMPDIR"] ?? NSTemporaryDirectory())
+        .appendingPathComponent("lmux-escidle-\(getpid())")
     let projects = dir.appendingPathComponent("claude/projects/-tmp-escidle")
     try? FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -170,6 +171,7 @@ func runEscIdle() async -> Int32 {
     // Idle cost: nothing runs once the keys are handled.
     for ws in made { c.closeWorkspace(ws) }
     await sleepMs(500)
+    r.check("the layout save completed before measuring idle", await waitFor(3) { c.saveWork == nil })
     let cost = await idleCost(5)
     print(String(format: "INFO  [esc idle] idle CPU over 5s: %.2f%% before, %.2f%% after the Esc checks; CVDisplayLink: %@",
                  base.cpu, cost.cpu, cost.links.text))

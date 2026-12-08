@@ -406,6 +406,7 @@ extension LmuxController {
 /// Hidden while there is no history at all. The first index runs when the field is first focused.
 struct HistorySection: View {
     @Bindable var history: HistoryModel
+    var reduceMotion = false
     @FocusState private var searchFocused: Bool
     @State private var hoverField = false
 
@@ -418,16 +419,17 @@ struct HistorySection: View {
         } else {
             let items = Array(history.items.prefix(T.Layout.historyMaxResults))
             VStack(alignment: .leading, spacing: 0) {
+                Rectangle().fill(T.Colors.glassBorder.color).frame(height: 0.5)
                 if expanded {
                     panel(items)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 field
                     .padding(.horizontal, T.Layout.rowInsetX)
-                    .padding(.top, expanded ? 4 : 0)
-                    .padding(.bottom, T.Spacing.s)
+                    .padding(.top, expanded ? 4 : 8)
+                    .padding(.bottom, 8)
             }
-            .animation(T.Motion.reduceMotion ? nil : .easeOut(duration: T.Motion.historyExpand), value: expanded)
+            .animation(reduceMotion ? nil : .easeOut(duration: T.Motion.historyExpand), value: expanded)
             .onChange(of: history.focusRequest) { searchFocused = true }
             .onChange(of: searchFocused) {
                 history.fieldFocused = searchFocused
@@ -438,7 +440,7 @@ struct HistorySection: View {
 
     private func panel(_ items: [HistoryModel.Item]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Rectangle().fill(T.Colors.separator.color).frame(height: 1)
+            Rectangle().fill(T.Colors.glassBorder.color).frame(height: 0.5)
             HStack {
                 Text("History").font(T.Typography.sectionHeader.font)
                 Spacer()
@@ -486,7 +488,7 @@ struct HistorySection: View {
                 .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(T.Colors.textTertiary.color)
             TextField("", text: $history.query,
-                      prompt: Text(history.indexing && history.totalCount == 0 ? "Indexing history…" : "Search history")
+                      prompt: Text(history.indexing && history.totalCount == 0 ? "正在索引歷史紀錄…" : "搜尋歷史紀錄…")
                           .foregroundStyle(T.Colors.textTertiary.color))
                 .textFieldStyle(.plain)
                 .font(T.Typography.field.font)
@@ -510,6 +512,7 @@ struct HistorySection: View {
                 }
                 .onKeyPress(.upArrow) { history.selection = max(0, history.selection - 1); return .handled }
                 .accessibilityLabel("History search, \(history.totalCount) sessions")
+                .accessibilityIdentifier("history-search-field")
             if history.indexing && history.totalCount == 0 {
                 Spinner(color: T.Colors.textTertiary).frame(width: 10, height: 10)
             } else if focused || !history.query.isEmpty {
@@ -521,14 +524,22 @@ struct HistorySection: View {
         .padding(.horizontal, T.Layout.rowPaddingX)
         .frame(height: T.Layout.historySearchHeight)
         .background(RoundedRectangle(cornerRadius: T.Radius.field, style: .continuous)
-            .fill(focused ? T.Colors.elevatedBackground.color : (hoverField ? T.Colors.rowSelected.color : T.Colors.rowHover.color)))
+            .fill(Self.searchFieldFillColor(focused: focused, hover: hoverField).color))
         .overlay(RoundedRectangle(cornerRadius: T.Radius.field, style: .continuous)
-            .stroke(T.Colors.border.color, lineWidth: 1).opacity(focused ? 1 : 0))
-        .overlay(RoundedRectangle(cornerRadius: T.Radius.field + 2.5, style: .continuous)
-            .stroke(T.Colors.focusRing.color, lineWidth: 2.5).padding(-2.5).opacity(focused ? 1 : 0))
+            .strokeBorder(Self.searchFieldBorderColor(focused: focused).color, lineWidth: focused ? 1 : 0.5))
+        .overlay(RoundedRectangle(cornerRadius: T.Radius.field, style: .continuous)
+            .stroke(T.Colors.focusRing.color, lineWidth: 2).padding(-2).opacity(focused ? 1 : 0))
         .contentShape(Rectangle())
         .onHover { hoverField = $0 }
         .onTapGesture { searchFocused = true }
+    }
+
+    public static func searchFieldBorderColor(focused: Bool) -> LmuxTokens.DynamicColor {
+        focused ? T.Colors.focusRing : T.Colors.glassBorder
+    }
+
+    public static func searchFieldFillColor(focused: Bool, hover: Bool) -> LmuxTokens.DynamicColor {
+        focused ? T.Colors.glassSurfaceRecessed : (hover ? T.Colors.glassCardHover : T.Colors.glassSurfaceRecessed)
     }
 }
 
@@ -576,8 +587,15 @@ struct HistoryRow: View {
         }
         .padding(.horizontal, T.Layout.rowPaddingX)
         .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: T.Radius.row, style: .continuous)
-            .fill(selected ? T.Colors.rowSelected.color : (hover ? T.Colors.rowHover.color : .clear)))
+        .background(
+            RoundedRectangle(cornerRadius: T.Radius.row, style: .continuous)
+                .fill(selected ? T.Colors.glassCardSelected.color : (hover ? T.Colors.glassCardHover.color : .clear))
+                .overlay(
+                    RoundedRectangle(cornerRadius: T.Radius.row, style: .continuous)
+                        .strokeBorder(T.Colors.glassHighlightBorder.color, lineWidth: 0.5)
+                        .opacity(Self.showsGlassBorder(selected: selected) ? 1 : 0)
+                )
+        )
         .padding(.horizontal, T.Layout.rowInsetX)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
@@ -593,6 +611,7 @@ struct HistoryRow: View {
 
     private var rowHeight: CGFloat { Self.height(compact: compact) }
     static func height(compact: Bool) -> CGFloat { compact ? 28 : T.Layout.historyRowHeight }
+    static func showsGlassBorder(selected: Bool) -> Bool { selected }
 
     private var snippet: AttributedString {
         guard let s = item.snippet else {

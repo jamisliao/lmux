@@ -1,0 +1,581 @@
+import XCTest
+@testable import LmuxTranscript
+
+final class CommandHandoffTests: XCTestCase {
+    // @feature: session-command-dock.feature
+    // @scenario: 從同一份助理回覆辨識正式交接與舊式候選
+    func testMarkedFencesPreserveShellText() {
+        let body = "printf '%s\\n' 'two words' |\n  sed 's/ /-/g'"
+        let markdown = """
+        1. 請在終端機執行以下指令：
+
+        ```lmux-command
+        \(body)
+        ```
+
+        ```lmux-command
+        pwd
+        ```
+        """
+
+        let handoffs = CommandHandoff.extract(from: markdown)
+        XCTAssertEqual(handoffs.map(\.command), [body, "pwd"])
+        XCTAssertEqual(handoffs.map(\.kind), [.marked, .marked])
+        XCTAssertEqual(handoffs[0].sourceText, "```lmux-command\n\(body)\n```")
+        XCTAssertEqual(handoffs[1].sourceText, "```lmux-command\npwd\n```")
+    }
+
+    // @feature: session-command-dock.feature
+    // @scenario: 不把串流殘段、範例和執行回報當成待確認指令
+    func testIncompleteFenceAndNestedExamplesAreIgnored() {
+        let markdown = """
+        Here is an example block in a 4-backtick fence:
+
+        ````markdown
+        ```lmux-command
+        echo "nested example"
+        ```
+        ````
+
+        Empty block:
+
+        ```lmux-command
+           
+        ```
+
+        Streaming incomplete block:
+
+        ```lmux-command
+        swift test --package-path Core
+        """
+
+        let handoffs = CommandHandoff.extract(from: markdown)
+        XCTAssertTrue(handoffs.isEmpty)
+    }
+
+    // @feature: session-command-dock.feature
+    // @scenario: 從同一份助理回覆辨識正式交接與舊式候選
+    // @scenario: 不把串流殘段、範例和執行回報當成待確認指令
+    func testLegacyHandoffsRequireAdjacentIntent() {
+        let inlineLegacy = "完成後請你自己輸入 `git status --short` 確認工作區。"
+        let fencedLegacy = """
+        請在終端機執行以下指令：
+
+        ```sh
+        swift build --package-path Core
+        ```
+        """
+        let plainLineLegacy = "接著請手動執行：ls -la"
+        let ambiguousLine = "若還有問題請自己執行 cargo build，然後把輸出貼給我。"
+        let englishLegacy = "Please run this command in your terminal: `swift test --filter CommandHandoffTests`"
+        let ignoredMarkdown = """
+        我已執行 `swift test`，目前測試皆通過。
+
+        接下來我會執行 `git diff` 檢查變更。
+
+        例如你可以這樣寫（教學範例）：
+
+        ```sh
+        export DEMO=1
+        ```
+
+        請在終端機執行以下指令：
+
+        ``
+        """
+
+        let markdown = [
+            inlineLegacy,
+            fencedLegacy,
+            plainLineLegacy,
+            ambiguousLine,
+            englishLegacy,
+            ignoredMarkdown,
+        ].joined(separator: "\n\n")
+
+        let handoffs = CommandHandoff.extract(from: markdown)
+        XCTAssertEqual(handoffs.count, 5)
+
+        XCTAssertEqual(handoffs[0], CommandHandoff(
+            command: "git status --short",
+            sourceText: inlineLegacy,
+            kind: .legacy
+        ))
+        XCTAssertEqual(handoffs[1], CommandHandoff(
+            command: "swift build --package-path Core",
+            sourceText: fencedLegacy,
+            kind: .legacy
+        ))
+        XCTAssertEqual(handoffs[2], CommandHandoff(
+            command: "ls -la",
+            sourceText: plainLineLegacy,
+            kind: .legacy
+        ))
+        XCTAssertEqual(handoffs[3].kind, .ambiguous)
+        XCTAssertEqual(handoffs[3].sourceText, ambiguousLine)
+        XCTAssertTrue(handoffs[3].command.contains("cargo build"))
+        XCTAssertEqual(handoffs[4], CommandHandoff(
+            command: "swift test --filter CommandHandoffTests",
+            sourceText: englishLegacy,
+            kind: .legacy
+        ))
+    }
+
+    // @feature: session-command-dock.feature
+    // @scenario: 從同一份助理回覆辨識正式交接與舊式候選
+    func testExplicitHandoffWinsOverDuplicateLegacyCandidate() {
+        let markedBeforeLegacy = """
+        請在終端機執行以下指令：
+
+        ```lmux-command
+        swift test --package-path Core
+        ```
+
+        你也可以自己輸入 `swift test --package-path Core` 來驗證。
+        """
+
+        let first = CommandHandoff.extract(from: markedBeforeLegacy)
+        XCTAssertEqual(first, [
+            CommandHandoff(
+                command: "swift test --package-path Core",
+                sourceText: "```lmux-command\nswift test --package-path Core\n```",
+                kind: .marked
+            )
+        ])
+
+        let legacyBeforeMarked = """
+        請你自己輸入 `swift test --package-path Core` 來驗證。
+
+        ```lmux-command
+        swift test --package-path Core
+        ```
+
+        另外請你自己輸入 `git status`
+        """
+
+        let second = CommandHandoff.extract(from: legacyBeforeMarked)
+        XCTAssertEqual(second, [
+            CommandHandoff(
+                command: "swift test --package-path Core",
+                sourceText: "```lmux-command\nswift test --package-path Core\n```",
+                kind: .marked
+            ),
+            CommandHandoff(
+                command: "git status",
+                sourceText: "另外請你自己輸入 `git status`",
+                kind: .legacy
+            ),
+        ])
+    }
+
+    // @feature: session-command-dock.feature
+    // @scenario: 辨識 Beat Handoff 中的下一步指令
+    // @scenario: 略過區塊外或內容有歧義的下一步欄位
+    func testBeatHandoffNextPreservesArguments() {
+        let expectedNext = "/beat:apply 2026-12-03-capacity-busy fix-from-verify"
+        let headingSection = """
+        ## Beat Handoff
+        change: 2026-12-03-capacity-busy   phase: implement   preset: full
+        next: \(expectedNext)
+        blocked-on: none (open: F1, F2, F7); archive 要等 Task 13a/13b 完成
+        """
+        let headingMixed = """
+        已完成驗證，請看以下結果。
+
+        ```lmux-command
+        swift test --package-path Core
+        ```
+
+        另外請你自己輸入 `git status --short`
+
+        \(headingSection)
+
+        ### 補充說明
+        請注意以上項目。
+        """
+
+        let mixedResults = CommandHandoff.extract(from: headingMixed)
+        XCTAssertEqual(mixedResults.map(\.kind), [.marked, .legacy, .beatNext])
+        XCTAssertEqual(mixedResults[2].command, expectedNext)
+        XCTAssertEqual(mixedResults[2].sourceText, headingSection)
+
+        for fenceInfo in ["", "text", "plaintext"] {
+            let fenced = """
+            ```\(fenceInfo)
+            ## Beat Handoff
+            change: 2026-12-03-capacity-busy   phase: implement   preset: full
+            next:   \(expectedNext)
+            checks: swift test
+            ```
+            """
+            let results = CommandHandoff.extract(from: fenced)
+            XCTAssertEqual(results.count, 1, "Failed for fenceInfo: '\(fenceInfo)'")
+            XCTAssertEqual(results.first?.kind, .beatNext)
+            XCTAssertEqual(results.first?.command, expectedNext)
+            XCTAssertTrue(results.first?.sourceText.contains("checks: swift test") == true)
+        }
+    }
+
+    // @feature: session-command-dock.feature
+    // @scenario: 略過區塊外或內容有歧義的下一步欄位
+    func testBeatHandoffEdgeCasesAndExclusions() {
+        // Empty, none, missing command name, /beat: <args>, duplicate next, outside block, unclosed fence, quoted, nested code, non-beat, Rhythm
+        let outsideOnly = "next: /beat:apply 2026-12-03-capacity-busy"
+        XCTAssertTrue(CommandHandoff.extract(from: outsideOnly).isEmpty)
+
+        let emptyNext = """
+        ## Beat Handoff
+        next:   
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: emptyNext).isEmpty)
+
+        let noneNext = """
+        ## Beat Handoff
+        next: none
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: noneNext).isEmpty)
+
+        let bareBeat = """
+        ## Beat Handoff
+        next: /beat:
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: bareBeat).isEmpty)
+
+        let bareBeatWithArgs = """
+        ## Beat Handoff
+        next: /beat: foo bar
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: bareBeatWithArgs).isEmpty)
+
+        let duplicateNext = """
+        ## Beat Handoff
+        next: /beat:apply foo
+        next: /beat:verify foo
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: duplicateNext).isEmpty)
+
+        let nonBeatCommand = """
+        ## Beat Handoff
+        next: /commit -m "fix"
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: nonBeatCommand).isEmpty)
+
+        let unclosedFence = """
+        ```text
+        ## Beat Handoff
+        next: /beat:apply 2026-12-03-capacity-busy fix-from-verify
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: unclosedFence).isEmpty)
+
+        let withExtraContextAndQuoted = """
+        ## Beat Handoff
+        checks: swift test --package-path Core
+        blocked-on: 請手動執行 `false-positive`
+        next: /beat:archive   2026-12-03-capacity-busy  --force
+
+        > next: /beat:verify quoted
+
+        ```sh
+        next: /beat:apply nested
+        ```
+
+        ### Next Step
+        next: /beat:verify lower-heading
+
+        ## Other Section
+        next: /beat:verify outside-same-level
+        """
+        let extracted = CommandHandoff.extract(from: withExtraContextAndQuoted)
+        XCTAssertEqual(extracted.count, 1)
+        XCTAssertEqual(extracted[0].kind, .beatNext)
+        XCTAssertEqual(extracted[0].command, "/beat:archive   2026-12-03-capacity-busy  --force")
+        XCTAssertTrue(extracted[0].sourceText.contains("checks: swift test --package-path Core"))
+        XCTAssertTrue(extracted[0].sourceText.contains("blocked-on: 請手動執行 `false-positive`"))
+        XCTAssertFalse(extracted[0].sourceText.contains("Other Section"))
+
+        // Rhythm-style `next=/beat:archive` is preserved as context, not parsed as duplicate or standalone handoff.
+        let rhythm = """
+        ## Beat Handoff
+        next=/beat:archive
+        next: /beat:verify my-change
+        """
+        let rhythmResults = CommandHandoff.extract(from: rhythm)
+        XCTAssertEqual(rhythmResults.count, 1)
+        XCTAssertEqual(rhythmResults[0].kind, .beatNext)
+        XCTAssertEqual(rhythmResults[0].command, "/beat:verify my-change")
+
+        // Duplicate between Beat Handoff and Shell block merges as .beatNext.
+        let duplicateWithMarked = """
+        ```lmux-command
+        /beat:apply 2026-12-03-capacity-busy fix-from-verify
+        ```
+
+        ## Beat Handoff
+        next: /beat:apply 2026-12-03-capacity-busy fix-from-verify
+        """
+        let merged = CommandHandoff.extract(from: duplicateWithMarked)
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].kind, .beatNext)
+        XCTAssertEqual(merged[0].command, "/beat:apply 2026-12-03-capacity-busy fix-from-verify")
+    }
+
+    func testCRLFFencedAndBeatHandoffParsing() {
+        let crlfMarkdown = [
+            "Intro line",
+            "```lmux-command",
+            "swift test --package-path Core",
+            "```",
+            "",
+            "## Beat Handoff",
+            "next: /beat:verify 2026-12-03-capacity-busy",
+            "",
+            "## Next",
+            "Please run:",
+            "```sh",
+            "echo ok",
+            "```",
+        ].joined(separator: "\r\n")
+
+        let results = CommandHandoff.extract(from: crlfMarkdown)
+        XCTAssertEqual(results.map(\.command), [
+            "swift test --package-path Core",
+            "/beat:verify 2026-12-03-capacity-busy",
+            "echo ok",
+        ])
+        XCTAssertEqual(results.map(\.kind), [.marked, .beatNext, .legacy])
+    }
+
+    func testUnicodeCaseFoldingDoesNotCorruptPlainTailOrSeparatorIndices() {
+        // 'ß' case-folds to "ss" (2 Characters) and 'İ' changes UTF-8/scalar length.
+        let intentAfterSharpS = "Straße PLEASE RUN ./check-ß, then done"
+        let sharpSResults = CommandHandoff.extract(from: intentAfterSharpS)
+        XCTAssertEqual(sharpSResults.count, 1)
+        XCTAssertEqual(sharpSResults[0].kind, .ambiguous)
+        XCTAssertEqual(sharpSResults[0].command, "./check-ß")
+
+        let turkishPrefix = "İSTANBUL PLEASE RUN ./bin/verify, then check"
+        let turkishResults = CommandHandoff.extract(from: turkishPrefix)
+        XCTAssertEqual(turkishResults.count, 1)
+        XCTAssertEqual(turkishResults[0].kind, .ambiguous)
+        XCTAssertEqual(turkishResults[0].command, "./bin/verify")
+
+        let turkishShell = "İSTANBUL please run: ./bin/verify"
+        let turkishShellResults = CommandHandoff.extract(from: turkishShell)
+        XCTAssertEqual(turkishShellResults.count, 1)
+        XCTAssertEqual(turkishShellResults[0].kind, .legacy)
+        XCTAssertEqual(turkishShellResults[0].command, "./bin/verify")
+    }
+
+    func testFencedBeatHandoffAfterIntentProseIsNotLeakedAsLegacyShellCommand() {
+        let markdown = """
+        請執行以下指令：
+
+        ```text
+        ## Beat Handoff
+        change: session-command-dock   phase: verify
+        next: /beat:archive session-command-dock
+        ```
+        """
+        let results = CommandHandoff.extract(from: markdown)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].kind, .beatNext)
+        XCTAssertEqual(results[0].command, "/beat:archive session-command-dock")
+    }
+
+    func testIntroProseInlineBackticksBeforeMarkedFenceDoNotCreateSpuriousLegacyItem() {
+        let markdown = """
+        請在終端機執行以下 `Core` 測試指令：
+
+        ```lmux-command
+        swift test --package-path Core
+        ```
+        """
+        let results = CommandHandoff.extract(from: markdown)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].kind, .marked)
+        XCTAssertEqual(results[0].command, "swift test --package-path Core")
+    }
+
+    func testHeadingBoundaryAndPreIntentColonsOrBackticksAreHandledCleanly() {
+        // Heading between intent prose and a shell fence resets adjacency.
+        let acrossHeading = """
+        請手動執行檢查
+
+        ## Next Section
+        ```sh
+        echo unrelated
+        ```
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: acrossHeading).isEmpty)
+
+        // Colon inside URL or before intent marker does not corrupt plain tail extraction.
+        let urlCmd = CommandHandoff.extract(from: "Please run curl https://example.com")
+        XCTAssertEqual(urlCmd.map(\.command), ["curl https://example.com"])
+        XCTAssertEqual(urlCmd.map(\.kind), [.legacy])
+
+        let prefixedStep = CommandHandoff.extract(from: "Step 1: Please run: ls -la")
+        XCTAssertEqual(prefixedStep.map(\.command), ["ls -la"])
+        XCTAssertEqual(prefixedStep.map(\.kind), [.legacy])
+
+        // Backtick before intent marker is ignored in favor of the backtick after intent marker.
+        let preIntentBacktick = CommandHandoff.extract(from: "在 `Core` 目錄下請你自己輸入 `swift test`")
+        XCTAssertEqual(preIntentBacktick.map(\.command), ["swift test"])
+        XCTAssertEqual(preIntentBacktick.map(\.kind), [.legacy])
+    }
+
+    func testFencedBeatHandoffIgnoresNestedCodeFenceNextField() {
+        let markdown = """
+        ````text
+        ## Beat Handoff
+        next: /beat:archive session-command-dock
+
+        ```sh
+        next: /beat:apply fake-nested
+        ```
+        ````
+        """
+        let results = CommandHandoff.extract(from: markdown)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].kind, .beatNext)
+        XCTAssertEqual(results[0].command, "/beat:archive session-command-dock")
+    }
+
+    func testBeatHandoffIgnoresIndentedCodeAndLegacySkipsPlaceholders() {
+        let indentedBeat = """
+        ## Beat Handoff
+            next: /beat:apply indented-example
+        next: /beat:verify real-change
+        """
+        let beatRes = CommandHandoff.extract(from: indentedBeat)
+        XCTAssertEqual(beatRes.map(\.command), ["/beat:verify real-change"])
+
+        let placeholderInline = "請你自己輸入 `curl -H \"Authorization: Bearer <token>\" https://example.com`"
+        XCTAssertTrue(CommandHandoff.extract(from: placeholderInline).isEmpty)
+
+        let placeholderFence = """
+        請執行以下指令：
+        ```sh
+        cd <project-path> && swift test
+        ```
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: placeholderFence).isEmpty)
+
+        // Nested lmux-command inside a Beat Handoff section is reserved and not extracted as a pasteable marked command.
+        let nestedMarkedInBeat = """
+        ## Beat Handoff
+        next: /beat:archive session-command-dock
+
+        ```lmux-command
+        echo nested-in-beat
+        ```
+        """
+        let nestedBeatRes = CommandHandoff.extract(from: nestedMarkedInBeat)
+        XCTAssertEqual(nestedBeatRes.count, 1)
+        XCTAssertEqual(nestedBeatRes[0].kind, .beatNext)
+        XCTAssertEqual(nestedBeatRes[0].command, "/beat:archive session-command-dock")
+
+        // Setext heading stops Beat Handoff section, and punctuation-only /beat: command name is rejected.
+        let setextTerminated = """
+        ## Beat Handoff
+        next: /beat:verify real-change
+
+        Next Section
+        ------------
+        next: /beat:apply outside-setext
+        """
+        let setextRes = CommandHandoff.extract(from: setextTerminated)
+        XCTAssertEqual(setextRes.map(\.command), ["/beat:verify real-change"])
+
+        let punctuationBeat = """
+        ## Beat Handoff
+        next: /beat:--- foo
+        """
+        XCTAssertTrue(CommandHandoff.extract(from: punctuationBeat).isEmpty)
+    }
+
+    // @feature: session-command-dock.feature
+    // @scenario: 平行工具呼叫造成對話鏈分岔時仍辨識最終回覆中的待確認指令
+    func testParallelToolCallSiblingLastPromptStillExtractsFinalReplyCommand() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lmux-parallel-leaf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("session.jsonl")
+        let part1 = [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"load model"}}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+            #"{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{}}]}}"#,
+            #"{"type":"user","uuid":"r1","parentUuid":"a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok1"}]}}"#,
+            #"{"type":"last-prompt","lastPrompt":"load model","leafUuid":"r1"}"#,
+        ].joined(separator: "\n") + "\n"
+
+        try Data(part1.utf8).write(to: url)
+
+        // 1. Incremental update: write lines 1-5 first, call update(), then append lines 6-7 and call update() again.
+        let incrementalIndex = TranscriptIndex(url: url)
+        _ = try incrementalIndex.update()
+        XCTAssertEqual(incrementalIndex.turns.count, 1)
+        XCTAssertEqual(incrementalIndex.turns.last?.hasReply, false)
+
+        let part2 = [
+            #"{"type":"user","uuid":"r2","parentUuid":"a2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok2"}]}}"#,
+            #"{"type":"assistant","uuid":"a3","parentUuid":"r2","message":{"role":"assistant","content":[{"type":"text","text":"請執行：\n\n```lmux-command\nlms load gemma-4-31b-mlx-mtp-bridge\n```"}]}}"#,
+        ].joined(separator: "\n") + "\n"
+
+        let fh = try FileHandle(forWritingTo: url)
+        defer { try? fh.close() }
+        try fh.seekToEnd()
+        try fh.write(contentsOf: Data(part2.utf8))
+
+        _ = try incrementalIndex.update()
+        XCTAssertEqual(incrementalIndex.turns.count, 1)
+        XCTAssertEqual(incrementalIndex.turns.last?.hasReply, true)
+        let incrementalReply = try XCTUnwrap(try incrementalIndex.turns.last.flatMap { try incrementalIndex.reply($0) })
+        XCTAssertEqual(
+            CommandHandoff.extract(from: incrementalReply).map(\.command),
+            ["lms load gemma-4-31b-mlx-mtp-bridge"]
+        )
+
+        // 2. Full-file parse on both TranscriptIndex and Transcript.load(_:).
+        let freshIndex = TranscriptIndex(url: url)
+        _ = try freshIndex.update()
+        XCTAssertEqual(freshIndex.turns.count, 1)
+        XCTAssertEqual(freshIndex.turns.last?.hasReply, true)
+        let freshReply = try XCTUnwrap(try freshIndex.turns.last.flatMap { try freshIndex.reply($0) })
+        XCTAssertEqual(
+            CommandHandoff.extract(from: freshReply).map(\.command),
+            ["lms load gemma-4-31b-mlx-mtp-bridge"]
+        )
+
+        let transcript = try Transcript.load(url)
+        let turns = transcript.turns()
+        XCTAssertEqual(turns.count, 1)
+        let fullReply = try XCTUnwrap(turns.last?.assistantText)
+        XCTAssertEqual(
+            CommandHandoff.extract(from: fullReply).map(\.command),
+            ["lms load gemma-4-31b-mlx-mtp-bridge"]
+        )
+
+        // 3. Negative control: non-explicit last-prompt pointing to Turn 1 when Turn 2 (sibling branch)
+        // was written BEFORE the last-prompt must still stay on Turn 1 (rewind preserved).
+        let rewindURL = dir.appendingPathComponent("rewind.jsonl")
+        let rewindContent = [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"turn one"}}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"reply one"}]}}"#,
+            #"{"type":"user","uuid":"u2","parentUuid":"u1","message":{"role":"user","content":"turn two"}}"#,
+            #"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"role":"assistant","content":[{"type":"text","text":"reply two"}]}}"#,
+            #"{"type":"last-prompt","lastPrompt":"turn one","leafUuid":"a1"}"#,
+        ].joined(separator: "\n") + "\n"
+        try Data(rewindContent.utf8).write(to: rewindURL)
+
+        let rewindIndex = TranscriptIndex(url: rewindURL)
+        _ = try rewindIndex.update()
+        XCTAssertEqual(rewindIndex.turns.count, 1)
+        XCTAssertEqual(rewindIndex.turns.first?.prompt, "turn one")
+
+        let rewindTranscript = try Transcript.load(rewindURL)
+        XCTAssertEqual(rewindTranscript.turns().count, 1)
+        XCTAssertEqual(rewindTranscript.turns().first?.prompt, "turn one")
+    }
+}

@@ -284,6 +284,14 @@ func runSidebar() async -> Int32 {
     await click(host, at: rowPoint(c, 3), modifiers: .command)  // A B C, C active
     r.check("selection A B C (C active)", sel() == "ABC" && c.model.selected === ws[2], sel())
     let host2 = ws[2].panes[0]
+    // Wait for both foreground names in the final selection. The close card captures them once.
+    let busyPanes = [ws[1].panes[0], host2]
+    let busyReady = await waitFor(10) { busyPanes.allSatisfy { c.runningProcess($0) == "sleep" } }
+    r.check("B and C both run sleep before the close request", busyReady,
+            busyReady ? "" : busyPanes.map { pane in
+                "\(pane.workspace?.title ?? "?"): \(c.runningProcess(pane) ?? "none") (foreground \(pane.foregroundPID))"
+            }.joined(separator: ", "))
+    guard busyReady else { return finish(r, c) }
     await cmd("w", window: w)
     let msg = host2.view.overlay.card?.message.stringValue ?? ""
     r.check("⌘W with busy rows asks once for all of them", c.cardShown(host2) && titles() == "ABCD"
@@ -309,6 +317,22 @@ func runSidebar() async -> Int32 {
         _ = await waitFor(2) { ws[1].panes.count == 1 }
         r.check("⌘W without a multi-selection still closes just the pane", ws[1].panes.count == 1 && c.model.workspaces.count == 1)
     }
+    ws = await stage(["A", "B", "C"])
+    ws[1].panes[0].hasPendingAsk = true
+    ws[2].panes[0].hasPendingAsk = true
+    c.model.workspaceFilter = .needsInput
+    c.clickRow(ws[1], modifiers: [.command])
+    r.check("command-click under a filter cannot add the hidden active workspace",
+            c.model.selected === ws[1] && c.closeTargets(for: ws[1]).map(\.id) == [ws[1].id])
+    c.clickRow(ws[2], modifiers: [.command])
+    ws[1].panes[0].hasPendingAsk = false
+    let filteredCloseMenu = c.closePaneMenuItem
+    let canCloseAfterFilter = filteredCloseMenu.map(c.validateMenuItem) ?? false
+    r.check("a previously selected row hidden by a status change is excluded from close targets",
+            c.closeTargets(for: ws[2]).map(\.id) == [ws[2].id]
+            && c.model.selectedWorkspaces.map(\.id) == [ws[2].id]
+            && canCloseAfterFilter && filteredCloseMenu?.title == "Close Workspace")
+    c.model.workspaceFilter = .all
     r.check("the window stayed off every display, never key", !NSScreen.screens.contains { $0.frame.intersects(w.frame) }
             && !w.isKeyWindow && !NSApp.isActive, "frame \(w.frame) key=\(w.isKeyWindow) appActive=\(NSApp.isActive) activations \(activations)")
     return finish(r, c)

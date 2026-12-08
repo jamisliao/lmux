@@ -22,11 +22,20 @@ func dragRow(_ host: NSView, from: NSPoint, to: NSPoint, modifiers: NSEvent.Modi
 @MainActor
 func dragBegin(_ view: NSView, from: NSPoint, to: NSPoint) async {
     guard let window = view.window else { return }
+    window.contentView?.superview?.layoutSubtreeIfNeeded()
+    CATransaction.flush()
+    await sleepMs(16)
     for (type, p) in [(NSEvent.EventType.leftMouseDown, from), (.leftMouseDragged, to)] {
         let loc = view.convert(p, to: nil)
         let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-        window.sendEvent(SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged]) ?? e)
+        if let ev = SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
+                                              drop: MouseQueue.simulateDrop) {
+            window.sendEvent(ev)
+        } else {
+            MouseQueue.misses += 1
+            window.sendEvent(e)
+        }
         await sleepMs(30)
     }
     await sleepMs(120)
@@ -39,8 +48,15 @@ func mouseUp(_ view: NSView, at p: NSPoint, type: NSEvent.EventType = .leftMouse
     guard let window = view.window else { return }
     let loc = view.convert(p, to: nil)
     let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
-    window.sendEvent(SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged]) ?? e)
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                               pressure: type == .leftMouseUp ? 0 : 1)!
+    if let ev = SyntheticEvents.roundTrip(e, mask: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
+                                          drop: MouseQueue.simulateDrop) {
+        window.sendEvent(ev)
+    } else {
+        MouseQueue.misses += 1
+        window.sendEvent(e)
+    }
     await sleepMs(120)
 }
 
@@ -222,6 +238,9 @@ func runZoomClearReorder() async -> Int32 {
     _ = await stageWorkspaces(c, ["A", "B", "C", "D", "E"])
     // The same process at rest before any drag, to read "after a drag" against (the runners' idle differs).
     await sleepMs(500)
+    // The debounced layout save does one-off JSON and disk work outside steady-state idle.
+    r.check("before any drag, the layout save completed before measuring idle",
+            await waitFor(3) { c.saveWork == nil })
     let beforeDrags = await idleCost(4)
     print(String(format: "INFO  [sidebar drag] before any drag: idle CPU %.2f%% over 4s, CVDisplayLink: %@", beforeDrags.cpu, beforeDrags.links.text))
     let past = NSPoint(x: rowPoint(c, 4).x, y: rowPoint(c, 4).y + 400)
@@ -265,11 +284,17 @@ func runZoomClearReorder() async -> Int32 {
     await dragRow(host, from: rowPoint(c, 0), to: rowPoint(c, 2))
     _ = await waitFor(2) { titles() != "ABCDE" }
     r.check("dropped there: A lands after C", titles() == "BCADE" && c.model.sidebarDragPointer == nil, titles())
+    final class OrderChange: @unchecked Sendable { var fired = false }
+    let orderChange = OrderChange()
+    withObservationTracking { _ = c.model.workspaces } onChange: { orderChange.fired = true }
     await dragRow(host, from: rowPoint(c, 2), to: NSPoint(x: rowPoint(c, 2).x, y: rowPoint(c, 2).y + rowStep * 0.4))
     await sleepMs(100)
     r.check("less than halfway over a neighbor: stays put", titles() == "BCADE", titles())
+    r.check("dropping in the original slot does not publish a workspace order change", !orderChange.fired)
     // The drop's spring settles and nothing keeps running: no per-frame work once the drag is over.
     await sleepMs(500)
+    r.check("after the drops, the layout save completed before measuring idle",
+            await waitFor(3) { c.saveWork == nil })
     let after = await idleCost(4)
     print(String(format: "INFO  [sidebar drag] after drops and Esc: idle CPU %.2f%% over 4s, CVDisplayLink: %@", after.cpu, after.links.text))
     // Against the same process before any drag: on CI its rest alone read 1.37% (after: 0.74%).

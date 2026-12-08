@@ -21,6 +21,7 @@ extension LmuxController {
         guard !moving.isEmpty else { return }
         var result = model.workspaces.filter { !ids.contains($0.id) }
         result.insert(contentsOf: moving, at: min(max(index, 0), result.count))
+        guard !result.elementsEqual(model.workspaces, by: { $0 === $1 }) else { return }
         model.workspaces = result
         scheduleSave()
     }
@@ -80,7 +81,7 @@ extension LmuxController {
     }
 
     /// Reduce Motion: rows jump instead of sliding (the lifted ones still follow the pointer).
-    private var reorderAnimation: Animation? { T.Motion.reduceMotion ? nil : T.Motion.reorder }
+    private var reorderAnimation: Animation? { model.reduceMotion ? nil : T.Motion.reorder }
 
     /// Near the top or bottom of the visible rows while dragging, nudge the list toward that end
     /// (only while a drag is in progress: no polling otherwise).

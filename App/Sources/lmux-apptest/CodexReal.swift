@@ -104,7 +104,7 @@ func runCodexReal() async -> Int32 {
         let plan = try CodexHooksSetup.planInstall(hooksPath: hooksPath, hookBinary: hookBin)
         r.check("the sheet's diff only adds lines", !HooksSetup.diff(plan).split(separator: "\n").contains {
             $0.hasPrefix("-") && !$0.hasPrefix("---") })
-        r.check("Install applies", c.applyHooksChange(plan, install: true, agent: .codex) == nil)
+        r.check("Install applies", c.applyHooksChange(plan) == nil)
     } catch { r.check("plan install", false, "\(error)") }
     r.check("installed into $CODEX_HOME/hooks.json, not trusted yet; config.toml untouched", CodexHooksSetup.isInstalled()
             && { if case .needsReview = CodexHooksSetup.trust() { return true }; return false }()
@@ -290,7 +290,7 @@ func runCodexRealRestore() async -> Int32 {
     r.section = "codex real (\(mode)): uninstall"
     do {
         let plan = try CodexHooksSetup.planUninstall(hooksPath: CodexHooksSetup.hooksPath())
-        r.check("Uninstall applies", c.applyHooksChange(plan, install: false, agent: .codex) == nil)
+        r.check("Uninstall applies", c.applyHooksChange(plan) == nil)
     } catch { r.check("plan uninstall", false, "\(error)") }
     let now = (try? Data(contentsOf: URL(fileURLWithPath: CodexHooksSetup.hooksPath()))) ?? Data()
     r.check("hooks.json restored byte for byte (after a real Codex trusted and ran them)", now == theirs,

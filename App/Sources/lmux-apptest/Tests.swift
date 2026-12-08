@@ -36,11 +36,25 @@ func makeController(openingDirectories: [String] = []) -> LmuxController {
     c.reduceMotionOverride = false
     c.updatePulseMotion()
     liveController = c
+    traceHeadlessWindow("ordered")
     return c
 }
 
 /// The controller `sendHook` takes pane tokens from (lmux-hook sends the pane's LMUX_PANE_NONCE).
 @MainActor var liveController: LmuxController?
+
+/// Pair the AppKit window with the independent WindowServer watchdog when investigating a leak.
+@MainActor
+func traceHeadlessWindow(_ event: String) {
+    guard env["LMUX_APPTEST_WINDOW_TRACE"] == "1", let w = liveController?.window else { return }
+    var process = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    let pid = getpid()
+    let started = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &process, size) == size
+        ? String(format: "%llu.%06llu", process.pbi_start_tvsec, process.pbi_start_tvusec) : "unknown"
+    let time = String(format: "%.3f", Date().timeIntervalSince1970)
+    print("WINDOW-STATE \(time) \(event) pid=\(pid) started=\(started) #\(w.windowNumber) frame=\(w.frame) visible=\(w.isVisible) occlusion=\(w.occlusionState.rawValue) collection=\(w.collectionBehavior.rawValue)")
+}
 
 /// Send one hook payload through the real socket, as lmux-hook does (`from`: the claude
 /// process that ran the hook and its process group, as lmux-hook reports them).
@@ -598,20 +612,23 @@ func runMain() async -> Int32 {
     // Bigger than any socket send buffer: writing this to a client that never reads would
     // block a synchronous `write()` for its full timeout (ControlServer.writeAll must not).
     stuckPane.cwd = "/" + String(repeating: "pad-dir-name/", count: 300_000)
-    if let stuckFD = ControlServer.connect(paths.controlSocket) {
+    let controlSocket = paths.controlSocket
+    let probe = await Task.detached { () -> (started: Bool, answered: Bool, elapsed: Double) in
+        guard let stuckFD = ControlServer.connect(controlSocket) else { return (false, false, 0) }
+        defer { Darwin.close(stuckFD) }
         let req = Array("{\"cmd\":\"list\"}\n".utf8)
-        _ = req.withUnsafeBufferPointer { Darwin.write(stuckFD, $0.baseAddress, $0.count) }
-        // Never read from stuckFD: the server must answer a concurrent client promptly anyway.
-        let start = Date()
-        let concurrent = await runProcess(cli, ["list"], env: cliEnv)
-        let elapsed = Date().timeIntervalSince(start)
-        r.check("a client that connects, sends a request and never reads doesn't block the main "
-                + "thread: a concurrent `lmux list` still completes promptly",
-                concurrent.status == 0 && elapsed < 0.3 * ciSlow, "elapsed=\(Int(elapsed * 1000))ms " + concurrent.err)
-        Darwin.close(stuckFD)
-    } else {
-        r.check("could open a raw client connection to the control socket", false)
-    }
+        guard Darwin.write(stuckFD, req, req.count) == req.count else { return (false, false, 0) }
+        // Wait until the large reply starts, then leave it unread. A small in-process request
+        // measures whether the server is responsive without launching a CLI or decoding another large reply.
+        var pending = pollfd(fd: stuckFD, events: Int16(POLLIN), revents: 0)
+        guard poll(&pending, 1, 2_000) == 1, pending.revents & Int16(POLLIN) != 0 else { return (false, false, 0) }
+        let start = ProcessInfo.processInfo.systemUptime
+        let answered = ControlServer.handOff(path: controlSocket)
+        return (true, answered, ProcessInfo.processInfo.systemUptime - start)
+    }.value
+    r.check("an unread large response doesn't block a concurrent control request",
+            probe.started && probe.answered && probe.elapsed < 0.3 * ciSlow,
+            "large reply started=\(probe.started), concurrent reply=\(probe.answered), elapsed=\(Int(probe.elapsed * 1000))ms")
     stuckPane.cwd = stuckCwd0
 
     // --------------------------------------------- notification click -> reopenWindow (R14)
@@ -823,6 +840,24 @@ func runMain() async -> Int32 {
     await runP2(r, c, w)
     await forkChecks(r, c)
 
+    r.section = "StatusLine bridge"
+    let tmp = URL(fileURLWithPath: env["LMUX_STATE_DIR"]!).appendingPathComponent("statusline/settings.json")
+    do {
+        try FileManager.default.createDirectory(at: tmp.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let hookBin = paths.hookBinary ?? "/x/lmux-hook"
+        let originalStatusLine = #"{"statusLine":{"type":"command","command":"echo original"}}"#
+        let editedStatusLine = #"{"statusLine":{"type":"command","command":"echo replacement"}}"#
+        try Data(originalStatusLine.utf8).write(to: tmp)
+        let statusLinePreview = try HooksSetup.planStatusLineInstall(settingsPath: tmp.path, hookBinary: hookBin)
+        try Data(editedStatusLine.utf8).write(to: tmp)
+        let statusLineError = c.applyHooksChange(statusLinePreview, statusLine: true)
+        r.check("changing the statusLine command while the preview is open requires fresh consent",
+                (statusLineError as? HookInstaller.InstallError) == .changedSincePlanned(tmp.path)
+                    && (try? String(contentsOf: tmp, encoding: .utf8)) == editedStatusLine)
+    } catch {
+        r.check("StatusLine installer", false, "\(error)")
+    }
+
     // ---------------------------------------------------------- persistence
     r.section = "persistence"
     // Leave a known layout: workspace 2 split with a custom title and a Claude session.
@@ -839,24 +874,33 @@ func runMain() async -> Int32 {
     let fake = Process()
     fake.executableURL = fakeClaude
     fake.arguments = ["--model", "opus", "--add-dir", "/tmp/a", "/tmp/b c", "--permission-mode", "plan", "do the thing"]
-    fake.environment = ProcessInfo.processInfo.environment.merging(["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude"]) { $1 }
+    let expectedResumeEnvironment = ["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude"]
+    fake.environment = ProcessInfo.processInfo.environment.merging(expectedResumeEnvironment) { $1 }
     try? fake.run()
     await sleepMs(150)
     // What a compromised or old lmux-hook could send: secrets next to the real settings.
+    let forbiddenFixtureEnvironment = restoreFixtureCredentials.merging(["CLAUDE_CONFIG_DIR_X": "no"]) { $1 }
     _ = sendHook(pane: other.id, hook("SessionStart", session: "8e1f0c2a-0000-4000-8000-0000000abc12", #""source":"startup""#),
                  from: .init(pid: fake.processIdentifier, pgid: other.surface!.foregroundPID,
-                             environment: restoreFixtureCredentials.merging(["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude",
-                                                                             "CLAUDE_CONFIG_DIR_X": "no"]) { $1 }))
+                             environment: forbiddenFixtureEnvironment.merging(expectedResumeEnvironment) { $1 }))
     await sleepMs(200)
     let expectedResume = "\(fakeClaude.path) --model opus --add-dir /tmp/a '/tmp/b c' --permission-mode plan --resume 8e1f0c2a-0000-4000-8000-0000000abc12"
     r.check("SessionStart captures the resume command (flags, no prompt) and the env apart from it",
-            other.resumeCommand == expectedResume && other.resumeEnvironment == ["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude"],
+            other.resumeCommand == expectedResume && other.resumeEnvironment == expectedResumeEnvironment,
             "\(other.resumeCommand ?? "nil") \(other.resumeEnvironment)")
-    r.check("credential-like variables are never captured",
-            other.claudeEnvironment.keys.allSatisfy { restoreFixtureCredentials[$0] == nil })
+    r.check("forbidden fixture variables are never captured",
+            other.claudeEnvironment.keys.allSatisfy { !forbiddenFixtureEnvironment.keys.contains($0) })
     fake.terminate()
     r.check("SessionEnd forgets the session", p1.claudeSessionID == nil && (p2 === other || p2.claudeSessionID == nil),
             "\(p1.claudeSessionID ?? "nil") \(p2.claudeSessionID ?? "nil")")
+    func writeRestoreExpectations(_ layout: LayoutFile) {
+        let exp: [String: Any] = ["layout": String(decoding: try! JSONEncoder().encode(layout), as: UTF8.self),
+                                  "claudePane": other.id, "session": "8e1f0c2a-0000-4000-8000-0000000abc12",
+                                  "resume": expectedResume, "resumeEnvironment": expectedResumeEnvironment,
+                                  "forbiddenEnvironmentKeys": forbiddenFixtureEnvironment.keys.sorted()]
+        try? JSONSerialization.data(withJSONObject: exp)
+            .write(to: paths.stateDir.appendingPathComponent("expect.json"))
+    }
     c.saveNow()
     let saved = try? JSONDecoder().decode(LayoutFile.self, from: Data(contentsOf: paths.layoutFile))
     r.check("layout.json written to the state dir", saved != nil, paths.layoutFile.path)
@@ -869,20 +913,16 @@ func runMain() async -> Int32 {
             (n.pane.map { [$0] } ?? []) + (n.children ?? []).flatMap(panes)
         }
         let savedPane: LayoutFile.PaneState? = panes(s2!.root).first { $0.id == other.id }
-        let wantEnv: [String: String] = ["CLAUDE_CONFIG_DIR": "/tmp/lmux test claude"]
         r.check("claude session saved for its pane, with its resume command",
                 savedPane?.claudeSession == "8e1f0c2a-0000-4000-8000-0000000abc12" && savedPane?.resumeCommand == expectedResume
-                && savedPane?.resumeEnvironment == wantEnv)
+                && savedPane?.resumeEnvironment == expectedResumeEnvironment)
         let layoutBytes = (try? String(contentsOf: paths.layoutFile, encoding: .utf8)) ?? ""
         r.check("…and no credential ever reaches layout.json", !layoutBytes.contains("SECRET") && !layoutBytes.isEmpty)
         let lmode = (try? FileManager.default.attributesOfItem(atPath: paths.layoutFile.path)[.posixPermissions] as? NSNumber)?.intValue
         r.check("layout.json is private (0600)", lmode == 0o600, String(lmode ?? -1, radix: 8))
         r.check("cwd saved", saved.workspaces.flatMap { panes($0.root) }.contains { $0.cwd == pCli.cwd })
         // Hand the expectations to the --restore run.
-        let exp: [String: Any] = ["layout": String(decoding: try! JSONEncoder().encode(saved), as: UTF8.self),
-                                  "claudePane": other.id, "session": "8e1f0c2a-0000-4000-8000-0000000abc12", "resume": expectedResume]
-        try? JSONSerialization.data(withJSONObject: exp)
-            .write(to: URL(fileURLWithPath: env["LMUX_STATE_DIR"]!).appendingPathComponent("expect.json"))
+        writeRestoreExpectations(saved)
     }
     let mtime0 = (try? FileManager.default.attributesOfItem(atPath: paths.layoutFile.path)[.modificationDate]) as? Date
     await sleepMs(1100)
@@ -959,10 +999,7 @@ func runMain() async -> Int32 {
                                            ofItemAtPath: stale.path)
     // Rewrite exactly what --restore will check.
     if let data = try? Data(contentsOf: paths.layoutFile), let f = try? JSONDecoder().decode(LayoutFile.self, from: data) {
-        let exp: [String: Any] = ["layout": String(decoding: try! JSONEncoder().encode(f), as: UTF8.self),
-                                  "claudePane": other.id, "session": "8e1f0c2a-0000-4000-8000-0000000abc12", "resume": expectedResume]
-        try? JSONSerialization.data(withJSONObject: exp)
-            .write(to: URL(fileURLWithPath: env["LMUX_STATE_DIR"]!).appendingPathComponent("expect.json"))
+        writeRestoreExpectations(f)
     }
     return finish(r, c)
 }
@@ -987,7 +1024,9 @@ func runRestore() async -> Int32 {
           let layoutJSON = exp["layout"] as? String,
           let expected = try? JSONDecoder().decode(LayoutFile.self, from: Data(layoutJSON.utf8)),
           let claudePane = exp["claudePane"] as? String, let session = exp["session"] as? String,
-          let resume = exp["resume"] as? String else {
+          let resume = exp["resume"] as? String,
+          let resumeEnvironment = exp["resumeEnvironment"] as? [String: String], !resumeEnvironment.isEmpty,
+          let forbiddenEnvironmentKeys = exp["forbiddenEnvironmentKeys"] as? [String], !forbiddenEnvironmentKeys.isEmpty else {
         print("FAIL  [restore] no expectations from the main run")
         return 1
     }
@@ -1013,11 +1052,16 @@ func runRestore() async -> Int32 {
     r.check("…its env goes to the pane's shell environment, never typed (nothing in shell history)",
             !typed.contains("CLAUDE_CONFIG_DIR") && !typed.contains("SECRET"), typed)
     let shellEnv = (try? String(contentsOf: sinks.dir.appendingPathComponent("\(claudePane).env"), encoding: .utf8)) ?? ""
-    let envLines = Set(shellEnv.split(separator: "\n"))
-    r.check("…the restored shell has CLAUDE_CONFIG_DIR of that session",
-            envLines.contains("CLAUDE_CONFIG_DIR=/tmp/lmux test claude"))
-    r.check("…none of the fixture credentials reached the restored shell",
-            !restoreFixtureCredentials.contains { envLines.contains(Substring("\($0.key)=\($0.value)")) })
+    let shellAssignments = shellEnv.split(separator: "\n")
+    let hasSessionEnvironment = resumeEnvironment.allSatisfy { key, value in
+        shellAssignments.contains { $0 == "\(key)=\(value)" }
+    }
+    let leakedKeys = forbiddenEnvironmentKeys.filter { key in
+        shellAssignments.contains { $0.hasPrefix("\(key)=") }
+    }
+    r.check("…the restored shell has its session configuration and none of the forbidden fixture keys",
+            hasSessionEnvironment && leakedKeys.isEmpty,
+            "session configuration present=\(hasSessionEnvironment), forbidden keys=\(leakedKeys.joined(separator: ","))")
     // Every state file lmux writes is private.
     var loose: [String] = []
     for sub in ["layout.json", "sessions.db", "archive", "forgotten", "hooks-pristine", "paste"] {

@@ -208,7 +208,7 @@ extension LmuxController {
     // MARK: - Confirm card
 
     func requestRewind(_ pane: Pane, turnIndex: Int, edit: Bool) {
-        guard !pane.runsCodex, !pane.busy, let turn = pane.hover.turns.first(where: { $0.index == turnIndex }) else { return }
+        guard pane.agentKind == .claude, !pane.busy, let turn = pane.hover.turns.first(where: { $0.index == turnIndex }) else { return }
         if turn.beforeCompaction {
             showNote(pane, Self.compactedNote,
                      symbol: "exclamationmark.triangle", color: T.Colors.stateFailed.nsColor)
@@ -275,7 +275,7 @@ extension LmuxController {
     @discardableResult
     func rewind(_ pane: Pane, turnUuid: String, mode: RewindMode, restoreCode: Bool = false) async -> RewindOutcome {
         guard !pane.busy else { return .failed("busy") }
-        guard !pane.runsCodex else { return .failed("rewind is Claude Code only") }
+        guard pane.agentKind == .claude else { return .failed("rewind is Claude Code only") }
         guard pane.claudeSessionID != nil else { return .failed("no Claude session in this pane") }
         // Not busy again until `finishRewind`.
         pane.busy = true
@@ -430,6 +430,8 @@ extension LmuxController {
         var lastEsc: Date?
         /// lmux pressed Esc to stop Claude.
         var interrupted = false
+        var interruptedActivity: UUID?
+        var sentInterrupt = false
         /// A note to show instead of the usual one when it's over.
         var note: String?
         /// Claude may have removed turns already (it took the last one back, or a Return went to the menu).
@@ -468,14 +470,13 @@ extension LmuxController {
         func stoppable(_ rows: [String]) -> Bool { claudeWorking(pane) || Self.screenWorking(rows) || dialogUp(rows) }
         if !d.interrupted, stoppable(screenRows(pane)) {
             await waitEscWindow(&d)
-            if stoppable(screenRows(pane)) { pressEsc(pane, &d) }
-            d.interrupted = true
+            if stoppable(screenRows(pane)) { pressRewindInterrupt(pane, &d) }
             // A dialog just shown may not take a key yet: Esc again while it's still up, each one
             // past the double-press window (never an Esc Esc at the prompt it leaves).
             for _ in 0..<3 where dialogUp(screenRows(pane)) {
                 guard await waitScreen(pane, Self.doubleEscWindow + 0.1, { !dialogUp($0) }) == nil, dialogUp(screenRows(pane)) else { break }
                 log("rewind: Claude's dialog still up, Esc again")
-                pressEsc(pane, &d)
+                if d.sentInterrupt { pressEsc(pane, &d) } else { pressRewindInterrupt(pane, &d) }
             }
         }
         guard await waitIdle(pane, 8, afterEsc: d.lastEsc.map { Date().timeIntervalSince($0) < Self.doubleEscWindow + 0.1 } ?? false) != nil else {
@@ -484,9 +485,8 @@ extension LmuxController {
         }
         // Stopped (by an Esc) and idle at its prompt: the turn is over. Claude sends no hook for that,
         // so the pane would go on saying it works or waits for an answer.
-        if d.interrupted, pane.agent.usageLimitResets == nil, pane.agent.state == .running || claudeAsking(pane) {
-            pane.agent.userInterrupted()
-            schedulePaneChrome(pane)
+        if d.sentInterrupt {
+            confirmClaudeInterruption(pane, activity: d.interruptedActivity)
         }
 
         // 3) Esc right after an answerless turn makes Claude take that turn back by itself, its text in
@@ -876,6 +876,14 @@ extension LmuxController {
         return true
     }
 
+    private func pressRewindInterrupt(_ pane: Pane, _ drive: inout RewindDrive) {
+        let activity = pane.openHUDActivityID
+        guard pressEsc(pane, &drive) else { return }
+        drive.interrupted = true
+        drive.sentInterrupt = true
+        drive.interruptedActivity = activity
+    }
+
     /// Past Claude Code's double-press window since lmux's last lone Esc, so the next Esc Esc is its own.
     func waitEscWindow(_ d: inout RewindDrive) async {
         guard let last = d.lastEsc else { return }
@@ -915,7 +923,7 @@ extension LmuxController {
         if pane.agent.state == .running {
             await waitEscWindow(&d)
             // Stopped: by lmux's Esc, or by the user's own just before.
-            if pane.agent.state != .running || pressEsc(pane, &d) { d.interrupted = true }
+            if pane.agent.state != .running { d.interrupted = true } else { pressRewindInterrupt(pane, &d) }
         }
         var found: TranscriptIndex.Turn?
         // × remembered as "Remove and Restore Files": ⌘Z restores them too, when Claude edited any.

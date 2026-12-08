@@ -24,11 +24,15 @@ public final class ControlServer {
     private let handle: ([String: Any]) -> [String: Any]
     /// `wait`: the request and its reply, answered later; returns what to do if the client leaves first.
     var handleWait: (([String: Any], @escaping ([String: Any]) -> Void) -> () -> Void)?
+    /// `ask-wait`: waits until an ask session completes or is cancelled/lost.
+    var handleAskWait: (([String: Any], @escaping ([String: Any]) -> Void) -> () -> Void)?
     private var listenFD: Int32 = -1
     private var listenSource: DispatchSourceRead?
     private var clients: [Int32: (DispatchSourceRead, Data)] = [:]
     /// Connections whose `wait` isn't answered yet, and what ends that wait when they hang up.
     private var waiting: [Int32: (src: DispatchSourceRead, cancel: () -> Void)] = [:]
+    private var activeWriteFlushers: [Int32: () -> Void] = [:]
+    private var synchronousShutdown = false
     private let maxRequestBytes = 1 << 20
     private let maxClients = 32
     private let maxWaiting = 64
@@ -138,16 +142,37 @@ public final class ControlServer {
         queue.asyncAfter(deadline: .now() + 2, execute: finish)
     }
 
+    private static func writeSync(_ fd: Int32, _ data: Data, from offset: Int = 0) {
+        var idx = offset
+        data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
+            guard let base = buf.baseAddress else { return }
+            while idx < buf.count {
+                let n = Darwin.write(fd, base + idx, buf.count - idx)
+                if n > 0 { idx += n; continue }
+                if n < 0, errno == EINTR { continue }
+                break
+            }
+        }
+    }
+
+    func prepareForShutdown() {
+        synchronousShutdown = true
+    }
+
     func stop() {
+        synchronousShutdown = true
         listenSource?.cancel()
         listenSource = nil
         for (_, c) in clients { c.0.cancel() }
         clients.removeAll()
+        let flushers = Array(activeWriteFlushers.values)
+        activeWriteFlushers.removeAll()
+        for flush in flushers { flush() }
         // Waits still open get their answer (lmux quit: the target is gone), written right away:
         // the process is about to end, a few bytes into an empty socket buffer don't block.
         let gone = Data("{\"ok\":true,\"gone\":true}\n".utf8)
         for (fd, w) in waiting {
-            _ = gone.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            Self.writeSync(fd, gone)
             w.cancel()
             w.src.cancel()
         }
@@ -183,10 +208,46 @@ public final class ControlServer {
         // Done reading: the read source is held still (a hung-up client's EOF would keep it firing
         // until the answer is out), then cancelled (closing the descriptor) once it's written.
         w.src.suspend()
-        Self.respond(fd, response) {
+        var out = (try? JSONSerialization.data(withJSONObject: response)) ?? Data("{\"ok\":false}".utf8)
+        out.append(0x0A)
+        if synchronousShutdown {
+            Self.writeSync(fd, out)
+            w.src.resume()
+            w.src.cancel()
+            return
+        }
+        let src = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: .main)
+        var offset = 0
+        var finished = false
+        let finish = { [weak self] in
+            guard !finished else { return }
+            finished = true
+            self?.activeWriteFlushers.removeValue(forKey: fd)
+            src.cancel()
             w.src.resume()
             w.src.cancel()
         }
+        activeWriteFlushers[fd] = {
+            guard !finished else { return }
+            Self.writeSync(fd, out, from: offset)
+            finish()
+        }
+        src.setEventHandler {
+            out.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
+                guard let base = buf.baseAddress else { return finish() }
+                while offset < buf.count {
+                    let n = write(fd, base + offset, buf.count - offset)
+                    if n > 0 { offset += n; continue }
+                    if n < 0, errno == EINTR { continue }
+                    if n < 0, errno == EAGAIN { return }
+                    return finish()
+                }
+                finish()
+            }
+        }
+        src.setCancelHandler {}
+        src.resume()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
     }
 
     /// A waiting client's connection is readable: anything it sends is read and dropped; its EOF
@@ -237,7 +298,8 @@ public final class ControlServer {
                 var pid: pid_t = 0
                 var len = socklen_t(MemoryLayout<pid_t>.size)
                 obj["_peerpid"] = getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0 ? Int(pid) : 0
-                if obj["cmd"] as? String == "wait", let handleWait {
+                if let cmd = obj["cmd"] as? String,
+                   (cmd == "wait" && handleWait != nil) || (cmd == "ask-wait" && handleAskWait != nil) {
                     clients[fd] = nil
                     guard waiting.count < maxWaiting else {
                         return Self.respond(fd, ["ok": false, "error": "too many waits"]) { src.cancel() }
@@ -245,7 +307,8 @@ public final class ControlServer {
                     // Until answered, the connection is only read for the client hanging up.
                     waiting[fd] = (src, {})
                     src.setEventHandler { [weak self] in self?.readWaiting(fd) }
-                    let cancel = handleWait(obj) { [weak self] r in self?.answerWait(fd, r) }
+                    let waitHandler = (cmd == "ask-wait") ? handleAskWait! : handleWait!
+                    let cancel = waitHandler(obj) { [weak self] r in self?.answerWait(fd, r) }
                     if waiting[fd] != nil { waiting[fd]?.cancel = cancel }
                     return
                 }
@@ -278,6 +341,9 @@ extension LmuxController {
         }
         server.handleWait = { [weak self] req, reply in
             MainActor.assumeIsolated { self?.startWait(req, reply: reply) ?? {} }
+        }
+        server.handleAskWait = { [weak self] req, reply in
+            MainActor.assumeIsolated { self?.startAskWait(req, reply: reply) ?? {} }
         }
         do {
             try server.start()
@@ -366,6 +432,10 @@ extension LmuxController {
             let from = callerPane(token: req["token"] as? String, peerPID: req["_peerpid"] as? Int)?.id ?? (req["pane"] as? String)
             notify(text: text, title: req["title"] as? String, paneID: from)
             return ["ok": true]
+        case "ask-create":
+            return handleAskCreate(req)
+        case "ask-ack":
+            return handleAskAck(req)
         default:
             return ["ok": false, "error": "unknown command"]
         }

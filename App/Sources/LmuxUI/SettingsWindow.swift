@@ -86,10 +86,13 @@ public final class SettingsModel {
     public var allowExternalSend = false
     public var hooksInstalled = false
     var claudeHooksDetail = ""
+    public var statusLineStatus: StatusLineInstaller.InstallStatus = .notInstalled
     /// Codex CLI: found on this Mac, lmux's hooks installed, and whether Codex trusted them.
     public var codexFound = false
     public var codexHooksInstalled = false
     public var codexTrust: CodexHookInstaller.Trust = .notInstalled
+    public var agyFound = false
+    public var agyHooksInstalled = false
     public var cmuxFound = false
     @ObservationIgnored lazy var families: [String] = LmuxFonts.families()
     @ObservationIgnored var palettes: [String: ThemePalette] = [:]
@@ -143,9 +146,13 @@ public final class SettingsModel {
         } else {
             claudeHooksDetail = "Install the lmux shell startup block to show Claude Code activity in terminal tabs."
         }
+        let hookBin = controller?.paths.hookBinary ?? ""
+        statusLineStatus = HooksSetup.statusLineStatus(settingsPath: claudeSettingsPath, hookBinary: hookBin)
         codexHooksInstalled = CodexHooksSetup.isInstalled()
         codexFound = codexHooksInstalled || CodexHookInstaller.isInstalled()
         codexTrust = codexHooksInstalled ? CodexHooksSetup.trust() : .notInstalled
+        agyHooksInstalled = AgyHooksSetup.isInstalled()
+        agyFound = agyHooksInstalled || AgyHookInstaller.isInstalled()
     }
 
     func palette(_ name: String) -> ThemePalette? {
@@ -562,6 +569,12 @@ struct GeneralTab: View {
         return "Installed: states, alerts and History work."
     }
 
+    private var agyStatus: String {
+        model.agyHooksInstalled
+            ? "Installed: states, alerts and resume work."
+            : "Not installed: rows can’t show what Antigravity is doing."
+    }
+
     var body: some View {
         Form {
             Section {
@@ -625,6 +638,24 @@ struct GeneralTab: View {
                         }
                     }
                 }
+                if model.agyFound {
+                    LabeledContent {
+                        HStack {
+                            if model.agyHooksInstalled {
+                                Button("Uninstall") { model.controller?.presentHooksSheet(install: false, agent: .agy) }
+                                    .accessibilityLabel("Uninstall Antigravity hooks")
+                            }
+                            Button(model.agyHooksInstalled ? "Update" : "Install") {
+                                model.controller?.presentHooksSheet(install: true, agent: .agy)
+                            }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Antigravity hooks")
+                            Text(agyStatus).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 LabeledContent {
                     Button("Import from cmux…") { model.controller?.presentCmuxImport() }
                         .disabled(!model.cmuxFound)
@@ -632,6 +663,26 @@ struct GeneralTab: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("cmux")
                         Text(model.cmuxFound ? "Bring over your theme, fonts, shortcuts and workspaces." : "No cmux setup found on this Mac.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent {
+                    HStack {
+                        switch model.statusLineStatus {
+                        case .notInstalled:
+                            Button("Install") { model.controller?.presentStatusLineSheet(install: true) }
+                        case .installed:
+                            Button("Uninstall") { model.controller?.presentStatusLineSheet(install: false) }
+                            Button("Update") { model.controller?.presentStatusLineSheet(install: true) }
+                        case .stale:
+                            Button("Uninstall") { model.controller?.presentStatusLineSheet(install: false) }
+                            Button("Update") { model.controller?.presentStatusLineSheet(install: true, update: true) }
+                        }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("StatusLine bridge")
+                        Text(statusLineSubtitle)
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
@@ -648,6 +699,20 @@ struct GeneralTab: View {
                 Text("Everything here is also plain text in \(abbreviateHome(LmuxConfig.configFile.path)) (Ghostty syntax).")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var statusLineSubtitle: String {
+        switch model.statusLineStatus {
+        case .notInstalled:
+            return "Opt-in: stream official Context %, cost, and 5h/7d rate limits (coexists with claude-hud)."
+        case .installed(_, let downstream):
+            if let downstream, !downstream.isEmpty {
+                return "Installed (wrapping existing statusLine)."
+            }
+            return "Installed: streaming official statusLine telemetry."
+        case .stale(_, _):
+            return "Click Update to refresh the installed bridge command."
         }
     }
 }

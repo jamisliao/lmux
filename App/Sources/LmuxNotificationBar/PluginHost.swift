@@ -140,6 +140,8 @@ final class PluginHost {
         do {
             try process.run()
         } catch {
+            output.fileHandleForReading.readabilityHandler = nil
+            process.terminationHandler = nil
             states[name] = Row(id: name, problem: "failed to start")
             return
         }

@@ -111,7 +111,9 @@ import Testing
 
     /// A session's hook of this kind (the shared server's hooks all name the same pane).
     func shared(_ kind: String, _ sid: String) throws -> HookEvent {
-        try event(#"{"hook_event_name":"\#(kind)","session_id":"\#(sid)"}"#, pane: "first")
+        var hook = try event(#"{"hook_event_name":"\#(kind)","session_id":"\#(sid)"}"#, pane: "first")
+        hook.sentAtNanos = nil
+        return hook
     }
 
     /// Two codex start at the same moment: a tie, neither bound. One goes on with tool events,
@@ -194,6 +196,134 @@ import Testing
         let out = c.resolve(turns: [zt], now: at(102.9))
         #expect(out.bound.isEmpty && out.unbound.map(\.session) == ["outside"] && out.next == at(103.1))
         #expect(c.resolve(turns: [zt], now: at(103.1)).bound.isEmpty && c.pending.isEmpty)
+    }
+
+    @Test func clearedPaneBindsOnlyFromFreshStarts() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+        func hook(_ kind: String, _ sid: String = "pending", at time: Double) throws -> HookEvent {
+            var e = try shared(kind, sid)
+            e.sentAtNanos = UInt64(at(time).timeIntervalSince1970 * 1_000_000_000)
+            return e
+        }
+        var b = CodexSessionBinder(window: 1.5)
+        #expect(b.hold(try hook("SessionStart", at: 0), at: at(0)))
+        #expect(b.hold(try hook("PreToolUse", at: 0.2), at: at(0.2)))
+        let turn = CodexSessionBinder.Turn(pane: "P", at: at(0.6), clearedAt: at(0.5))
+        #expect(!b.waits(turn))
+        #expect(b.hold(try hook("UserPromptSubmit", at: 0.7), at: at(0.7)))
+        #expect(b.hold(try hook("PostToolUse", at: 0.3), at: at(0.8))) // sent before clear
+        #expect(b.hold(try hook("PreToolUse", at: 0.9), at: at(0.9)))
+        #expect(b.waits(turn))
+        var contested = b
+        #expect(contested.hold(try hook("SessionStart", "outside", at: 1), at: at(1)))
+        #expect(contested.resolve(turns: [turn], now: at(3)).bound.isEmpty)
+        let result = b.resolve(turns: [turn], now: at(3))
+        #expect(result.bound.first?.since == at(0.7))
+        #expect(result.bound.first?.events.map(\.kind) == [.userPromptSubmit, .preToolUse])
+    }
+
+    @Test(arguments: [0.4, 0.8])
+    func staleSessionCannotBlockAFreshStartAfterClear(staleArrival: TimeInterval) throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+        func start(_ session: String, sentAt time: Double) throws -> HookEvent {
+            var event = try shared("SessionStart", session)
+            event.sentAtNanos = UInt64(at(time).timeIntervalSince1970 * 1_000_000_000)
+            return event
+        }
+        var binder = CodexSessionBinder(window: 1.5)
+        let turn = CodexSessionBinder.Turn(pane: "P", at: at(0.6), clearedAt: at(0.5))
+        #expect(binder.hold(try start("stale", sentAt: 0.3), at: at(staleArrival)))
+        #expect(!binder.waits(turn))
+        #expect(binder.hold(try start("fresh", sentAt: 0.9), at: at(0.9)))
+        var twoPanes = binder
+        let result = binder.resolve(turns: [turn], now: at(3))
+        #expect(result.bound.map(\.session) == ["fresh"])
+        #expect(result.bound.first?.pane == "P")
+        #expect(result.unbound.map(\.session) == ["stale"])
+
+        // Clearing P leaves the earlier start eligible for an uncleared pane with a matching turn.
+        let earlierTurn = CodexSessionBinder.Turn(pane: "Q", at: at(-0.65))
+        let both = twoPanes.resolve(turns: [turn, earlierTurn], now: at(3))
+        #expect(Set(both.bound.map { "\($0.session)>\($0.pane)" }) == ["fresh>P", "stale>Q"])
+        #expect(both.unbound.isEmpty)
+    }
+
+    @Test func sharedServerMatchesAtWireTime() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ time: Double) -> Date { t0.addingTimeInterval(time) }
+        func nanos(_ time: Double) -> UInt64 { UInt64(at(time).timeIntervalSince1970 * 1_000_000_000) }
+        func start(_ session: String, sent: Double?, received: Double?) throws -> HookEvent {
+            var hook = try shared("SessionStart", session)
+            hook.sentAtNanos = sent.map(nanos)
+            hook.receivedAtNanos = received.map(nanos)
+            return hook
+        }
+        let turn = CodexSessionBinder.Turn(pane: "P", at: at(10))
+        var unrelated = CodexSessionBinder(window: 1.5)
+        #expect(unrelated.hold(try start("old-sent", sent: 7.5, received: 10), at: at(10)))
+        #expect(unrelated.hold(try start("old-received", sent: nil, received: 7.5), at: at(10)))
+        #expect(!unrelated.waits(turn))
+        var withFresh = unrelated
+        #expect(withFresh.hold(try start("fresh", sent: 10, received: 10.25), at: at(10.5)))
+        #expect(withFresh.resolve(turns: [turn], now: at(12)).bound.map(\.session) == ["fresh"])
+        #expect(unrelated.resolve(turns: [turn], now: at(12)).bound.isEmpty)
+
+        var transportDelay = CodexSessionBinder(window: 1.5)
+        #expect(transportDelay.hold(try start("late-socket", sent: 10, received: 12), at: at(12)))
+        #expect(transportDelay.resolve(turns: [turn], now: at(14)).bound.isEmpty)
+
+        var callbackDelay = CodexSessionBinder(window: 1.5)
+        #expect(callbackDelay.hold(try start("late-callback", sent: 10, received: 10.25), at: at(12)))
+        #expect(callbackDelay.waits(turn))
+        var contested = callbackDelay
+        #expect(contested.hold(try start("also-matches", sent: 10.25, received: 10.5), at: at(12.25)))
+        let ambiguous = contested.resolve(turns: [turn], now: at(14))
+        #expect(ambiguous.bound.isEmpty && ambiguous.unbound.count == 2)
+        #expect(ambiguous.unbound.allSatisfy { $0.panes == 1 })
+        #expect(callbackDelay.resolve(turns: [turn], now: at(13)).next == at(13.5))
+        let bound = callbackDelay.resolve(turns: [turn], now: at(14)).bound
+        #expect(bound.map(\.session) == ["late-callback"])
+        #expect(bound.first?.since == at(10))
+
+        var legacy = CodexSessionBinder(window: 1.5)
+        #expect(legacy.hold(try start("socket-only", sent: nil, received: 10), at: at(12)))
+        #expect(legacy.resolve(turns: [turn], now: at(14)).bound.map(\.session) == ["socket-only"])
+        var localArrival = CodexSessionBinder(window: 1.5)
+        #expect(localArrival.hold(try start("legacy", sent: nil, received: nil), at: at(10)))
+        #expect(localArrival.resolve(turns: [turn], now: at(12)).bound.map(\.session) == ["legacy"])
+    }
+
+    @Test func laterPromptCanMatchWhenTheFirstPendingStartIsStale() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ time: Double) -> Date { t0.addingTimeInterval(time) }
+        func nanos(_ time: Double) -> UInt64 { UInt64(at(time).timeIntervalSince1970 * 1_000_000_000) }
+        func hook(_ kind: String, sent: Double, received: Double) throws -> HookEvent {
+            var hook = try shared(kind, "session")
+            hook.sentAtNanos = nanos(sent)
+            hook.receivedAtNanos = nanos(received)
+            return hook
+        }
+        var binder = CodexSessionBinder(window: 1.5)
+        let earlier = CodexSessionBinder.Turn(pane: "old", at: at(4))
+        let current = CodexSessionBinder.Turn(pane: "new", at: at(10))
+        #expect(binder.hold(try hook("SessionStart", sent: 4, received: 4.25), at: at(9.5)))
+        #expect(!binder.waits(current))
+        #expect(binder.hold(try hook("UserPromptSubmit", sent: 10, received: 10.25), at: at(10.25)))
+        #expect(binder.hold(try hook("SessionStart", sent: 4.5, received: 10.5), at: at(10.5)))
+        #expect(binder.hold(try hook("PreToolUse", sent: 10.5, received: 10.75), at: at(10.75)))
+        #expect(binder.waits(current))
+
+        var ambiguous = binder
+        let twoTurns = ambiguous.resolve(turns: [earlier, current], now: at(13))
+        #expect(twoTurns.bound.isEmpty)
+        #expect(twoTurns.unbound.first?.panes == 2)
+
+        let result = binder.resolve(turns: [current], now: at(13))
+        #expect(result.bound.first?.pane == "new")
+        #expect(result.bound.first?.since == at(10))
+        #expect(result.bound.first?.events.map(\.kind) == [.userPromptSubmit, .preToolUse])
     }
 
     @Test func subagentsCoalesce() throws {
@@ -334,6 +464,7 @@ import Testing
         // Codex records the path it loaded: through a symlinked home (a linked ~/.codex, /tmp vs
         // /private/tmp) it differs from lmux's, and still counts.
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lmux-trust-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("real"), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("link"), withDestinationURL: dir.appendingPathComponent("real"))
         let linked = dir.appendingPathComponent("link/hooks.json").path

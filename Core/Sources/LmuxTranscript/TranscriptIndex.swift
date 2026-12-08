@@ -34,11 +34,18 @@ public final class TranscriptIndex: @unchecked Sendable {
         public let createdFiles: [String]
         /// The turn ends with Esc's `[Request interrupted by user…]` record: Claude stopped
         /// working on it, though no Stop hook came (Claude Code sends none on interrupt).
-        public internal(set) var interrupted = false
+        public var interrupted: Bool { interruptOffset != nil }
+        /// Byte offset of the interruption record, when it is the latest message of this turn.
+        public internal(set) var interruptOffset: Int?
         let promptLine: Range<Int>
         let replyLines: [Range<Int>]
         /// Byte offset of the prompt's line in the file (newer turns sit further down).
         public var promptOffset: Int { promptLine.lowerBound }
+        /// Fingerprint of the reply chunks on disk (count + trailing chunk byte range), used to detect appends past `replyHeadCap`.
+        public var replySignature: String {
+            guard let last = replyLines.last else { return "0:0-0" }
+            return "\(replyLines.count):\(last.lowerBound)-\(last.upperBound)"
+        }
     }
 
     public static let promptCap = 4096
@@ -56,6 +63,7 @@ public final class TranscriptIndex: @unchecked Sendable {
     public private(set) var aiTitle: String?
     /// Current turn list (recomputed after each `update()` that saw new lines).
     public private(set) var turns: [Turn] = []
+    public private(set) var telemetry = AgentTelemetrySnapshot()
 
     private struct Node {
         var uuid: String?
@@ -73,6 +81,7 @@ public final class TranscriptIndex: @unchecked Sendable {
         var promptTruncated = false
         var messageID: String?
         var hasText = false
+        var isSynthetic = false
         var textHead: String?
         var editFiles: [String] = []
         var createdFiles: [String] = []
@@ -86,6 +95,7 @@ public final class TranscriptIndex: @unchecked Sendable {
     private var indexedBytes = 0
     private var inode = 0
     private var tailFP = Data()
+    private var usageByMessageID: [String: (output: Int, cost: Double)] = [:]
 
     public init(url: URL) { self.url = url }
 
@@ -144,6 +154,8 @@ public final class TranscriptIndex: @unchecked Sendable {
         indexedBytes = 0
         tailFP = Data()
         turns = []
+        telemetry = AgentTelemetrySnapshot()
+        usageByMessageID = [:]
     }
 
     // MARK: - Parsing
@@ -188,12 +200,64 @@ public final class TranscriptIndex: @unchecked Sendable {
             let p = Self.promptText(message)
             n.prompt = p.count > Self.promptCap ? String(p.prefix(Self.promptCap)) : p
             n.promptTruncated = p.count > Self.promptCap
+            if !n.isSidechain {
+                telemetry.turnCount = ModelPricing.saturatingAdd(telemetry.turnCount, 1)
+            }
         }
         if type == "user", let r = o["toolUseResult"] as? [String: Any], r["type"] as? String == "create",
            let f = r["filePath"] as? String {
             n.createdFiles.append(f)
         }
+        if n.isAssistant && !n.isSidechain {
+            let msgModel = (message?["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isSynthetic = msgModel == "<synthetic>"
+            if let m = msgModel, !m.isEmpty, !isSynthetic {
+                telemetry.model = m
+                telemetry.contextLimitTokens = ModelPricing.contextLimit(for: m)
+            }
+            if !isSynthetic, let usage = message?["usage"] as? [String: Any] {
+                let input = ModelPricing.clampedTokenCount(usage["input_tokens"])
+                let cacheCreation = ModelPricing.clampedTokenCount(usage["cache_creation_input_tokens"])
+                let cacheRead = ModelPricing.clampedTokenCount(usage["cache_read_input_tokens"])
+                let output = ModelPricing.clampedTokenCount(usage["output_tokens"])
+                let ccDetail = usage["cache_creation"] as? [String: Any]
+                let cc5 = ccDetail?["ephemeral_5m_input_tokens"].map { ModelPricing.clampedTokenCount($0) }
+                let cc1h = ccDetail?["ephemeral_1h_input_tokens"].map { ModelPricing.clampedTokenCount($0) }
+                telemetry.contextUsedTokens = ModelPricing.saturatingAdd(
+                    ModelPricing.saturatingAdd(input, cacheCreation),
+                    cacheRead
+                )
+                telemetry.inputTokens = input
+                telemetry.cacheCreationTokens = cacheCreation
+                telemetry.cacheReadTokens = cacheRead
+                let cost = ModelPricing.estimateCostUSD(
+                    model: telemetry.model,
+                    input: input,
+                    cacheCreation: cacheCreation,
+                    cacheRead: cacheRead,
+                    output: output,
+                    cacheCreation5m: cc5,
+                    cacheCreation1h: cc1h
+                )
+                if let msgID = message?["id"] as? String {
+                    if let prev = usageByMessageID[msgID] {
+                        telemetry.outputTokens = ModelPricing.clampedSub(telemetry.outputTokens, prev.output)
+                        if let existingCost = telemetry.estimatedCostUSD {
+                            telemetry.estimatedCostUSD = max(0.0, existingCost - prev.cost)
+                        }
+                    }
+                    usageByMessageID[msgID] = (output, cost ?? 0.0)
+                }
+                telemetry.outputTokens = ModelPricing.saturatingAdd(telemetry.outputTokens, output)
+                if let cost {
+                    telemetry.estimatedCostUSD = (telemetry.estimatedCostUSD ?? 0.0) + cost
+                }
+                telemetry.updatedAt = Date()
+            }
+        }
         if n.isAssistant, let blocks = message?["content"] as? [[String: Any]] {
+            let assistantModel = (message?["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if assistantModel == "<synthetic>" { n.isSynthetic = true }
             n.messageID = message?["id"] as? String
             let texts = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
             if !texts.isEmpty {
@@ -251,7 +315,25 @@ public final class TranscriptIndex: @unchecked Sendable {
         if explicit { return prompt.flatMap(branch) ?? target }
         if let last = lastChain, descends(last, from: target) { return last }
         if let prompt, !descends(prompt, from: target) { return branch(prompt) }
+        if let last = lastChain, last > at,
+           let targetPrompt = enclosingHumanPrompt(of: target),
+           enclosingHumanPrompt(of: last) == targetPrompt {
+            return last
+        }
         return target
+    }
+
+    /// Nearest enclosing human prompt above `i` (stopping at compact boundary or root).
+    private func enclosingHumanPrompt(of i: Int) -> Int? {
+        var cur: Int? = i
+        var seen = Set<Int>()
+        while let j = cur, seen.insert(j).inserted {
+            let n = nodes[j]
+            if n.isHumanPrompt { return j }
+            if n.isCompactBoundary { return nil }
+            cur = n.parent.flatMap { byUuid[$0] }
+        }
+        return nil
     }
 
     /// `i` is `ancestor` or below it in the parentUuid chain.
@@ -310,7 +392,10 @@ public final class TranscriptIndex: @unchecked Sendable {
                 let same = mid == nil ? [last] : span.members.filter { nodes[$0].isAssistant && nodes[$0].messageID == mid }
                 replyLines = same.map { nodes[$0].line }
                 auuid = same.compactMap { nodes[$0].uuid }.first
-                head = String(same.compactMap { nodes[$0].textHead }.joined(separator: "\n\n").prefix(Self.replyHeadCap))
+                let nonSynthetic = same.filter { !nodes[$0].isSynthetic }
+                if !nonSynthetic.isEmpty {
+                    head = String(nonSynthetic.compactMap { nodes[$0].textHead }.joined(separator: "\n\n").prefix(Self.replyHeadCap))
+                }
             }
             var files: [String] = []
             var created: [String] = []
@@ -321,7 +406,9 @@ public final class TranscriptIndex: @unchecked Sendable {
             var turn = Turn(index: k + 1, uuid: p.uuid ?? "", prompt: p.prompt ?? "", promptIsTruncated: p.promptTruncated,
                             hasReply: !replyLines.isEmpty, replyHead: head, assistantUuid: auuid,
                             beforeCompaction: span.before, editedFiles: files, createdFiles: created, promptLine: p.line, replyLines: replyLines)
-            turn.interrupted = span.members.last(where: { nodes[$0].isMessage }).map { nodes[$0].isInterruptMarker } ?? false
+            if let last = span.members.last(where: { nodes[$0].isMessage }), nodes[last].isInterruptMarker {
+                turn.interruptOffset = nodes[last].line.lowerBound
+            }
             return turn
         }
     }

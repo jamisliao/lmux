@@ -158,11 +158,18 @@ public struct TurnLocator {
             // A `!` shell command is drawn as "! cmd" (no prompt marker); it only matches such a turn.
             let shell = marked(rows[i], ["!"])
             guard let text = marked(rows[i], promptMarkers) ?? shell else { continue }
-            let candidates = turns.filter { $0.index < bound && RewindMenu.isShellCommand($0.prompt) == (shell != nil) }
-            if let t = candidates.filter({ matches(row: text, prompt: shell == nil ? $0.prompt : String(RewindMenu.shown($0.prompt).dropFirst(2))) })
-                .max(by: { $0.index < $1.index }) {
-                heads.append((i, t.index))
-                bound = t.index
+            // Transcript turns normally arrive in index order. Try the newest first so
+            // matching a recent row skips text work for older turns, even in long sessions.
+            var match: Int?
+            for turn in turns.reversed() where turn.index < bound {
+                if let match, turn.index <= match { continue }
+                guard RewindMenu.isShellCommand(turn.prompt) == (shell != nil) else { continue }
+                let prompt = shell == nil ? turn.prompt : String(RewindMenu.shown(turn.prompt).dropFirst(2))
+                if matches(row: text, prompt: prompt) { match = turn.index }
+            }
+            if let match {
+                heads.append((i, match))
+                bound = match
             } else if let m = rows[i].first, promptMarkers.contains(m) || m == "!" {
                 unmatched.insert(i)
             }

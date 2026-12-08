@@ -215,9 +215,25 @@ public struct Transcript {
         func branch(_ p: Int) -> Int? {
             entries.indices.last { $0 >= p && entries[$0].isChainNode && !entries[$0].isSidechain && descends($0, from: p) }
         }
+        func enclosingHumanPrompt(of i: Int) -> Int? {
+            var cur: Int? = i
+            var seen = Set<Int>()
+            while let j = cur, seen.insert(j).inserted {
+                let e = entries[j]
+                if Self.isHumanPrompt(e) { return j }
+                if e.isCompactBoundary { return nil }
+                cur = e.parentUuid.flatMap { byUuid[$0] }
+            }
+            return nil
+        }
         if entries[at].object?["explicit"] as? Bool == true { return prompt.flatMap(branch) ?? target }
         if let last = lastChain, descends(last, from: target) { return last }
         if let prompt, !descends(prompt, from: target) { return branch(prompt) }
+        if let last = lastChain, last > at,
+           let targetPrompt = enclosingHumanPrompt(of: target),
+           enclosingHumanPrompt(of: last) == targetPrompt {
+            return last
+        }
         return target
     }
 

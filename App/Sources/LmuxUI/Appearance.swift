@@ -19,14 +19,15 @@ public enum LmuxThemes {
         ("Everforest", "Everforest Light Med", "Everforest Dark Med"),
         ("GitHub", "GitHub Light Default", "GitHub Dark Default"),
         ("Ayu", "Ayu Light", "Ayu"),
+        ("Hiberbee", "Hiberbee Light", "Hiberbee"),
         ("Dracula", "Dracula", "Dracula"),
     ]
     public static let light = ["Nord Light", "Catppuccin Latte", "TokyoNight Day", "Gruvbox Light", "iTerm2 Solarized Light",
                                "Atom One Light", "Rose Pine Dawn", "Kanagawa Lotus", "Everforest Light Med",
-                               "GitHub Light Default", "Ayu Light"]
+                               "GitHub Light Default", "Ayu Light", "Hiberbee Light"]
     public static let dark = ["Nord", "Catppuccin Mocha", "Catppuccin Macchiato", "Catppuccin Frappe", "TokyoNight",
                               "TokyoNight Storm", "Dracula", "Gruvbox Dark", "iTerm2 Solarized Dark", "Atom One Dark",
-                              "Rose Pine", "Kanagawa Wave", "Everforest Dark Med", "GitHub Dark Default", "Ayu"]
+                              "Rose Pine", "Kanagawa Wave", "Everforest Dark Med", "GitHub Dark Default", "Ayu", "Hiberbee"]
     /// Every bundled theme name.
     public static var all: [String] { Array(Set(light + dark)).sorted() }
 
@@ -132,6 +133,14 @@ extension LmuxController {
         case .light: NSApp.appearance = NSAppearance(named: .aqua)
         case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
         }
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        for ws in model.workspaces {
+            for pane in ws.panes {
+                pane.surface?.setColorScheme(dark: dark)
+            }
+        }
+        root?.content.needsLayout = true
+        root?.content.needsDisplay = true
         applySidebarLook()
     }
 
@@ -154,6 +163,6 @@ extension LmuxController {
         root?.sidebarBackdrop.matchColor = match
         // Rows and the titlebar buttons on the terminal's color read like the content header.
         root?.sidebarHost.adoptAppearance(on: match)
-        root?.updateClusterAppearance()
+        root?.updateAllBackdropAppearances()
     }
 }

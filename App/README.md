@@ -1,8 +1,10 @@
 # lmux App
 
-One window: a SwiftUI sidebar of workspaces, each workspace a split tree of libghostty
-surfaces (AppKit). SwiftUI is only in the sidebar and titlebar buttons, never in the
-terminal path; `WKWebView` is used only for `.md` / `.html` / plain-text preview tabs (`PreviewView`, non-persistent data store); a spare WebKit process starts when the open menu pops up (no page, no network) so the tab opens fast.
+The window surrounds a split tree of AppKit libghostty surfaces with a SwiftUI sidebar of workspaces, a unified 44pt glass titlebar, an optional Right Inspector (`即時預覽` / `變更 (Diff)` / `執行記錄` / `終端機`), and a 46pt full-width Window Footer. Turn count and recent tool calls appear in the Inspector’s Trace tab. The Inspector starts one interactive account shell per workspace and gives it keyboard focus. Collapsing the Inspector returns its keyboard focus to the previously focused central pane while the shell keeps running. When the Inspector terminal holds focus, central pane notifications stay unread and incoming Ask requests wait in the Ask tab for manual selection.
+
+The Footer summarizes the current terminal tab. Open **執行記錄** to see the same tab’s activity, subagents, quota, context and tool history. Claude Code quota requires the optional **StatusLine bridge** in Settings. It keeps the existing Claude status line command. Codex weekly quota comes from the current session’s rollout when available.
+
+SwiftUI renders the chrome and Inspector panels. `WKWebView` powers both `.md` / `.html` / plain-text preview tabs (`PreviewView`, non-persistent data store) and the Right Inspector's Live Preview pane (`WorkspacePreviewCoordinator`). A spare WebKit process starts when the open menu pops up (no page, no network) so previews open fast.
 
 **Build from source**: `App/Frameworks/GhosttyKit.xcframework` links into `vendor/ghostty`, which a fresh
 checkout doesn't have. `scripts/bootstrap.sh` clones Ghostty at the commit in `GHOSTTY_COMMIT`, fetches Zig
@@ -22,6 +24,8 @@ App/scripts/apptest.sh           # app harness, headless: workspaces, splits, fo
 App/scripts/apptest.sh --quick   # main pass only (incl. preview checks); scripts/install-git-hooks.sh (opt-in) runs it
                                  #   + Core swift test before every git push
 App/scripts/apptest.sh --preview # Markdown/HTML/plain-text preview suite alone (preview-check, WKWebView checks, preview UI)
+App/scripts/apptest.sh --liquid-glass # Liquid Glass chrome, telemetry, workbench, and layout-restore checks
+App/scripts/apptest.sh --statusline   # Claude bridge, Agent HUD quota and mounted window checks
 App/scripts/apptest.sh --screenshots DIR   # + DIR/p1-*.png, DIR/p2-*.png, dark and light (offscreen render)
 App/scripts/apptest.sh --real-window [DIR] # CI ONLY (refuses unless GITHUB_ACTIONS=true): VISIBLE window driven by real
                                  #   CGEvents: window drag, traffic lights, titlebar buttons, divider/sidebar/window
@@ -51,8 +55,9 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
 | Target | What |
 |---|---|
 | `LmuxTerminal` | libghostty runtime + `SurfaceView` (adapted from Ghostty, MIT) |
-| `LmuxTokens` | design tokens (`design/Tokens.swift` is a symlink to it) |
-| `LmuxUI` | window, sidebar, workspaces/splits, optional-`surface` panes (`Pane.Content`: terminal or Markdown/HTML/plain-text `PreviewView`), `⌘`-click open menu, agent awareness, persistence, CLI socket, hooks onboarding |
+| `LmuxTokens` | design tokens (`App/Sources/LmuxTokens/Tokens.swift`) |
+| `LmuxNotificationBar` | sidebar bottom Inbox & notification cards (`NotificationBarPlugin`, `BarLayout`, collapse/drag-threshold persistence, card rendering) |
+| `LmuxUI` | window, unified glass titlebar, sidebar, workspaces/splits (`Pane Tab Strip`), Right Inspector (`InspectorPreviewPane` / `InspectorDiffView` / `InspectorTraceView` / Terminal), keyboard focus routing between the Inspector shell and the central pane, Window Footer, optional-`surface` panes (`Pane.Content`: terminal or Markdown/HTML/plain-text `PreviewView`), dual-track `⌘`-click open menu, `AgentTelemetryStore`, `GitDiffService`, persistence, CLI socket, hooks onboarding |
 | `lmux` | the app (`main.swift` only) |
 | `lmux-cli` | the `lmux` command, bundled as `Contents/Resources/bin/lmux` (on PATH inside panes) |
 | `lmux-apptest`, `lmux-imetest` | headless harnesses |
@@ -67,7 +72,8 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   Ghostty's `toggle_split_zoom`: the focused pane fills the workspace and the others stop rendering; closing or
   splitting while zoomed unzooms first; each workspace's zoom is saved in `layout.json` and comes back on relaunch).
   lmux's own: **⇧⌘J next pane that needs input** (cycles; Ghostty's default ⇧⌘J binding is unbound unless your
-  config binds it), ⇧⌘U latest unread (= bell), ⌃⌘S sidebar,
+  config binds it), ⇧⌘U latest unread (= bell), ⌘B / ⌃⌘S sidebar, ⌥⌘B Right Inspector,
+  ⌃⌘T opens or focuses the Inspector Terminal when the window is wide enough to show it, ⌘W closes it when focused, ⇧⌘K focuses the bottom-center Session Command Dock (command handoffs, Inspector terminal toggle, Session documents), ⇧⌘H History search,
   ⌥⌘C copy Claude's last reply as markdown, ⌘Z undo send (while the toast is up; Ghostty's `undo` routes here).
   Ghostty's own: ⌘F find in scrollback (⌘G / ⇧⌘G next / previous, esc closes), Secure Keyboard Entry (app menu).
   With a non-Latin input source (Korean 2-Set: ⌃⌘S arrives as ㄴ), a ⌘/⌃ key the menus miss is retried as the
@@ -81,8 +87,9 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
 - **Focus (R6)**: any click on a pane (terminal or header) focuses it; after any click the keyboard is
   always on a visible pane of the selected workspace (never the sidebar, never a hidden pane).
 - **Agent state (R13-R15)**: each pane gets `LMUX_PANE_ID`, `LMUX_SOCKET` (hooks) and `LMUX_CONTROL_SOCKET`
-  (CLI). Hook events drive `PaneAgent` per pane -> row state (running = neutral spinner, needs input = frost
-  dot + ring on the pane, done = check, failed = x), unread badges, bell count. A pane is bound to its first live
+  (CLI). Hook events drive `PaneAgent` per pane -> row status pills (`⚡ 執行中` with neutral spinner,
+  `🔔 需要確認`, `✓ 完成`, `✕ 失敗`) + blue `activePaneRing` (focused pane) vs amber `needsInputRing`
+  (unfocused needs-input pane), unread badges, and bell count. A pane is bound to its first live
   top-level session: lmux-hook reports the claude that ran it (pid, process group, its ancestors' groups), and a
   `claude -p` started inside it (Claude's Bash tool) is in another group with the pane's claude among its ancestors,
   so its events never change the pane's session, state or title. `/clear`, `/resume` and a new claude after quitting
@@ -102,8 +109,9 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   runs in its own session on the wrapper's pty, which looks the same to lmux as a claude that isn't the pane's.
   Deciding by claude's controlling tty instead of the foreground group wouldn't change that: script and tmux give
   claude a pty of their own, never the pane's. Run claude directly in the pane.
-- **Persistence (R11)**: `layout.json` (workspaces, split tree + ratios, cwd, titles, accents, Claude session
-  per pane) in the state dir, saved 1s after a change and on quit. At SessionStart lmux captures how that claude was
+- **Persistence (R11)**: `layout.json` (workspaces, split tree + ratios, cwd, titles, accents,
+  inspector state `inspectorVisible`/`inspectorWidth`/`inspectorTab`, Claude session per pane)
+  in the state dir, saved 1s after a change and on quit. At SessionStart lmux captures how that claude was
   started (`ClaudeCommand`: argv minus prompt / `-p` / `--resume` / `--continue` / `--session-id`, multi-value flags
   such as `--add-dir a b` kept whole) and, apart from it, the claude's environment limited to an explicit allowlist
   of non-secret settings (`HookClient.replayableNames`: CLAUDE_CONFIG_DIR, model names, timeouts, Bedrock/Vertex
@@ -204,6 +212,16 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   Claude transcripts (only read, never archived); Copy original uses Stop's `last_assistant_message` or the rollout.
   ×, ✎ and ⌘Z undo are refused for Codex panes. If `codex` starts and no hook arrives within 8 s, one note in that
   pane (trust the hooks, or check that hooks are on in Codex), once per launch.
+- **Antigravity (`agy` CLI)**: hooks only, never a wrapper. `lmux-hook agy <Event>` tags events with `agy` and
+  writes into the top-level `"lmux"` group of `~/.gemini/config/hooks.json` (overridable via `LMUX_AGY_HOOKS_PATH`),
+  leaving foreign groups untouched. Outside lmux, the shell fallback emits `{"decision":"allow"}` for
+  `PreToolUse` and `Stop`, and `{}` for the other events.
+  Multi-invocation turns (`PreInvocation` / `PostInvocation`), `ask_question` / `ask_permission`, and `Stop`
+  (`terminationReason` -> done/failed/interrupt) drive `PaneAgent`. Cancellation leaves the session bound for
+  resuming and returns the footer to idle. Restore types `agy <safe flags> --resume <id>`
+  via `AgyCommand` (stripping one-shot/secret flags). Claude-only features (Rewind, Undo Send, `TranscriptIndex`)
+  are guarded off for `.agy` panes; `AgyHooksSetup` and `SettingsModel` (`agyFound`, `agyHooksInstalled`) manage
+  menu/Settings UI and Claude -> Codex -> Antigravity onboarding.
 - **Hooks (R17)**: the app menu offers Install / Uninstall Claude Code Hooks. On first launch, or when a copy of
   lmux first detects a legacy install, the app offers a preview. "Show file changes" expands the diffs for the zsh
   or Bash startup files and, during migration, the removal of lmux's old entries from Claude's global settings.
@@ -230,6 +248,8 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
   Without a token, the caller's controlling terminal (socket peer pid -> its tty's foreground group) still names
   the pane. This guards against mistakes (an agent typing into the wrong pane), it is not a security boundary: a
   process that leaves the pane's terminal (`setsid`) counts as outside.
+  The Inspector terminal has no pane token. Its controlling TTY identifies it for both `send` and
+  `ask-create`. Requests from that TTY to a central pane require both external-send and cross-pane permission.
 
 ## Environment
 
@@ -242,6 +262,7 @@ App/scripts/readme.sh hero       # site hero video (2000 px, H.264 CRF 21 / VP9 
 - `LMUX_ALLOW_EXTERNAL_SEND=1` (or `defaults write dev.lmux.app allowExternalSend -bool true`): lets `lmux send`
   and `new-workspace --cmd` work from outside lmux (no pane token); the harnesses and `scripts/bench.sh` set it.
 - `CODEX_HOME`: where Codex's `hooks.json`, `config.toml` and sessions are (default `~/.codex`).
+- `LMUX_AGY_HOOKS_PATH`: overrides Antigravity's global hooks path (default `~/.gemini/config/hooks.json`), used by tests for isolation.
 - `LMUX_CLAUDE_PROJECTS`: projects dir History reads (default `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`).
   Its index (`sessions.db`) and archive live in the state dir.
 - `LMUX_APPEARANCE=dark|light`, `LMUX_SNAPSHOT=out.png`: force appearance; render the window to a PNG and quit.

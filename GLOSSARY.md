@@ -1,6 +1,6 @@
 # lmux（本機客製版）
 
-lmux 是給整天使用 Claude Code 與 Codex 的 macOS 終端機。本機客製版在 sidebar 底部加上常駐的通知 bar 與 plugin 系統。
+lmux 是給整天使用 Claude Code、Codex 與 **Antigravity** 的 macOS 終端機。本機客製版在 sidebar 底部加上常駐的通知 bar 與 plugin 系統。
 
 ## Language
 
@@ -30,12 +30,12 @@ _Avoid_: disclosure triangle、折疊鈕、下拉箭頭
 sidebar 展開 workspace 後，縮排顯示在該 workspace 下方的個別 **tab** 項目列。
 _Avoid_: tab row、子項目、分頁列
 
-**tab 列**:
-終端機區域上方橫向排列同一格裡各個 **tab** 的那一列。
-_Avoid_: tab bar、tab strip、分頁列、水平分頁列
+**Pane Tab Strip**（原稱 **tab 列**）:
+終端機區域上方橫向排列同一格裡各個 **tab** 與右側分割／關閉操作按鈕的那一列。
+_Avoid_: tab bar、分頁列、水平分頁列
 
 **釘選的 tab**:
-固定在 **tab 列** 最前面、不能用關閉按鈕或 ⌘W 關閉的 **tab**。
+固定在 **Pane Tab Strip**（**tab 列**）最前面、不能用關閉按鈕或 ⌘W 關閉的 **tab**。
 _Avoid_: pinned tab、固定分頁
 
 ### 預覽
@@ -74,6 +74,9 @@ _Avoid_: 待回應、待輸入、needs input、等待確認
 tab 沒有回合在跑、也沒有待看結果的狀態。
 _Avoid_: idle、空閒
 
+**子 agent**:
+由主 agent 派出並有獨立識別碼的執行工作。可有自己的狀態、耗時與 token 用量。
+
 **背景子 agent**:
 Claude 以背景模式（`run_in_background`）派出、主回合結束後仍在工作的子 agent。
 _Avoid_: 背景工作、background task（背景 shell 也叫 background task，但不算在內）
@@ -89,6 +92,20 @@ _Avoid_: compacting、compaction、壓縮對話
 **閒置提醒**:
 Claude Code 在使用者一段時間沒輸入時送出的提醒（Notification hook 的 `idle_prompt`）。
 _Avoid_: idle prompt、逾時通知
+
+**Antigravity**:
+Google Antigravity CLI（`agy`）及其共用的全域生命週期 Hook 設定（`~/.gemini/config/hooks.json` 中的 `"lmux"` 群組）。
+_Avoid_: agy agent、gemini cli
+
+**Agent 遙測**:
+從 Claude Code / Codex 的 Hook 事件與對話紀錄檔，或 **Antigravity** 的 Hook 事件，即時萃取的模型名稱、Turn 計數、Context Window 用量與工具呼叫串流資訊。
+_Avoid_: agent stats、token metrics
+
+**用量週期**:
+供應商回報的限額期間，例如 5 小時或每週。已用比例和重置時間可以分別缺少。
+
+**配額群組**:
+供應商針對一個或多個模型共同計量的用量限額。同一帳號可有多個群組，各自有同樣長度的 **用量週期**。
 
 ### 通知 bar
 
@@ -134,6 +151,38 @@ _Avoid_: rc 檔、dotfile、profile（沒說是哪一個時）
 lmux 寫在 **shell 啟動檔** 裡、前後有標記的一段；只在 **終端機 tab** 裡定義 `claude` 函式，讓 claude 讀 **hook 設定檔**。
 _Avoid_: rc snippet、shell integration（Ghostty 的 shell integration 是另一件事）
 
+### UI 原型
+
+**UI 原型**:
+用來探索與驗證介面視覺與版面互動的單檔互動式 HTML 原型（`preview-mockup.html`），不影響正式 macOS Swift 程式。
+_Avoid_: 正式介面、mockup 網頁、preview 頁面
+
+**右側 Inspector**:
+視窗右側可收合與調寬（`⌥⌘B`）的輔助面板，提供「即時預覽」、「變更 (Diff)」、「執行記錄」、「文件」與「終端機」分頁（最早見於 **UI 原型**，現已實作於正式 macOS App）。
+_Avoid_: 右側欄、預覽面板、預覽 tab
+
+**Inspector 終端機**:
+**右側 Inspector**「終端機」分頁內的互動式 shell，屬於開啟它的 **workspace**。收合面板與切換分頁只改變顯示狀態，shell 可繼續執行。
+
+**底部狀態列**（原型稱 **視窗底部狀態列**）:
+橫跨視窗最底部的常駐狀態列，顯示目前 agent 的狀態、模型、Context 負載與 Git 變更，並可快速展開 **右側 Inspector**。Turn 數與工具活動顯示在「執行記錄」。
+_Avoid_: 底部 bar（這是指左側 **通知 bar**）、footer、狀態 bar
+
+**拖曳降級**:
+拖曳分隔線、調整側欄或通知 bar 大小，或縮放視窗期間暫停玻璃背景模糊，操作結束後恢復。
+
+**底部玻璃膠囊**:
+暗色工作台中置於中央終端機下方、**底部狀態列**上方的三個圖示捷徑。依序為 **待確認指令**、**Inspector 終端機**、**Session 文件**。
+
+**待確認指令**:
+Claude Code 在助理回覆中交給使用者執行的完整指令。標記為 `lmux-command` 的區塊可直接辨識。舊回覆依交接語句推斷出的文字稱為**指令候選**，仍要核對原文。
+
+**Session 文件**:
+目前 agent session 在其 **終端機 tab** 內新建或修改且仍存在的 Markdown／HTML 檔案，依最近變動排列，可在 **右側 Inspector** 的即時預覽分頁開啟。
+
+**Beat Handoff**:
+助理回覆中的 Beat 交接摘要。`next:` 列記載接續工作的 Beat 斜線指令與參數，可從 **待確認指令** 檢視並複製。
+
 ## Relationships
 
 - 一個 **workspace** 有一個或多個 **tab**；同一時間最多一個 **focused tab**。
@@ -141,6 +190,7 @@ _Avoid_: rc snippet、shell integration（Ghostty 的 shell integration 是另�
 - 一則通知來自零個或一個 **終端機 tab**（從 tab 外面用 `lmux notify` 送的通知沒有 tab）。**預覽 tab** 不送通知。
 - 一個 **終端機 tab** 有零個或一個 **任務名稱**（不是 Claude、或 Claude 還沒取標題時沒有）。**預覽 tab** 沒有 Claude agent 的任務名稱，但使用者仍可透過雙擊標題或右鍵選單在 lmux 手動重新命名其 tab 標題。
 - 一則通知在 **通知 bar** 裡對應一張 **通知卡片**。
+- 一份 **UI 原型** 包含標題列、左側 sidebar（裝 **workspace** 清單與 **通知 bar**）、中央分割區、**右側 Inspector** 與 **視窗底部狀態列**。
 - 一個 **預覽 tab** 同一時間顯示一個 **可預覽檔案**；在預覽裡點連結換頁後，仍是同一個預覽 tab。
 - 每次 lmux 啟動對應一份 **hook 設定檔**；每個 **終端機 tab** 都指向同一份。
 - 一個 **shell 啟動檔** 最多有一個 **lmux 啟動區塊**；**Claude hook** 不在 **全域 settings** 裡，只在 **hook 設定檔** 裡。
@@ -155,7 +205,9 @@ _Avoid_: rc snippet、shell integration（Ghostty 的 shell integration 是另�
 ## Flagged ambiguities
 
 - 「tab」：使用者說的 tab 等於 lmux 程式碼的 `Pane`（`App/Sources/LmuxUI/Tabs.swift:7-9`：每個 tab 都是一個 Pane）。規格一律用 **tab**。加入預覽後，`Pane` 不一定有終端機；只講其中一種時用 **終端機 tab** 或 **預覽 tab**。
-- 「預覽」：可能指 macOS 的 Quick Look、Settings 裡的主題預覽，或 lmux 裡的 **預覽 tab**。規格中「預覽」只指 **預覽 tab**。
+- 「預覽」：可能指 macOS 的 Quick Look、Settings 裡的主題預覽，或 lmux 裡的 **預覽 tab**。正式規格中「預覽」只指 **預覽 tab**；在 **UI 原型** 裡位於右側面板的預覽分頁一律寫為 **右側 Inspector** 的「即時預覽分頁」，不與 **預覽 tab** 混稱。
+- 「sidebar」與「右側 Inspector」：正式 lmux 左側為 sidebar（畫面上的控制鈕文字寫「左側欄」），右側為 **右側 Inspector**（畫面上的控制鈕文字寫「右側欄 (Inspector)」），規格內文不把 **右側 Inspector** 簡稱為「右側欄」。
+- 「底部 bar」與「狀態列」：sidebar 底部的通知區塊一律叫 **通知 bar**（在 **UI 原型** 畫面標題標示為 Inbox）；橫跨整個 **UI 原型** 視窗最底部的那一列叫 **視窗底部狀態列**。
 - 「點一下路徑」：使用者原話是「用滑鼠點一下」。lmux 沿用 Ghostty 的規則：按住 ⌘ 再點才開連結（`vendor/ghostty/src/config/Config.zig:4089`、`vendor/ghostty/src/Surface.zig:4490`）。不按 ⌘ 的點擊會選取文字，所以規格用 ⌘-click。
 - 「文字檔」：可能指任何文字內容的檔案（含 Markdown、HTML），也可能只指不渲染、直接顯示原文的檔案。規格中後者叫 **純文字檔**；Markdown 與 HTML 雖然 macOS 也判斷為文字，不算純文字檔。系統判斷不是文字的副檔名（例如被認成影片的 `.ts`、沒有對應類型的 `.env`）也不算，即使內容是文字（2026-11-16 本機實測）。
 - 「標題」：可能指 workspace 名稱、終端機標題（OSC 0/2）或 session 標題。規格中 session 標題一律叫 **任務名稱**；workspace 的叫「workspace 名稱」。

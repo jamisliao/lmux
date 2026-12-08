@@ -7,14 +7,20 @@
 #   App/scripts/apptest.sh                  run the checks (panes that run a shell get an isolated zsh:
 #                                           temp ZDOTDIR / HISTFILE, see isolated-shell.sh)
 #   App/scripts/apptest.sh --quick          only the main pass (no restore / 50MB transcript / latency runs)
+#   App/scripts/apptest.sh --inspector-terminal [CASE ...]   all Inspector cases, or the named subset
+#   App/scripts/apptest.sh --session-command-dock [CASE ...] all Session Command Dock cases, or the named subset
 #   App/scripts/apptest.sh --rewind         only ✎ × ⌘Z on the fake rewind menu (part of the main pass too)
 #   App/scripts/apptest.sh --preview        only the preview suite (preview-check, preview-webkit-check, --preview, --preview-restore)
 #   App/scripts/apptest.sh --sidebar-tabs   only the sidebar tab tree suite (--sidebar-tabs, --sidebar-tabs-restore)
 #   App/scripts/apptest.sh --agents         only the OSC 7501 agent status, wait and list suite
+#   App/scripts/apptest.sh --agy            only the Antigravity hooks and restore suite
+#   App/scripts/apptest.sh --codex          only the Codex hooks and restore suite
+#   App/scripts/apptest.sh --esc-idle       Esc / Ctrl+C interruption and subsequent idle cost
 #   App/scripts/apptest.sh --session-hooks  only the Claude session settings startup tests
 #   App/scripts/apptest.sh --history-isolation  real pane with a disposable home
 #   App/scripts/apptest.sh --gpu-idle       GPU release/rebuild checks with memory diagnostics on failure
 #   App/scripts/apptest.sh --gpu-idle-control  same GPU setup, with no redraws in the sampling phase
+#   App/scripts/apptest.sh --parity         only the Ghostty scrollbar and link parity suite
 #   App/scripts/apptest.sh --screenshots D  also write D/p1-dark.png and D/p1-light.png
 #   App/scripts/apptest.sh --real-window [SHOTS_DIR]
 #                                           CI ONLY (refuses unless GITHUB_ACTIONS=true): a VISIBLE window
@@ -41,11 +47,14 @@ T="$(mktemp -d /tmp/lmux-apptest.XXXXXX)"
 # non-zero wait is expected.)
 trap 'rc=$? ln=$LINENO cmd=$BASH_COMMAND; [[ $- == *e* ]] && echo "FAIL  [harness] apptest.sh line $ln: \"$cmd\" exited $rc"' ERR
 trap 'st=$?; rm -rf "$T" || echo "FAIL  [harness] cleanup: rm -rf $T exited $?"; [ "$st" = 0 ] || echo "INFO  [harness] apptest.sh exits $st"' EXIT
-mkdir -p "$T/bin" "$T/sink" "$T/state" "$T/tmp"
-# Panes that run a shell get an isolated zsh (temp ZDOTDIR and HISTFILE), never the user's.
+mkdir -p "$T/bin" "$T/sink" "$T/state" "$T/tmp" "$T/home"
+# Child processes use a private home. Watch its default zsh history path for
+# fallbacks so concurrent interactive shells cannot contaminate this assertion.
 source "$APP_DIR/scripts/isolated-shell.sh"
+LMUX_HOOK_BIN="$(cd ../Core && swift build --show-bin-path)/lmux-hook"
+export HOME="$T/home" CFFIXED_USER_HOME="$T/home"
 HIST0="$(history_stamp)"
-lmux_isolated_shell "$T/shell"
+lmux_isolated_shell "$T/shell" "$HOME"
 # The harness's own temp files (pasted images, diffs, config snippets) go in the run dir.
 ORIG_TMP="${TMPDIR:-/tmp}"
 before_tmp="$(ls -d "$ORIG_TMP"/lmux-* 2>/dev/null | sort || true)"
@@ -76,8 +85,14 @@ windows_unseen() {
   fi
   echo "PASS  [hygiene] no window of this run on any display, no test process in the Dock / ⌘Tab (polled every 50 ms)"
 }
+history_unchanged() {
+  # A child that falls back to default zsh history writes inside the fixture home.
+  local now; now="$(history_stamp)"
+  if [ "$now" != "$HIST0" ]; then echo "FAIL  [hygiene] fixture ~/.zsh_history changed during the run ($HIST0 -> $now)"; return 1; fi
+  echo "PASS  [hygiene] fixture ~/.zsh_history untouched (size/mtime $now)"
+}
 cp "$BIN/lmux-cli" "$T/bin/lmux"
-cp "$(cd ../Core && swift build --show-bin-path)/lmux-hook" "$T/bin/lmux-hook"
+cp "$LMUX_HOOK_BIN" "$T/bin/lmux-hook"
 cat > "$T/sink.sh" <<'SINK'
 #!/bin/sh
 # Pane stand-in: raw pty, everything the terminal writes lands in a file named by LMUX_PANE_ID.
@@ -90,6 +105,7 @@ SINK
 chmod +x "$T/sink.sh"
 
 export LMUX_HEADLESS=1 LMUX_STATE_DIR="$T/state" LMUX_BIN_DIR="$T/bin" LMUX_SINK_DIR="$T/sink"
+unset LMUX_PLUGIN_DIR
 export LMUX_FONTS_DIR="$APP_DIR/Resources/Fonts" LMUX_SCRIPTS_DIR="$APP_DIR/scripts"
 export CLAUDE_CONFIG_DIR="$T/claude"   # never the real ~/.claude
 # The headless and RealWindow hook installers receive a dedicated home fixture.
@@ -101,6 +117,7 @@ if [ "$(cd "$LMUX_APPTEST_HOOKS_HOME" && pwd -P)" != "$(cd "$T" && pwd -P)/hooks
 fi
 printf '%s\n' '# apptest shell startup fixture' > "$LMUX_APPTEST_HOOKS_HOME/.zshrc"
 export CODEX_HOME="$T/codex" LMUX_CODEX_HOME="$T/codex"   # never the real ~/.codex
+export LMUX_AGY_HOOKS_PATH="$T/agy-hooks.json"        # never the real ~/.gemini/config/hooks.json
 export LMUX_CONFIG_FILE="$T/lmux-config"   # never the real ~/.config/lmux/config
 export LMUX_CMUX_HOME="$T/no-cmux"         # cmux import reads only fixtures, never the real cmux
 export LMUX_ALLOW_EXTERNAL_SEND=1          # the harness drives panes with `lmux send` from outside (security.swift turns it off)
@@ -125,15 +142,11 @@ SAVEHIST=1000
 printf '%s\n' 'home startup file read' >> "$HISTFILE"
 PROMPT='%~ %# '
 ZSH
-  cat > "$fixture/fixture-shell" <<'SH'
-#!/bin/sh
-export HOME="$LMUX_HISTORY_FIXTURE_HOME"
-exec "$LMUX_HISTORY_FIXTURE_SHELL"
-SH
-  chmod +x "$fixture/fixture-shell"
-  LMUX_STATE_DIR="$fixture/state" LMUX_IGNORE_GHOSTTY_CONFIG=1 \
-    LMUX_HISTORY_FIXTURE_HOME="$fixture/home" LMUX_HISTORY_FIXTURE_SHELL="$LMUX_PANE_COMMAND" \
-    LMUX_PANE_COMMAND="$fixture/fixture-shell" "$BIN/lmux-apptest" --history-isolation | filter || phase_failed $?
+  (
+    lmux_isolated_shell "$fixture/shell" "$fixture/home"
+    LMUX_STATE_DIR="$fixture/state" LMUX_IGNORE_GHOSTTY_CONFIG=1 \
+      LMUX_HISTORY_FIXTURE_HOME="$fixture/home" "$BIN/lmux-apptest" --history-isolation | filter
+  ) || phase_failed $?
   if cmp -s "$fixture/original" "$fixture/home/.zsh_history"; then
     echo "PASS  [history isolation] the disposable home's history stayed unchanged"
   else
@@ -148,15 +161,23 @@ run_gpu_idle() {
     "$BIN/lmux-apptest" "$1" 2>/dev/null | filter || phase_failed $?
 }
 
+run_esc_idle() {
+  mkdir -p "$T/escidle"
+  LMUX_STATE_DIR="$T/escidle" LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --esc-idle 2>/dev/null | filter || phase_failed $?
+}
+
 case "${1:-}" in
-  --history-isolation|--gpu-idle|--gpu-idle-control)
+  --history-isolation|--esc-idle|--gpu-idle|--gpu-idle-control)
     if [ "$1" = "--history-isolation" ]; then
       run_history_isolation
+    elif [ "$1" = "--esc-idle" ]; then
+      run_esc_idle
     else
       run_gpu_idle "$1"
     fi
     leftovers || status=1
-    report_home_history "$HIST0"
+    history_unchanged || status=1
     windows_unseen || status=1
     exit $status
     ;;
@@ -165,7 +186,8 @@ esac
 if [ "${1:-}" = "--real-window" ]; then
   unset LMUX_HEADLESS
   [ -n "${2:-}" ] && export LMUX_SHOTS_DIR="$2"
-  LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --real-window 2>/dev/null | filter || phase_failed $?
+  LMUX_CONFIG_FILE="$T/state/lmux-config" LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --real-window 2>/dev/null | filter || phase_failed $?
   exit $status
 fi
 if [ "${1:-}" = "--rewind" ]; then
@@ -185,7 +207,7 @@ run_preview_suite() {
   fi
   if PATH="/usr/bin:$PATH" xcrun swiftc -parse-as-library -o "$T/bin/preview-webkit-check" \
       "$swift_ui/PreviewTarget.swift" "$swift_ui/MarkdownHTML.swift" \
-      "$swift_ui/PreviewScheme.swift" "$swift_ui/PreviewWatcher.swift" \
+      "$swift_ui/PreviewScheme.swift" "$swift_ui/PreviewWatcher.swift" "$swift_ui/MermaidPreviewRenderer.swift" \
       "$swift_ui/PreviewView.swift" "$swift_ui/PreviewViewNavigation.swift" \
       "$APP_DIR"/scripts/preview-webkit-check*.swift; then
     "$T/bin/preview-webkit-check" | filter || { echo "FAIL  [preview] preview-webkit-check.swift"; status=1; }
@@ -219,7 +241,22 @@ run_agents_suite() {
 if [ "${1:-}" = "--agents" ]; then
   run_agents_suite
   leftovers || status=1
-  report_home_history "$HIST0"
+  history_unchanged || status=1
+  windows_unseen || status=1
+  exit $status
+fi
+run_agent_session_suite() {
+  local agent="$1" phase
+  mkdir -p "$T/$agent-state"
+  for phase in "--$agent" "--$agent-restore"; do
+    LMUX_STATE_DIR="$T/$agent-state" LMUX_PANE_COMMAND="$T/sink.sh" \
+      "$BIN/lmux-apptest" "$phase" 2>/dev/null | filter || phase_failed $?
+  done
+}
+if [ "${1:-}" = "--agy" ] || [ "${1:-}" = "--codex" ]; then
+  run_agent_session_suite "${1#--}"
+  leftovers || status=1
+  history_unchanged || status=1
   windows_unseen || status=1
   exit $status
 fi
@@ -277,8 +314,214 @@ CLAUDE
 if [ "${1:-}" = "--session-hooks" ]; then
   run_session_hooks_suite
   leftovers || status=1
-  report_home_history "$HIST0"
+  history_unchanged || status=1
   windows_unseen || status=1
+  exit $status
+fi
+run_liquid_glass_telemetry_suite() {
+  mkdir -p "$T/liquid-glass-telemetry"
+  LMUX_STATE_DIR="$T/liquid-glass-telemetry" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass-telemetry 2>/dev/null | filter || status=1
+}
+run_statusline_suite() {
+  mkdir -p "$T/statusline"
+  LMUX_STATE_DIR="$T/statusline" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --statusline 2>/dev/null | filter || status=1
+}
+run_liquid_glass_suite() {
+  local swift_tokens="$APP_DIR/Sources/LmuxTokens"
+  local swift_ui="$APP_DIR/Sources/LmuxUI"
+  mkdir -p "$T/liquid-glass"
+  if PATH="/usr/bin:$PATH" xcrun swiftc -parse-as-library -o "$T/bin/liquid-glass-app-check" \
+      "$swift_tokens/Tokens.swift" "$swift_ui/PreviewTarget.swift" "$swift_ui/MarkdownHTML.swift" \
+      "$APP_DIR/scripts/liquid-glass-app-check.swift"; then
+    "$T/bin/liquid-glass-app-check" | filter || { echo "FAIL  [liquid-glass] liquid-glass-app-check.swift"; status=1; }
+  else
+    echo "FAIL  [liquid-glass] swiftc liquid-glass-app-check.swift failed"; status=1
+  fi
+  mkdir -p "$T/liquid-glass-workbench"
+  LMUX_STATE_DIR="$T/liquid-glass" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass 2>/dev/null | filter || phase_failed $?
+  LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass-workbench 2>/dev/null | filter || phase_failed $?
+  LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass-restore 2>/dev/null | filter || phase_failed $?
+  run_liquid_glass_telemetry_suite
+  run_statusline_suite
+}
+if [ "${1:-}" = "--liquid-glass-workbench" ]; then
+  mkdir -p "$T/liquid-glass-workbench"
+  LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass-workbench 2>/dev/null | filter || phase_failed $?
+  exit $status
+fi
+if [ "${1:-}" = "--liquid-glass-restore" ]; then
+  mkdir -p "$T/liquid-glass-workbench"
+  LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass-workbench 2>/dev/null | filter || phase_failed $?
+  LMUX_STATE_DIR="$T/liquid-glass-workbench" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --liquid-glass-restore 2>/dev/null | filter || phase_failed $?
+  exit $status
+fi
+if [ "${1:-}" = "--liquid-glass" ]; then
+  run_liquid_glass_suite
+  for arg in "$@"; do
+    if [ "$arg" = "--bell" ]; then
+      mkdir -p "$T/bell"
+      LMUX_STATE_DIR="$T/bell" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --bell 2>/dev/null | filter || status=1
+    fi
+  done
+  leftovers || status=1
+  history_unchanged || status=1
+  windows_unseen || status=1
+  exit $status
+fi
+if [ "${1:-}" = "--bell" ]; then
+  mkdir -p "$T/bell"
+  LMUX_STATE_DIR="$T/bell" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --bell 2>/dev/null | filter || status=1
+  leftovers || status=1
+  history_unchanged || status=1
+  windows_unseen || status=1
+  exit $status
+fi
+run_pane_tabs_suite() {
+  mkdir -p "$T/tabs"
+  for phase in --pane-tabs --pane-tabs-restore; do
+    LMUX_STATE_DIR="$T/tabs" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" $phase 2>/dev/null | filter || status=1
+  done
+}
+if [ "${1:-}" = "--pane-tabs" ]; then
+  run_pane_tabs_suite
+  for arg in "$@"; do
+    if [ "$arg" = "--preview" ]; then run_preview_suite; fi
+    if [ "$arg" = "--liquid-glass" ]; then run_liquid_glass_suite; fi
+  done
+  exit $status
+fi
+
+if [ "${1:-}" = "--liquid-glass-telemetry" ]; then
+  run_liquid_glass_telemetry_suite
+  exit $status
+fi
+if [ "${1:-}" = "--statusline" ]; then
+  run_statusline_suite
+  exit $status
+fi
+run_contrast_suite() {
+  mkdir -p "$T/contrast"
+  LMUX_STATE_DIR="$T/contrast" LMUX_CONTRAST_DIR="$APP_DIR/scripts/contrast" LMUX_PANE_COMMAND="$T/sink.sh" \
+    LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/contrast/lmux-config" \
+    "$BIN/lmux-apptest" --contrast 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--contrast" ]; then
+  run_contrast_suite
+  if [ "${2:-}" = "--liquid-glass" ]; then
+    run_liquid_glass_suite
+  fi
+  exit $status
+fi
+run_parity_suite() {
+  mkdir -p "$T/parity"
+  LMUX_STATE_DIR="$T/parity" LMUX_PANE_COMMAND="$T/sink.sh" \
+    LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/parity/lmux-config" \
+    "$BIN/lmux-apptest" --parity 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--parity" ]; then
+  run_parity_suite
+  exit $status
+fi
+run_compat_suite() {
+  mkdir -p "$T/compat"
+  LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_COMPAT_TERMINFO="$APP_DIR/../vendor/ghostty/zig-out/share/terminfo" \
+    LMUX_STATE_DIR="$T/compat" "$BIN/lmux-apptest" --compat 2>/dev/null \
+    | filter || phase_failed $?
+}
+if [ "${1:-}" = "--compat" ]; then
+  run_compat_suite
+  exit $status
+fi
+run_newuser_suite() {
+  mkdir -p "$T/newuser" "$T/xdg"
+  LMUX_STATE_DIR="$T/newuser" XDG_CONFIG_HOME="$T/xdg" "$BIN/lmux-apptest" --newuser 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--newuser" ]; then
+  run_newuser_suite
+  exit $status
+fi
+run_titlebar_suite() {
+  mkdir -p "$T/titlebar"
+  LMUX_STATE_DIR="$T/titlebar" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --titlebar 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--titlebar" ]; then
+  run_titlebar_suite
+  exit $status
+fi
+run_sidebar_suite() {
+  mkdir -p "$T/sidebar"
+  LMUX_STATE_DIR="$T/sidebar" "$BIN/lmux-apptest" --sidebar 2>/dev/null | filter || phase_failed $?
+}
+run_zoom_clear_reorder_suite() {
+  mkdir -p "$T/zoomclear"
+  LMUX_STATE_DIR="$T/zoomclear" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --zoom-clear-reorder 2>/dev/null | filter || phase_failed $?
+}
+if [ "${1:-}" = "--sidebar" ]; then
+  run_sidebar_suite
+  for arg in "$@"; do
+    if [ "$arg" = "--sidebar-tabs" ]; then run_sidebar_tabs_suite; fi
+    if [ "$arg" = "--liquid-glass" ]; then run_liquid_glass_suite; fi
+    if [ "$arg" = "--zoom-clear-reorder" ]; then run_zoom_clear_reorder_suite; fi
+  done
+  exit $status
+fi
+if [ "${1:-}" = "--zoom-clear-reorder" ]; then
+  run_zoom_clear_reorder_suite
+  exit $status
+fi
+run_inspector_ask_suite() {
+  mkdir -p "$T/inspector-ask"
+  LMUX_STATE_DIR="$T/inspector-ask" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+    "$BIN/lmux-apptest" --inspector-ask 2>/dev/null | filter || phase_failed $?
+}
+run_inspector_terminal_suite() {
+  local case_name state pane_command
+  if [ "$#" -eq 0 ]; then set -- reflow ownership directory launch workspace lifecycle collapse launch-focus preview last-tab window close-confirmation cmux; fi
+  for case_name in "$@"; do
+    state="$(mktemp -d "$T/inspector-terminal.XXXXXX")"
+    # Give the central fallback a predictable shell. The headless Inspector selects its shell independently.
+    echo 'command = /bin/sh' > "$state/lmux-config"
+    pane_command="$T/sink.sh"
+    if [ "$case_name" = last-tab ]; then pane_command=""; fi
+    LMUX_STATE_DIR="$state" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$pane_command" \
+      LMUX_CONFIG_FILE="$state/lmux-config" LMUX_TEST_INTEGRATED_SHELL="$T/shell/pane-shell" \
+      GHOSTTY_RESOURCES_DIR="$APP_DIR/../vendor/ghostty/zig-out/share/ghostty" \
+      "$BIN/lmux-apptest" --inspector-terminal "$case_name" 2>/dev/null | filter || phase_failed $?
+  done
+}
+run_session_command_dock_suite() {
+  local case_name state
+  if [ "$#" -eq 0 ]; then set -- smoke source-lifecycle source draft copy-fallback handoff-ui inspector-terminal documents-preview layout accessibility dock-focus canvas-material chrome-material; fi
+  for case_name in "$@"; do
+    state="$(mktemp -d "$T/session-command-dock.XXXXXX")"
+    echo 'command = /bin/sh' > "$state/lmux-config"
+    LMUX_STATE_DIR="$state" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" \
+      LMUX_CONFIG_FILE="$state/lmux-config" LMUX_TEST_INTEGRATED_SHELL="$T/shell/pane-shell" \
+      "$BIN/lmux-apptest" --session-command-dock "$case_name" 2>/dev/null | filter || phase_failed $?
+  done
+}
+if [ "${1:-}" = "--inspector-terminal" ]; then
+  run_inspector_terminal_suite "${@:2}"
+  windows_unseen || status=1
+  exit "$status"
+fi
+if [ "${1:-}" = "--session-command-dock" ]; then
+  run_session_command_dock_suite "${@:2}"
+  leftovers || status=1
+  history_unchanged || status=1
+  windows_unseen || status=1
+  exit "$status"
+fi
+if [ "${1:-}" = "--inspector-ask" ]; then
+  run_inspector_ask_suite
   exit $status
 fi
 LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" 2>/dev/null | filter || phase_failed $?
@@ -289,6 +532,7 @@ LMUX_STATE_DIR="$T/titlebar" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" 
 mkdir -p "$T/sidebar"
 LMUX_STATE_DIR="$T/sidebar" "$BIN/lmux-apptest" --sidebar 2>/dev/null | filter || phase_failed $?
 run_sidebar_tabs_suite
+run_liquid_glass_suite
 # Split zoom, manual Clear Status, and sidebar drag-to-reorder.
 mkdir -p "$T/zoomclear"
 LMUX_STATE_DIR="$T/zoomclear" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --zoom-clear-reorder 2>/dev/null | filter || phase_failed $?
@@ -324,18 +568,21 @@ LMUX_STATE_DIR="$T/extras" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --
 mkdir -p "$T/bell"
 LMUX_STATE_DIR="$T/bell" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --bell 2>/dev/null | filter || phase_failed $?
 # Esc / Ctrl+C stops Claude with no hook: the transcript's interrupt marker turns the row idle.
-mkdir -p "$T/escidle"
-LMUX_STATE_DIR="$T/escidle" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --esc-idle 2>/dev/null | filter || phase_failed $?
+run_esc_idle
 # Any agent's own status (OSC 7501 app=), lmux wait, lmux list --json.
 run_agents_suite
 # Codex CLI: a fake codex in a pane (real payloads, real lmux-hook), then the restore of that pane.
-mkdir -p "$T/codex-state"
-LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex 2>/dev/null | filter || phase_failed $?
-LMUX_STATE_DIR="$T/codex-state" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --codex-restore 2>/dev/null | filter || phase_failed $?
+run_agent_session_suite codex
+# Antigravity (agy CLI): safe resume, setup, runtime isolation, UI routing, and restore.
+run_agent_session_suite agy
 # Security: pane tokens on both sockets, external send off by default, typed commands, transcript
 # paths, the state dir, link labels, socket read caps.
 mkdir -p "$T/security"
 LMUX_STATE_DIR="$T/security" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --security 2>/dev/null | filter || phase_failed $?
+# Right Inspector native Ask panel, CLI/socket flow, context extraction, security refs, focus & shortcuts.
+run_inspector_ask_suite
+run_inspector_terminal_suite
+run_session_command_dock_suite
 # Contrast: Claude Code's real output (its dark and light themes) and ls / git / ANSI samples stay
 # readable in every theme pair, measured from the renderer's pixels (fixtures: scripts/contrast).
 mkdir -p "$T/contrast"
@@ -344,8 +591,7 @@ LMUX_STATE_DIR="$T/contrast" LMUX_CONTRAST_DIR="$APP_DIR/scripts/contrast" LMUX_
   LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_CONFIG_FILE="$T/contrast/lmux-config" \
   "$BIN/lmux-apptest" --contrast 2>/dev/null | filter || phase_failed $?
 # Ghostty parity: the scrollback's overlay scroller, link hover and ⌘-click (opening is captured).
-mkdir -p "$T/parity"
-LMUX_STATE_DIR="$T/parity" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --parity 2>/dev/null | filter || phase_failed $?
+run_parity_suite
 # 預覽 tab 與 ⌘-click 的開啟選單（beat: md-html-preview）。不讀使用者的 Ghostty 設定（⌘T 沿用目錄的檢查）。
 run_preview_suite
 # A new user's first days: the README's shortcut table on a real (isolated) zsh, a keybind in the
@@ -357,7 +603,7 @@ LMUX_STATE_DIR="$T/newuser" XDG_CONFIG_HOME="$T/xdg" "$BIN/lmux-apptest" --newus
 # Status vs pending work, drag + selection change): a real isolated zsh with a fake claude / codex
 # first on its PATH (the phase writes them), so a resumed session never starts a real agent.
 mkdir -p "$T/regress/state" "$T/regress/fakebin"
-( lmux_isolated_shell "$T/regress/shell"
+( lmux_isolated_shell "$T/regress/shell" "$HOME"
   echo "PATH='$T/regress/fakebin':\$PATH" >> "$T/regress/shell/zdot/.zshrc"
   LMUX_STATE_DIR="$T/regress/state" LMUX_QA_FAKEBIN="$T/regress/fakebin" \
     GHOSTTY_RESOURCES_DIR="$APP_DIR/../vendor/ghostty/zig-out/share/ghostty" \
@@ -435,12 +681,15 @@ else
 fi
 rm -f "$T/sink/race.pids"
 run_history_isolation
-if [ "${1:-}" = "--quick" ]; then leftovers || status=1; report_home_history "$HIST0"; windows_unseen || status=1; exit $status; fi
+if [ "${1:-}" = "--quick" ]; then leftovers || status=1; history_unchanged || status=1; windows_unseen || status=1; exit $status; fi
 rm -f "$T/sink/"*
-LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --restore 2>/dev/null | filter || phase_failed $?
+# The restore fixture seeds these keys through the hook, so strip any inherited copies.
+LMUX_PANE_COMMAND="$T/sink.sh" /usr/bin/env \
+  -u ANTHROPIC_CUSTOM_HEADERS -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR_X \
+  "$BIN/lmux-apptest" --restore 2>/dev/null | filter || phase_failed $?
 # A fresh process (no panes left over from the run above), so its memory is the app's.
 mkdir -p "$T/big"
-LMUX_STATE_DIR="$T/big" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --big 2>/dev/null | filter || phase_failed $?
+LMUX_STATE_DIR="$T/big" LMUX_IGNORE_GHOSTTY_CONFIG=1 LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --big 2>/dev/null | filter || phase_failed $?
 # Idle surfaces release their GPU memory and rebuild it on the next frame (scripts/ghostty.patch),
 # under output, resize, zoom, split / close, occlusion, an appearance change and 220 cycles.
 run_gpu_idle --gpu-idle
@@ -454,10 +703,8 @@ mkdir -p "$T/lat"
 LMUX_STATE_DIR="$T/lat" LMUX_PANE_COMMAND="$T/sink.sh" "$BIN/lmux-apptest" --latency 2>/dev/null | filter || phase_failed $?
 # Everyday terminal work off the happy path: real programs (python fixtures, vim, less, top) in the
 # isolated shell, wide text, huge output, storms, kitty keys, mouse, pastes, resizes, corrupted state files.
-mkdir -p "$T/compat"
 # vim / less / top need xterm-ghostty's terminfo (the test resources dir has themes only).
-LMUX_COMPAT_TERMINFO="$APP_DIR/../vendor/ghostty/zig-out/share/terminfo" LMUX_STATE_DIR="$T/compat" "$BIN/lmux-apptest" --compat 2>/dev/null \
-  | filter || phase_failed $?
+run_compat_suite
 # Terminal output across a relaunch: plain shell panes save it at quit, the next launch shows it
 # above the new prompt. Real isolated zsh with Ghostty's shell integration (knows "at a prompt").
 mkdir -p "$T/scrollback"
@@ -474,6 +721,6 @@ if [ "${1:-}" = "--screenshots" ]; then
   LMUX_STATE_DIR="$T/shots" "$BIN/lmux-apptest" --screenshots "${2:?dir}" 2>/dev/null | filter
 fi
 leftovers || status=1
-report_home_history "$HIST0"
+history_unchanged || status=1
 windows_unseen || status=1
 exit $status

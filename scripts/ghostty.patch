@@ -1,5 +1,5 @@
 diff --git a/include/ghostty.h b/include/ghostty.h
-index 9a12b9c..633b6ad 100644
+index 9a12b9c..e4b704f 100644
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
 @@ -914,6 +914,31 @@ typedef struct {
@@ -68,7 +68,16 @@ index 9a12b9c..633b6ad 100644
  GHOSTTY_API bool ghostty_app_needs_confirm_quit(ghostty_app_t);
  GHOSTTY_API bool ghostty_app_has_global_keybinds(ghostty_app_t);
  GHOSTTY_API void ghostty_app_set_color_scheme(ghostty_app_t, ghostty_color_scheme_e);
-@@ -1204,6 +1235,8 @@ GHOSTTY_API bool ghostty_surface_key_is_binding(ghostty_surface_t,
+@@ -1189,6 +1220,8 @@ GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
+ GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
+ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
++// lmux: bit 0 = swap chain, bit 1 = Metal command queue.
++GHOSTTY_API uint8_t ghostty_surface_gpu_resource_state(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
+ GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
+ GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
+@@ -1204,6 +1237,8 @@ GHOSTTY_API bool ghostty_surface_key_is_binding(ghostty_surface_t,
  GHOSTTY_API void ghostty_surface_text(ghostty_surface_t, const char*, uintptr_t);
  GHOSTTY_API void ghostty_surface_paste_text(ghostty_surface_t, const char*, uintptr_t);
  GHOSTTY_API void ghostty_surface_preedit(ghostty_surface_t, const char*, uintptr_t);
@@ -186,7 +195,7 @@ index 708898e..69776ac 100644
 +    }
 +};
 diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
-index 697f0a7..82958e9 100644
+index 697f0a7..28364ef 100644
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
 @@ -1122,7 +1122,12 @@ pub const Surface = struct {
@@ -219,7 +228,19 @@ index 697f0a7..82958e9 100644
      /// Returns true if the app has global keybinds.
      export fn ghostty_app_has_global_keybinds(v: *App) bool {
          return v.hasGlobalKeybinds();
-@@ -2138,6 +2152,17 @@ pub const CAPI = struct {
+@@ -2048,6 +2062,11 @@ pub const CAPI = struct {
+         surface.occlusionCallback(visible);
+     }
+ 
++    /// lmux: report the renderer-owned GPU resources used by the idle test.
++    export fn ghostty_surface_gpu_resource_state(surface: *Surface) u8 {
++        return surface.core_surface.renderer.gpuResourceState();
++    }
++
+     /// Filter the mods if necessary. This handles settings such as
+     /// `macos-option-as-alt`. The filtered mods should be used for
+     /// key translation but should NOT be sent back via the `_key`
+@@ -2138,6 +2157,17 @@ pub const CAPI = struct {
          surface.preeditCallback(if (len == 0) null else ptr[0..len]);
      }
  
@@ -410,7 +431,7 @@ index 1184221..ed8475a 100644
      /// along with any codepoint offset necessary to fit the preedit
      /// into the available space.
 diff --git a/src/renderer/Thread.zig b/src/renderer/Thread.zig
-index 19d43f5..142dc2b 100644
+index 19d43f5..d164de2 100644
 --- a/src/renderer/Thread.zig
 +++ b/src/renderer/Thread.zig
 @@ -19,6 +19,10 @@ const log = std.log.scoped(.renderer_thread);
@@ -424,44 +445,59 @@ index 19d43f5..142dc2b 100644
  /// Whether calls to `drawFrame` must be done from the app thread.
  ///
  /// The type used for sending messages to the IO thread. For now this is
-@@ -63,6 +67,10 @@ cursor_h: xev.Timer,
+@@ -63,6 +67,12 @@ cursor_h: xev.Timer,
  cursor_c: xev.Completion = .{},
  cursor_c_cancel: xev.Completion = .{},
  
 +/// lmux: the timer that releases GPU resources after drawing stops.
 +idle_h: xev.Timer,
 +idle_c: xev.Completion = .{},
++idle_rearm: xev.Async,
++idle_rearm_c: xev.Completion = .{},
 +
  /// Incremental scrollback compression scheduling.
  compression: Compression = undefined,
  
-@@ -144,6 +152,9 @@ pub fn init(
+@@ -144,6 +154,12 @@ pub fn init(
      var cursor_timer = try xev.Timer.init();
      errdefer cursor_timer.deinit();
  
 +    var idle_timer = try xev.Timer.init();
 +    errdefer idle_timer.deinit();
 +
++    var idle_rearm = try xev.Async.init();
++    errdefer idle_rearm.deinit();
++
      // The mailbox for messaging this thread
      var mailbox = try Mailbox.create(alloc);
      errdefer mailbox.destroy(alloc);
-@@ -157,6 +168,7 @@ pub fn init(
+@@ -157,6 +173,8 @@ pub fn init(
          .render_h = render_h,
          .draw_now = draw_now,
          .cursor_h = cursor_timer,
 +        .idle_h = idle_timer,
++        .idle_rearm = idle_rearm,
          .surface = surface,
          .renderer = renderer_impl,
          .state = state,
-@@ -180,6 +192,7 @@ pub fn deinit(self: *Thread) void {
+@@ -180,6 +198,8 @@ pub fn deinit(self: *Thread) void {
      self.render_h.deinit();
      self.draw_now.deinit();
      self.cursor_h.deinit();
 +    self.idle_h.deinit();
++    self.idle_rearm.deinit();
      if (comptime terminalpkg.compression_enabled)
          self.compression.deinit();
      self.loop.deinit();
-@@ -469,6 +482,42 @@ fn drawFrame(self: *Thread, now: bool) void {
+@@ -232,6 +252,7 @@ fn threadMain_(self: *Thread) !void {
+     self.wakeup.wait(&self.loop, &self.wakeup_c, Thread, self, wakeupCallback);
+     self.stop.wait(&self.loop, &self.stop_c, Thread, self, stopCallback);
+     self.draw_now.wait(&self.loop, &self.draw_now_c, Thread, self, drawNowCallback);
++    self.idle_rearm.wait(&self.loop, &self.idle_rearm_c, Thread, self, idleRearmCallback);
+ 
+     // Send an initial wakeup message so that we render right away.
+     try self.wakeup.notify();
+@@ -469,6 +490,54 @@ fn drawFrame(self: *Thread, now: bool) void {
  
      self.renderer.drawFrame(false) catch |err|
          log.warn("error drawing err={}", .{err});
@@ -469,9 +505,7 @@ index 19d43f5..142dc2b 100644
 +    self.armIdleTimer();
 +}
 +
-+/// lmux: one idle timer per burst of drawing, not one per frame. Also armed
-+/// after every wakeup: a sync draw on the main thread (layer display, resize)
-+/// doesn't come through here.
++/// lmux: one idle timer per burst of drawing, not one per frame.
 +fn armIdleTimer(self: *Thread) void {
 +    if (self.idle_c.state() != .active) self.idle_h.run(
 +        &self.loop,
@@ -481,6 +515,20 @@ index 19d43f5..142dc2b 100644
 +        self,
 +        idleGpuCallback,
 +    );
++}
++
++fn idleRearmCallback(
++    self_: ?*Thread,
++    _: *xev.Loop,
++    _: *xev.Completion,
++    r: xev.Async.WaitError!void,
++) xev.CallbackAction {
++    _ = r catch |err| {
++        log.err("error rearming idle GPU timer err={}", .{err});
++        return .rearm;
++    };
++    self_.?.armIdleTimer();
++    return .rearm;
 +}
 +
 +fn idleGpuCallback(
@@ -504,7 +552,7 @@ index 19d43f5..142dc2b 100644
  }
  
  fn wakeupCallback(
-@@ -496,6 +545,8 @@ fn wakeupCallback(
+@@ -496,6 +565,8 @@ fn wakeupCallback(
      // it here covers output, resize, and viewport scrolling uniformly.
      t.compression.wake(t);
  
@@ -514,10 +562,19 @@ index 19d43f5..142dc2b 100644
      // a configuration to introduce a delay to coalesce renders, we can
      // use this.
 diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
-index df70aa3..f7a469e 100644
+index df70aa3..8fdb71a 100644
 --- a/src/renderer/generic.zig
 +++ b/src/renderer/generic.zig
-@@ -191,6 +191,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -114,6 +114,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         /// This mutex must be held whenever any state used in `drawFrame` is
+         /// being modified, and also when it's being accessed in `drawFrame`.
+         draw_mutex: std.Io.Mutex = .init,
++        // lmux: guarded by draw_mutex and cleared before the render thread is destroyed.
++        idle_rearm: ?*xev.Async = null,
+ 
+         /// The configuration we need derived from the main config.
+         config: DerivedConfig,
+@@ -191,6 +193,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
          /// Custom shader uniform values.
          custom_shader_uniforms: shadertoy.Uniforms,
  
@@ -533,7 +590,7 @@ index df70aa3..f7a469e 100644
          /// Timestamp we rendered out first frame.
          ///
          /// This is used when updating custom shader uniforms.
-@@ -459,6 +468,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -459,6 +470,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
  
              pub fn deinit(self: *FrameState) void {
                  self.target.deinit();
@@ -545,7 +602,29 @@ index df70aa3..f7a469e 100644
                  self.uniforms.deinit();
                  self.cells.deinit();
                  self.cells_bg.deinit();
-@@ -1225,6 +1239,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -944,6 +960,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+ 
+         /// Called by renderer.Thread when it starts the main loop.
+         pub fn loopEnter(self: *Self, thr: *renderer.Thread) !void {
++            self.draw_mutex.lockUncancelable(global.io());
++            self.idle_rearm = &thr.idle_rearm;
++            self.draw_mutex.unlock(global.io());
++
+             // If our API has to do things on loop enter, let it.
+             if (@hasDecl(GraphicsAPI, "loopEnter")) {
+                 self.api.loopEnter();
+@@ -957,6 +977,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+ 
+         /// Called by renderer.Thread when it exits the main loop.
+         pub fn loopExit(self: *Self) void {
++            self.draw_mutex.lockUncancelable(global.io());
++            self.idle_rearm = null;
++            self.draw_mutex.unlock(global.io());
++
+             // If our API has to do things on loop exit, let it.
+             if (@hasDecl(GraphicsAPI, "loopExit")) {
+                 self.api.loopExit();
+@@ -1225,6 +1249,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              if (!visible) {
                  self.draw_mutex.lockUncancelable(global.io());
                  defer self.draw_mutex.unlock(global.io());
@@ -559,7 +638,7 @@ index df70aa3..f7a469e 100644
                  self.releaseGpuResources();
              }
          }
-@@ -1242,6 +1263,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1242,6 +1273,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
          /// Caller must lock the draw mutex before calling this function.
          /// Resources that are already released are skipped.
          pub fn releaseGpuResources(self: *Self) void {
@@ -567,10 +646,19 @@ index df70aa3..f7a469e 100644
              if (self.swap_chain) |*sc| {
                  // Waits for any in-flight frames to complete, then
                  // frees all GPU resources.
-@@ -1255,6 +1277,66 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1255,6 +1287,75 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              }
          }
  
++        /// lmux: snapshot both resource handles while holding the renderer lock.
++        pub fn gpuResourceState(self: *Self) u8 {
++            if (comptime !@hasDecl(GraphicsAPI, "releaseIdle")) return 0;
++            self.draw_mutex.lockUncancelable(global.io());
++            defer self.draw_mutex.unlock(global.io());
++            return (@as(u8, @intFromBool(self.swap_chain != null)) |
++                (@as(u8, @intFromBool(self.api.queue != null)) << 1));
++        }
++
 +        /// lmux: once nothing has been drawn for `idle_ms`, release the swap
 +        /// chain (the layer keeps showing the last frame, which it retains) and
 +        /// the graphics API's per-surface objects (Metal: the command queue, see
@@ -634,7 +722,21 @@ index df70aa3..f7a469e 100644
          /// Create the display link if needed, then ask it to match the
          /// current surface state: bound to `display_id` if one is given,
          /// and running only while the surface is visible and has
-@@ -1779,6 +1861,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1724,6 +1825,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             const sync_display_link = locked: {
+                 self.draw_mutex.lockUncancelable(global.io());
+                 defer self.draw_mutex.unlock(global.io());
++                // Both the CALayer and the embedded Surface API draw here.
++                // A synchronous rebuild can occur after the idle timer stopped.
++                const needs_idle_rearm = sync and self.swap_chain == null;
++                defer if (needs_idle_rearm and self.swap_chain != null) {
++                    if (self.idle_rearm) |signal| signal.notify() catch |err|
++                        log.warn("error notifying idle GPU timer err={}", .{err});
++                };
+                 break :locked try self.drawFrameLocked(sync);
+             };
+ 
+@@ -1779,6 +1887,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                          self.api,
                          self.has_custom_shaders,
                      );
@@ -642,7 +744,7 @@ index df70aa3..f7a469e 100644
                      break :rebuild .{ &self.swap_chain.?, true };
                  };
  
-@@ -1807,6 +1890,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1807,6 +1916,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              }
              self.cells_rebuilt = false;
              self.images_rebuilt = false;
@@ -650,7 +752,7 @@ index df70aa3..f7a469e 100644
  
              // Wait for a frame to be available.
              const frame = swap_chain.nextFrame();
-@@ -2780,7 +2864,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -2780,7 +2890,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                  };
  
                  // If we have preedit text, we don't setup a cursor

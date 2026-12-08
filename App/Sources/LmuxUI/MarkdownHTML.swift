@@ -16,8 +16,8 @@ enum MarkdownHTML {
     }
 
     /// 整頁：`<head>` 放樣式表，`<body>` 放轉好的 Markdown。
-    static func page(_ markdown: String, title: String) -> String {
-        shellPage(title: title, bodyHTML: body(markdown))
+    static func page(_ markdown: String, title: String, mermaidImage: ((String) -> URL?)? = nil) -> String {
+        shellPage(title: title, bodyHTML: body(markdown, mermaidImage: mermaidImage))
     }
 
     /// 純文字檔的整頁（beat: plain-text-preview.feature）：內容全部跳脫，放進等寬字型、會自動換行的 `<pre>`。
@@ -50,7 +50,7 @@ enum MarkdownHTML {
     static let textCSP = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
 
     /// 轉好的 Markdown（HTML 片段）。
-    static func body(_ markdown: String) -> String {
+    static func body(_ markdown: String, mermaidImage: ((String) -> URL?)? = nil) -> String {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible)
@@ -59,6 +59,15 @@ enum MarkdownHTML {
             return "<pre><code>\(escape(markdown))</code></pre>"
         }
         var r = Renderer()
+        if let mermaidImage {
+            r.mermaidImage = { source in
+                var restored = source
+                for (index, image) in linkedImages.enumerated() {
+                    restored = restored.replacingOccurrences(of: linkedImageToken(index), with: image.raw)
+                }
+                return mermaidImage(restored)
+            }
+        }
         for run in doc.runs {
             let text = String(doc[run.range].characters)
             r.add(text: text, blocks: Array((run.presentationIntent?.components ?? []).reversed()),
@@ -237,6 +246,8 @@ enum MarkdownHTML {
     /// 不在的區塊就關掉，新的區塊就打開。
     private struct Renderer {
         var out = ""
+        var mermaidImage: ((String) -> URL?)?
+        private var mermaidSource: String?
         /// 開著的區塊（由外到內）與關掉它要寫的標籤。
         var open: [(intent: PresentationIntent.IntentType, close: String)] = []
         /// 目前表格的欄位，與這一列下一格的欄號。
@@ -262,6 +273,10 @@ enum MarkdownHTML {
                 out += "<p>" + MarkdownHTML.escape(text) + "</p>"
                 return
             }
+            if mermaidSource != nil {
+                mermaidSource?.append(text)
+                return
+            }
             if headingLevel != nil { headingPlain += MarkdownHTML.removingLinkedImageTokens(text) }
             let inCode = blocks.contains { if case .codeBlock = $0.kind { return true }; return false }
             out += inCode ? MarkdownHTML.escape(text) : Self.inlineHTML(text, inline, link: link, image: image)
@@ -271,6 +286,17 @@ enum MarkdownHTML {
 
         private mutating func closeLast() {
             let last = open.removeLast()
+            if case .codeBlock = last.intent.kind, let source = mermaidSource {
+                mermaidSource = nil
+                let image = mermaidImage?(source)
+                if let image {
+                    out += #"<figure><img loading="lazy" src=""# + MarkdownHTML.escape(image.absoluteString)
+                        + #"" alt="Mermaid 圖表"><details><summary>Mermaid 語法</summary>"#
+                }
+                out += #"<pre><code class="language-mermaid">"# + MarkdownHTML.escape(source) + "</code></pre>"
+                if image != nil { out += "</details></figure>" }
+                return
+            }
             if case .header = last.intent.kind, let level = headingLevel, var before = headingSavedOut {
                 headingSavedOut = nil  // 先放掉另一份參考，下面的附加才能就地進行（否則每個標題都複製整份 HTML）
                 let idAttr = nextHeadingID(for: headingPlain).map { " id=\"\(MarkdownHTML.escape($0))\"" } ?? ""
@@ -341,6 +367,11 @@ enum MarkdownHTML {
             case .unorderedList: out += "<ul>"; open.append((b, "</ul>"))
             case .listItem: out += "<li>"; open.append((b, "</li>"))
             case .codeBlock(let lang):
+                if lang?.lowercased() == "mermaid", mermaidImage != nil {
+                    mermaidSource = ""
+                    open.append((b, ""))
+                    return
+                }
                 let cls = lang.map { " class=\"language-\(MarkdownHTML.escape($0))\"" } ?? ""
                 out += "<pre><code\(cls)>"; open.append((b, "</code></pre>"))
             case .blockQuote: out += "<blockquote>"; open.append((b, "</blockquote>"))
@@ -389,19 +420,22 @@ enum MarkdownHTML {
         }
     }
 
-    /// 樣式表：淺色與深色兩組顏色，跟著 `prefers-color-scheme` 切換（WKWebView 跟著 lmux 的外觀設定）。
+    /// 樣式表：淺色與深色兩組顏色與 Liquid Glass 卡片表面，跟著 `prefers-color-scheme` 切換（WKWebView 跟著 lmux 的外觀設定），
+    /// 並在系統開啟 `prefers-reduced-transparency` 或 `prefers-reduced-motion` 時自動降級。
     static let css = """
-    :root{--bg:#ffffff;--fg:#24292f;--muted:#57606a;--border:#d0d7de;--code-bg:#f6f8fa;--link:#0969da;--note:#0969da;--tip:#1a7f37;--important:#8250df;--warning:#9a6700;--caution:#cf222e}
-    @media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;--border:#30363d;--code-bg:#161b22;--link:#4493f8;--note:#4493f8;--tip:#3fb950;--important:#ab7df8;--warning:#d29922;--caution:#f85149}}
+    :root{--bg:#ffffff;--fg:#24292f;--muted:#57606a;--border:#d0d7de;--code-bg:#f6f8fa;--glass-surface:rgba(246,248,250,0.78);--glass-border:rgba(36,41,47,0.10);--glass-highlight:rgba(255,255,255,0.82);--glass-shadow:0 4px 14px rgba(15,23,42,0.04);--link:#0969da;--note:#0969da;--tip:#1a7f37;--important:#8250df;--warning:#9a6700;--caution:#cf222e}
+    @media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;--border:#30363d;--code-bg:#161b22;--glass-surface:rgba(22,27,34,0.78);--glass-border:rgba(255,255,255,0.10);--glass-highlight:rgba(255,255,255,0.12);--glass-shadow:0 8px 22px rgba(0,0,0,0.28);--link:#4493f8;--note:#4493f8;--tip:#3fb950;--important:#ab7df8;--warning:#d29922;--caution:#f85149}}
+    @media (prefers-reduced-transparency: reduce){:root{--glass-surface:#f6f8fa;--glass-highlight:transparent;--glass-shadow:none}@media (prefers-color-scheme: dark){:root{--glass-surface:#161b22;--glass-highlight:transparent;--glass-shadow:none}}}
+    @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:0.01ms !important;transition-duration:0.01ms !important}}
     html{background:var(--bg);color:var(--fg)}body{margin:0;font:15px/1.6 -apple-system,"PingFang TC",sans-serif}article{max-width:880px;margin:0 auto;padding:24px 32px}
     a{color:var(--link)}h1,h2{border-bottom:1px solid var(--border);padding-bottom:.3em}
     code{font:13px ui-monospace,Menlo,monospace;background:var(--code-bg);padding:.1em .3em;border-radius:4px}
-    pre{background:var(--code-bg);padding:12px 16px;border-radius:6px;overflow:auto}pre code{padding:0;background:none}
-    blockquote{margin:0 0 1em;padding:0 1em;color:var(--muted);border-left:4px solid var(--border)}
+    pre{background:var(--glass-surface);padding:12px 16px;border-radius:8px;border:1px solid var(--glass-border);box-shadow:inset 0 1px 0 var(--glass-highlight),var(--glass-shadow);overflow:auto}pre code{padding:0;background:none}
+    blockquote{margin:0 0 1em;padding:8px 1em;color:var(--muted);background:var(--glass-surface);border:1px solid var(--glass-border);border-left:4px solid var(--border);border-radius:8px;box-shadow:inset 0 1px 0 var(--glass-highlight)}
     .callout{color:var(--fg);border-left-color:var(--note)}.callout-title{font-weight:600;color:var(--note)}
     .callout-tip{border-left-color:var(--tip)}.callout-tip .callout-title{color:var(--tip)}.callout-important{border-left-color:var(--important)}.callout-important .callout-title{color:var(--important)}
     .callout-warning{border-left-color:var(--warning)}.callout-warning .callout-title{color:var(--warning)}.callout-caution{border-left-color:var(--caution)}.callout-caution .callout-title{color:var(--caution)}
     pre.plain{white-space:pre-wrap;overflow-wrap:anywhere;overflow:visible}pre.plain code{white-space:inherit}
-    table{border-collapse:collapse;margin:0 0 1em}th,td{border:1px solid var(--border);padding:6px 13px}img{max-width:100%}li>p{margin:0}hr{border:0;border-top:1px solid var(--border)}
+    table{border-collapse:separate;border-spacing:0;margin:0 0 1em;background:var(--glass-surface);border:1px solid var(--glass-border);border-radius:8px;box-shadow:inset 0 1px 0 var(--glass-highlight);overflow:hidden}th,td{border-bottom:1px solid var(--border);border-right:1px solid var(--border);padding:6px 13px}th{background:var(--code-bg);font-weight:600}tr:last-child td{border-bottom:0}th:last-child,td:last-child{border-right:0}img{max-width:100%}li>p{margin:0}hr{border:0;border-top:1px solid var(--border)}
     """
 }
