@@ -5,14 +5,15 @@
   </picture>
 </p>
 
-<h3 align="center">light mux.</h3>
+<h3 align="center">lmux-pittari — light mux, genau richtig.</h3>
 
 <p align="center">
-  Ein leichtes, natives macOS-Terminal, in dem man den ganzen Tag mit Claude Code und Codex arbeitet.
+  Ein leichtes, natives macOS-Terminal, in dem man den ganzen Tag mit Claude Code und Codex arbeitet.<br>
+  <em>pittari</em> (ぴったり, japanisch für „genau richtig“) — ein Fork von <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> mit genau den richtigen Funktionen, nicht mehr und nicht weniger.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
       <img src="assets/download-macos.svg" alt="App für macOS herunterladen" width="146" height="60">
@@ -27,12 +28,12 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-2E3440?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/built%20on-libghostty-5E81AC" alt="built on libghostty">
-  <a href="https://github.com/sooftware/lmux/releases/latest"><img src="https://img.shields.io/github/v/release/sooftware/lmux?label=release&color=88C0D0" alt="latest release"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest"><img src="https://img.shields.io/github/v/release/jamisliao/lmux-pittari?label=release&color=88C0D0" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-A3BE8C" alt="MIT">
 </p>
 
 <p align="center">
-  <code>brew install --cask sooftware/tap/lmux</code> · macOS 14+, Apple Silicon
+  macOS 14+, Apple Silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
 <p align="center">
@@ -81,16 +82,16 @@ Dazu kommen Tabs in jedem Pane, Session-Titel aus Claude Code, 26 Themes und Kop
 
 ### Download
 
-<a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
     <img src="assets/download-macos.svg" alt="App für macOS herunterladen" width="146" height="60">
   </picture>
 </a>
 
-Öffne die .dmg und zieh lmux.app in den Programme-Ordner. Das ZIP und ältere Versionen gibt's unter [GitHub Releases](https://github.com/sooftware/lmux/releases).
+Öffne die .dmg und zieh lmux.app in den Programme-Ordner. Das ZIP und ältere Versionen gibt's unter [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases).
 
-### Homebrew
+### Homebrew (Upstream-lmux)
 
 ```sh
 brew install --cask sooftware/tap/lmux
@@ -197,13 +198,14 @@ Weitere Fragen: [FAQ](https://lmux.dev/docs/faq/)
 
 ## Danksagungen
 
+- [lmux](https://github.com/sooftware/lmux) von [@sooftware](https://github.com/sooftware), das ursprüngliche Projekt, auf dem dieser Fork aufbaut
 - [Ghostty](https://github.com/ghostty-org/ghostty) und libghostty, für die eigentliche Knochenarbeit
 - [cmux](https://github.com/manaflow-ai/cmux), für die Idee und das Layout, das lmux übernommen hat
 
 
 <p align="center">
   Falls du mit lmux schon mal einen Prompt zurückgeholt hast, der im falschen Pane gelandet war, hilft ein Stern anderen, das Projekt zu finden.<br><br>
-  <a href="https://github.com/sooftware/lmux"><img src="https://img.shields.io/github/stars/sooftware/lmux?style=social" alt="lmux auf GitHub einen Stern geben"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="lmux auf GitHub einen Stern geben"></a>
 </p>
 
 <sub>MIT. lmux steht in keiner Verbindung zu cmux, Ghostty, Anthropic oder OpenAI; ihre Namen werden nur genannt, um zu beschreiben, womit lmux zusammenarbeitet. Lizenzen von Drittanbietern stehen in <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a> und liegen auch in lmux.app bei.</sub>

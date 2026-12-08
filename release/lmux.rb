@@ -2,10 +2,10 @@ cask "lmux" do
   version "0.0.1" # filled in by release/update-cask.sh
   sha256 "0000000000000000000000000000000000000000000000000000000000000000" # filled in by release/update-cask.sh
 
-  url "https://github.com/sooftware/lmux/releases/download/v#{version}/lmux-#{version}-arm64.zip"
-  name "lmux"
-  desc "Lightweight terminal with workspaces and Claude Code/Codex agent status"
-  homepage "https://lmux.dev/"
+  url "https://github.com/jamisliao/lmux-pittari/releases/download/v#{version}/lmux-#{version}-arm64.zip"
+  name "lmux-pittari"
+  desc "Lightweight terminal with workspaces and Claude Code/Codex agent status (fork of lmux)"
+  homepage "https://github.com/jamisliao/lmux-pittari"
 
   depends_on macos: ">= :sonoma"
   depends_on arch: :arm64

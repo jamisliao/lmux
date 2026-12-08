@@ -51,7 +51,7 @@ done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/release/out/lmux-public}"
-PUBLIC_REPO="sooftware/lmux"
+PUBLIC_REPO="jamisliao/lmux-pittari"
 AUTHOR_NAME="sooftware"
 AUTHOR_EMAIL="sh951011@gmail.com"
 SHORT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"

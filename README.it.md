@@ -5,14 +5,15 @@
   </picture>
 </p>
 
-<h3 align="center">light mux.</h3>
+<h3 align="center">lmux-pittari — light mux, esattamente ciò che serve.</h3>
 
 <p align="center">
-  Un terminale per macOS nativo e leggero, per chi passa le giornate dentro Claude Code e Codex.
+  Un terminale per macOS nativo e leggero, per chi passa le giornate dentro Claude Code e Codex.<br>
+  <em>pittari</em> (ぴったり, «giusto su misura» in giapponese) — un fork di <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> con esattamente le funzionalità giuste, né una di più né una di meno.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
       <img src="assets/download-macos.svg" alt="Scarica l'app per macOS" width="146" height="60">
@@ -27,12 +28,12 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-2E3440?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/built%20on-libghostty-5E81AC" alt="built on libghostty">
-  <a href="https://github.com/sooftware/lmux/releases/latest"><img src="https://img.shields.io/github/v/release/sooftware/lmux?label=release&color=88C0D0" alt="latest release"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest"><img src="https://img.shields.io/github/v/release/jamisliao/lmux-pittari?label=release&color=88C0D0" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-A3BE8C" alt="MIT">
 </p>
 
 <p align="center">
-  <code>brew install --cask sooftware/tap/lmux</code> · macOS 14+, Apple silicon
+  macOS 14+, Apple silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
 <p align="center">
@@ -81,16 +82,16 @@ C'è anche altro: le tab in ogni pannello, i titoli delle sessioni presi da Clau
 
 ### Download
 
-<a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
     <img src="assets/download-macos.svg" alt="Scarica l'app per macOS" width="146" height="60">
   </picture>
 </a>
 
-Apri il .dmg e trascina lmux.app in Applicazioni. Lo zip e le versioni precedenti sono su [GitHub Releases](https://github.com/sooftware/lmux/releases).
+Apri il .dmg e trascina lmux.app in Applicazioni. Lo zip e le versioni precedenti sono su [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases).
 
-### Homebrew
+### Homebrew (lmux originale)
 
 ```sh
 brew install --cask sooftware/tap/lmux
@@ -197,13 +198,14 @@ Altre domande? Leggi le [FAQ](https://lmux.dev/docs/faq/).
 
 ## Ringraziamenti
 
+- [lmux](https://github.com/sooftware/lmux) di [@sooftware](https://github.com/sooftware), il progetto originale da cui nasce questo fork
 - [Ghostty](https://github.com/ghostty-org/ghostty) e libghostty, per aver fatto la parte difficile
 - [cmux](https://github.com/manaflow-ai/cmux), per l'idea e il layout che lmux gli ha preso in prestito
 
 
 <p align="center">
   Se ti è mai capitato di annullare con lmux un prompt finito nel pannello sbagliato, una stella aiuta altre persone a scoprire il progetto.<br><br>
-  <a href="https://github.com/sooftware/lmux"><img src="https://img.shields.io/github/stars/sooftware/lmux?style=social" alt="Metti una stella a lmux su GitHub"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="Metti una stella a lmux su GitHub"></a>
 </p>
 
 <sub>MIT. Non affiliato a cmux, Ghostty, Anthropic o OpenAI; i loro nomi sono usati solo per descrivere con cosa funziona lmux. Le licenze di terze parti sono in <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>, incluse anche dentro lmux.app.</sub>

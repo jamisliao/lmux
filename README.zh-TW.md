@@ -1,209 +1,240 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="lmux" width="240">
+    <img src="assets/logo.svg" alt="lmux-pittari" width="240">
   </picture>
 </p>
 
-<h3 align="center">light mux.</h3>
+<h3 align="center">lmux-pittari — light mux, just right.</h3>
 
 <p align="center">
-  輕巧的原生 macOS 終端機，讓你整天泡在 Claude Code 和 Codex 裡。
+  專為整天使用 Claude Code、Codex 與 Antigravity (<code>agy</code>) 打造的輕量原生 macOS 三欄終端工作台。<br>
+  保留 <strong>lmux</strong> 之名，向原作者 <a href="https://github.com/sooftware">@sooftware</a> 與 <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> 致敬；<br>
+  <em>pittari</em>（ぴったり，日文「剛剛好」）—— 在極致輕量的核心上，只留下日常多 Agent 開發真正需要的功能，不多也不少。
 </p>
 
 <p align="center">
-  <a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
-      <img src="assets/download-macos.svg" alt="下載 macOS 版 App" width="146" height="60">
+      <img src="assets/download-macos.svg" alt="Download app for macOS" width="146" height="60">
     </picture>
   </a>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> | <a href="README.ko.md">한국어</a> | <a href="README.zh-CN.md">简体中文</a> | 繁體中文 | <a href="README.ja.md">日本語</a> | <a href="README.es.md">Español</a> | <a href="README.de.md">Deutsch</a> | <a href="README.fr.md">Français</a> | <a href="README.it.md">Italiano</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.ru.md">Русский</a> | <a href="README.tr.md">Türkçe</a> | <a href="README.vi.md">Tiếng Việt</a>
+  <a href="README.md">English</a> | 繁體中文 | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-2E3440?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/built%20on-libghostty-5E81AC" alt="built on libghostty">
-  <a href="https://github.com/sooftware/lmux/releases/latest"><img src="https://img.shields.io/github/v/release/sooftware/lmux?label=release&color=88C0D0" alt="latest release"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest"><img src="https://img.shields.io/github/v/release/jamisliao/lmux-pittari?label=release&color=88C0D0" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-A3BE8C" alt="MIT">
 </p>
 
 <p align="center">
-  <code>brew install --cask sooftware/tap/lmux</code> · macOS 14+, Apple silicon
+  macOS 14+, Apple Silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hero/hero-dark.webp">
-    <img src="assets/hero/hero-light.webp" alt="lmux：側邊欄有五個工作區，各自處在不同狀態（執行中、完成、需要輸入、失敗、等你處理）；在分割畫面裡輸入 prompt，Claude Code 和 Codex 左右並排在跑" width="900">
-  </picture>
-</p>
+<!-- TODO: 替換為 lmux-pittari 實機主視覺截圖（淺色 High-Key Crystal / 深色 Obsidian Midnight），展示三欄 Liquid Glass 工作台、左側分頁樹與通知列、中央終端機＋底部玻璃膠囊與 Agent HUD、右側 Inspector -->
 
 ---
 
-最近用終端機工作的時候，腦中突然冒出一個念頭。
+## 為什麼做 lmux-pittari？
 
-*終端機什麼時候變得這麼重了？真的有必要這麼重嗎？*
+市面上許多終端機越做越重，塞進了內建瀏覽器、SSH 工作區與上百個設定項；但當你每天同時開著好幾個 AI Agent 工作時，真正需要的其實很明確：
 
-現在的終端機 app 動不動就內建瀏覽器、SSH 工作區，連 PR 徽章都有。功能這麼多，會變重也很正常。AI 讓我的工作方式變了很多，但對我來說，終端機就只是一個讓文字一來一往的畫面。我個人不會在裡面開瀏覽器，也不用 SSH 工作區。設定我也很少動，幾乎都用預設。真要說哪裡不一樣，就是以前我只開一個終端機，現在則是同時開很多個 session，跟好幾個 AI agent 邊聊邊做事。可是 app 卻為了那些我根本用不到的功能越變越重，讓人心煩的小事也越積越多。所以我做了 **lmux**：把用不到的功能拿掉，只留下真正需要的，再補上幾個我一直想要的東西。
+- **低耗電、不卡頓**，開十幾個工作區也能安靜待命。
+- **一眼看懂每個 Agent 的狀態、子 Agent 進度與配額重置倒數**，不用來回切換或外掛一堆腳本。
+- **順手檢視 Agent 寫出的文件與 Git Diff**，需要副終端機時隨開隨收、不擠壓中央寬度。
+- **把指令交接與檔案開啟做得安全又順手**，同時絕不干擾你在外部終端機跑的工具。
 
-## 特色
+[sooftware/lmux](https://github.com/sooftware/lmux) 已經打下了非常漂亮的原生 Swift + libghostty 輕量基礎。本專案刻意保留 **lmux** 的名稱（以及 `lmux.app` / `lmux` CLI）以向原作者 [@sooftware](https://github.com/sooftware) 致敬；加上 **pittari（ぴったり）**，代表在守住輕量原則的前提下，補齊日常多 Agent 開發的關鍵體驗——一切剛剛好。
 
-- **輕。**<br>
-  整個 app 25 MB，不管開一個工作區還是二十個，閒置 CPU 都接近 0%。用原生 Swift 寫，底層是 libghostty（僅於主動開啟 `.md` / `.html` 預覽分頁時使用 macOS `WKWebView`；開啟選單跳出時會先啟動一個備用的 WebKit 程序，不載入頁面也不連網），沒有 Electron，設定也只有十個左右。
+---
 
-- **關掉、更新、重開機，全部都會回來。**<br>
-  工作區、分割畫面、資料夾都會原樣還原，每個 Claude Code 或 Codex session 也會從上次停下的地方繼續。上禮拜關掉的？在 History（`⇧⌘H`）找到就能叫回來。
+## lmux-pittari 的核心亮點
 
-- **一眼看出哪個 agent 在等你。**<br>
-  狀態直接來自 Claude Code 的 hooks 和 Codex 本身，分成執行中、需要你、完成、失敗。窗格外框會亮一圈、側邊欄那一列會出現徽章，每個事件只通知一次；按 `⇧⌘J` 就跳到在等你的那個。其他 agent 只要輸出一個 escape sequence 也能接進來。lmux 不會把 `claude` 或 `codex` 包一層，只在旁邊聽。
+### 1. 右側 Inspector 側邊欄（`⌥⌘B` 隨時開合）
 
-- **把 prompt 收回來。**<br>
-  Enter 按下去才看到送進了哪個窗格，心裡只有一句：「靠北。」這時把滑鼠移到那一輪對話上按 `×`，Claude 就會倒回送出之前，不用重開，就當沒發生過。按 `✎` 也一樣會倒回，只是會把 prompt 放回輸入框，讓你改好再送。（僅限 Claude Code。）
+把檢視、預覽、提問與伴隨終端機整合在右側面板；需要時展開，不需要時一鍵收合，立刻把完整寬度還給中央終端機：
 
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/gifs/forget-x-dark.webp">
-    <img src="assets/gifs/forget-x-light.webp" alt="在送錯的 prompt 上按 ×，prompt 和 Claude 的回覆一起消失" width="700">
-  </picture>
+- **Inspector 終端機（Sidebar Terminal）**<br>
+  每個 workspace 都可在右側開啟一個獨立的伴隨終端機（預設從中央終端機的工作目錄啟動）。比起左右分割導致中央長路徑折行，收合右側欄後中央立刻恢復寬度，重新展開即可無縫接續原本的 shell 與收合期間的輸出；關閉時若偵測到前景仍有執行中的任務，會跳出確認避免誤關。
 
-- **把 cmux 的設定帶過來。**<br>
-  主題、字型、快捷鍵，連開著的工作區和分割畫面，點一下就全部搬過來，裡面的 Claude 和 Codex session 也會接著跑。就跟換新瀏覽器時從 Chrome 匯入書籤一樣。後悔了就按 Undo Import，全部還原。
+- **雙軌檔案即時預覽（Markdown / Mermaid / HTML / 純文字）**<br>
+  在終端機中對可預覽的檔案路徑（支援相對路徑、`:行號` 如 `docs/design.md:12` 與 OSC 8 連結）按 `⌘`-click，會在游標旁跳出開啟選單：第一列先顯示完整路徑確認目標，接著可選擇 **在右側欄即時預覽**、**在新 tab 預覽**、**用預設 app 開**、**在 Finder 顯示** 或 **複製路徑**。
+  - **Markdown**：完整支援標題、表格、清單、引用、Callout 提示框（`> [!NOTE]` 等）、相對路徑圖片與 **離線 Mermaid 圖表渲染**；即時跟隨 App／系統深淺色切換，內嵌 HTML 標籤僅原樣顯示不執行。
+  - **HTML**：載入同資料夾 CSS、圖片與外部 CDN 腳本，適合檢視 Agent 產出的報告或原型頁；不保留 cookie 與瀏覽器儲存區，關閉即清。
+  - **純文字檔**：支援 `.txt`、`.sh`、`.yaml`、`.json`、`.log`、`.py` 等 macOS 判定為純文字的檔案，等寬原樣顯示、自動換行，且絕不執行（即使是有執行權限的 shell script 也只讀不跑）。
+  - **即時重載（Live Reload）**：直接監看檔案所在資料夾（相容「寫暫存檔再改名」的原子存檔），Agent 邊改文件、預覽就即時刷新並保留捲動位置；採 opt-in 設計，平常不載入 `WKWebView`。
 
-- **韓文輸入直接就能用。**<br>
-  我自己是韓國開發者，這項算是私心。打字時不會掉字、也不會組錯字，韓文剛好佔兩格寬。日文和中文（注音、拼音）也[做了一樣的處理](https://lmux.dev/docs/korean-input/#chinese-and-japanese-input)：組字時游標會顯示在正在組的字裡面，方向鍵交給輸入法處理，`⌃C` 照樣是 Ctrl+C。[한국어로 보기 →](https://lmux.dev/docs/ko/)
+- **Session 文件（Session Documents）**<br>
+  自動彙整當前 session 相關文件，點一下直接切換進即時預覽。
 
-另外還有每個窗格都能開分頁、沿用 Claude Code 的 session 標題、26 種主題、複製成 Markdown 等等，其他的請看 **[全部功能](docs/features.md)**。
+- **變更檢視（Git Diff）**<br>
+  背景非同步追蹤工作區 Git 狀態，直接檢視分支增刪行總計與逐檔 diff hunks，不阻塞終端機輸入。
+
+- **執行記錄與用量監控（Activity & Telemetry）**<br>
+  即時呈現本次 session 的 Tool Call 串流、背景子 Agent 的狀態／耗時／Token 用量、Prompt Cache 命中與估算成本，以及配額用量明細。
+
+- **待確認詢問面板（Inspector Ask）**<br>
+  由 `lmux ask` CLI 驅動的原生 SwiftUI 待確認互動面板，並支援零 Token 的本地 session 上下文補充。
+
+<!-- TODO: 補上右側 Inspector 截圖／動圖（展示即時預覽＋Mermaid、Inspector 終端機收合切換、Git Diff 與執行記錄） -->
+
+---
+
+### 2. 底部玻璃膠囊快速鍵與原生 Agent HUD 狀態列
+
+- **底部 Agent HUD 膠囊狀態列（原生支援 Claude Code & Codex 用量與重置倒數）**<br>
+  以分組玻璃膠囊在視窗底部呈現目前終端機分頁的 **執行狀態、耗時、模型名稱、進行中子 Agent 數、Context Window 用量與 Git 分支摘要**，並原生整合官方用量與重置資訊：
+  - **Claude Code**：透過透明 Status Line Bridge 直接讀取官方遙測資料（完整保留你既有的 Claude HUD／status line 設定與輸出），即時顯示 **官方 Context 用量、5 小時與每週（7 天）配額使用比例，以及即時重置倒數**；配額到期時自動顯示「等待更新」，收到下一次有效回報即刻刷新。
+  - **Codex**：原生讀取本機 rollout 與帳號限額資料，即時顯示 **每週配額使用比例與重置倒數**，並依配額群組精準歸屬。
+  - **事件驅動、零輪詢**：只在事件抵達時更新資料，倒數與耗時僅由畫面時鐘計算，不額外啟動背景程序、不反覆讀檔、不發起網路請求；視窗變窄時自動依優先順序收起次要欄位，保留最關鍵的狀態、模型與配額倒數。
+  - 點擊狀態列任一指標即可直接展開並跳轉至右側 Inspector 對應分頁。
+
+- **Session Command Dock（中央終端機下方置中三圖示玻璃膠囊）**<br>
+  - **待確認指令交接**：自動解析 Claude Code 回覆中的交接指令（`lmux-command` 區塊與 `## Beat Handoff` `next:`），安全貼入空白 shell 草稿或一鍵複製，不直接誤執行。
+  - **Inspector 終端機捷徑**：一鍵切換右側 Inspector 的終端機分頁，保留原本的 workspace shell。
+  - **Session 文件捷徑**：一鍵開啟右側 Inspector 的文件分頁檢視並進入即時預覽。
+
+<!-- TODO: 補上底部 Agent HUD 狀態列與三圖示玻璃膠囊截圖／動圖 -->
+
+---
+
+### 3. Apple Liquid Glass 三欄工作台與左側側邊欄
+
+- **雙主題 Apple Liquid Glass 設計系統**<br>
+  內建淺色 **High-Key Crystal** 與深色 **Obsidian Midnight** 兩套玻璃主題，搭配置中 Titlebar 資訊膠囊（狀態燈、名稱、Git 分支與目錄路徑）。拖曳縮放各面板時自動進入「拖曳降級」保持流暢，並完整支援 macOS「減少透明度」與「減少動態效果」。
+
+- **側邊欄分頁樹（Sidebar Tab Tree）**<br>
+  Workspace 採圓角玻璃卡片呈現，支援狀態篩選與展開箭頭——展開即可一次看到底下每個分頁的類型（終端機／預覽）、標題與各自的 Agent 狀態，點擊即可切換或直接關閉，拖曳重排 workspace 時也會同步移動。
+
+- **側邊欄底部通知列（Notification Bar）**<br>
+  底部常駐可上下拖曳調整高度的通知列，以玻璃卡片列出近期通知（任務名稱、workspace 與訊息摘要），並自動反白目前聚焦分頁的最新通知。
+
+---
+
+### 4. 一等公民多 Agent 支援（Claude Code / Codex / Antigravity）
+
+- **新增 Antigravity (`agy` CLI) 完整整合**<br>
+  與 Claude Code、Codex 同享完整的生命週期 Hook、側邊欄與底部狀態追蹤、待輸入通知與重啟對話恢復（`agy --resume`），並完整相容 `~/.gemini/config/hooks.json` 中你既有的其他自訂 hooks。
+
+- **更準確的 Agent 狀態追蹤**<br>
+  訂閱 Claude Code 壓縮事件——執行 `/compact` 時側邊欄顯示 `Compacting`，結束後恢復原狀態；當背景子 Agent 仍在運作時，分頁維持進行中，不會提早誤判完成。
+
+- **分頁範圍的 Hooks（Session-scoped Hooks）**<br>
+  將 hooks 限縮在 `lmux-pittari` 終端機分頁內觸發，絕不干擾你在外部終端機或 IDE 執行的 Agent，並支援將舊版全域 hooks 自動遷移過來。
+
+---
+
+## 承襲自 lmux 的核心體驗
+
+- **原生輕量**：Native Swift + libghostty，無 Electron；視窗隱藏、最小化或被遮擋時停止繪製並釋放 GPU 負擔，CI 嚴格控管閒置與忙碌時的 CPU 預算。
+- **重開、更新、重啟都不丟現場**：自動還原所有 workspace、分割窗格、目錄，並接續原本的 Claude Code、Codex 與 Antigravity session。誤關了上週的工作區？按 `⇧⌘H` 開啟 History 就能找回來。
+- **絕不包裝 CLI**：只透過 hooks 與 OSC 7501 監聽狀態，不改動 `claude`、`codex` 或 `agy` 本身行為；按 `⇧⌘J` 立即跳到等待你回應的 Agent。
+- **撤回送錯窗格的 Prompt（Claude Code）**：滑鼠懸停該輪對話按 `×` 即可回溯、按 `✎` 收回修改重送，剛送出時也能按 `⌘Z` 快速復原，不需重開 session。
+- **無痛從 cmux 搬家**：一鍵匯入 cmux 的主題、字體、快捷鍵與開啟中的工作區（支援 Undo Import 完整還原）。
+- **完善的中日韓輸入法（IME）體驗**：繁體中文（注音等）、簡體中文（拼音）、日文與韓文組字游標皆正確顯示、寬字元對齊、方向鍵交由輸入法處理，且 `⌃C` 依然正常中斷指令。
+
+更多細節請參閱 **[完整功能清單](docs/features.md)**。
+
+---
 
 ## 安裝
 
-### 下載
+### 直接下載（macOS 14+，Apple Silicon）
 
-<a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
-    <img src="assets/download-macos.svg" alt="下載 macOS 版 App" width="146" height="60">
-  </picture>
-</a>
+前往 [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases) 下載最新的 `lmux-arm64.dmg`（或 `.zip`），開啟後將 `lmux.app` 拖進 `Applications` 資料夾即可。
 
-打開 .dmg，把 lmux.app 拖進「應用程式」。zip 和舊版本都在 [GitHub Releases](https://github.com/sooftware/lmux/releases)。
+### 從原始碼編譯
 
-### Homebrew
+請參閱 [App/README.md](App/README.md)。
 
-```sh
-brew install --cask sooftware/tap/lmux
-```
+---
 
-需要 Apple silicon 的 Mac、macOS 14 以上。想自己從原始碼編譯，請看 [App/README.md](App/README.md)。
+## 日常使用與快捷鍵
 
-文件：[lmux.dev/docs](https://lmux.dev/docs/)
+首次啟動時，若偵測到 cmux 設定會詢問是否一鍵匯入；接著依序詢問是否安裝 Claude Code、Codex 與 Antigravity hooks，並在修改設定檔前顯示完整 diff。
 
-## 使用方式
+所有預設快捷鍵皆可在 Ghostty 設定檔中透過 `keybind` 覆寫：
 
-**第一次啟動。** 如果你之前用過 cmux，lmux 會先問要不要把設定和開著的工作區搬過來。接著問要不要裝幾個 Claude Code hooks，而且在動 `settings.json` 之前，會先把完整的 diff 給你看。兩個都同意之後，隨便在一個窗格執行 `claude`，側邊欄就會開始顯示哪個 agent 在跑、哪個跑完了、哪個在等你。
+| 操作 | 快捷鍵 / 方式 |
+|---|---|
+| 新增 workspace | `⌘N` |
+| 向右 / 向下分割窗格 | `⌘D` / `⇧⌘D` |
+| 關閉分頁 / 關閉 workspace | `⌘W` / `⇧⌘W`，或懸停側邊欄按 `×` |
+| 在窗格內新增分頁 | `⌘T` |
+| 切換分頁 | `⇧⌘[` / `⇧⌘]`、`⌃1`–`⌃8`、`⌃9`（最後一個） |
+| 切換 workspace | `⌘1`–`⌘8`、`⌘9`（最後一個）、`⌃⌘[` / `⌃⌘]` |
+| 展開 workspace 查看分頁樹 | 點擊側邊欄列上的展開箭頭 |
+| 拖曳排序 workspace | 拖曳側邊欄列 |
+| 在窗格間切換焦點 | `⌘[` / `⌘]` |
+| 放大目前窗格（暫時隱藏其餘窗格） | `⇧⌘↩` |
+| 顯示 / 隱藏左側側邊欄 | `⌘B` 或 `⌃⌘S` |
+| 顯示 / 隱藏右側 Inspector | `⌥⌘B` |
+| 預覽終端機裡的檔案（`.md` / `.html` / 純文字） | `⌘`-click 檔案路徑，選擇右側欄預覽或新分頁預覽 |
+| 開啟下方玻璃膠囊（指令交接 / Inspector 終端機 / Session 文件） | 點擊中央終端機下方三圖示玻璃膠囊 |
+| 跳至需要你處理的 Agent | `⇧⌘J` |
+| 查看未讀 / 近期通知 | `⇧⌘U`、點擊鈴鐺，或拉高側邊欄底部通知列 |
+| 手動清除狀態 | 在側邊欄列上按右鍵 → **Clear Status** |
+| 搜尋歷史 session（History） | `⇧⌘H` |
+| 複製 / 編輯重送 / 撤回單輪對話 | 懸停該輪對話，點 `⧉` / `✎` / `×` |
+| 以 Markdown 複製最後一則回覆 | `⌥⌘C` |
+| 復原剛送出的 prompt | 提示條顯示期間按 `⌘Z` |
+| 搜尋捲動緩衝區 | `⌘F` |
+| 開啟設定（主題、字體、Hooks 等） | `⌘,` |
 
-**Codex 也一樣。** 有裝 Codex CLI 的話，lmux 接著會用同樣的方式問你要不要裝 Codex hooks（這次改的是 `~/.codex/hooks.json`，一樣會先給你看 diff）。Codex 下次啟動時會問一次要不要信任新的 hooks，選 **Trust all and continue** 就好。
+---
 
-**日常操作。** 下面是預設快捷鍵。Ghostty 設定檔裡的 `keybind` 會蓋過這些設定，選單上顯示的一律是實際綁定的鍵。
+## 效能實測
 
-| 要做的事                                      | 按鍵                                             |
-|-----------------------------------------------|--------------------------------------------------|
-| 新增工作區                                    | `⌘N`                                             |
-| 向右 / 向下分割                               | `⌘D` / `⇧⌘D`                                     |
-| 關閉分頁 / 工作區                             | `⌘W` / `⇧⌘W`，或滑鼠移到那一列上按 `×`          |
-| 在窗格裡開新分頁                              | `⌘T`                                             |
-| 切換分頁                                      | `⇧⌘[` / `⇧⌘]`，`⌃1`–`⌃8`，`⌃9` 跳到最後一個      |
-| 切換工作區                                    | `⌘1`–`⌘8`，`⌘9` 跳到最後一個，`⌃⌘[` / `⌃⌘]`     |
-| 調整工作區順序                                | 拖曳那一列                                       |
-| 在窗格之間移動                                | `⌘[` / `⌘]`                                      |
-| 放大目前的窗格（隱藏其他）                    | `⇧⌘↩`                                            |
-| 跳到需要你的 agent                            | `⇧⌘J`                                            |
-| 最新未讀 / 最近的通知                         | `⇧⌘U` / 點鈴鐺                                   |
-| 手動重設某一列的狀態                          | 按右鍵，再選 **Clear Status**                    |
-| 搜尋過去的 session                            | `⇧⌘H`                                            |
-| 複製 / 編輯後重送 / 移除某一輪對話            | 滑鼠移上去，再按 `⧉` / `✎` / `×`                 |
-| 把最後一則回覆複製成 Markdown                 | `⌥⌘C`                                            |
-| 收回剛送出的 prompt                           | 「Sent to …」提示還在時按 `⌘Z`                  |
-| 搜尋終端機的歷史輸出                          | `⌘F`                                             |
-| 顯示 / 隱藏側邊欄                             | `⌃⌘S`                                            |
-| 主題、字型等其他設定                          | `⌘,`                                             |
+> 效能實測將沿用 [scripts/BENCH.md](scripts/BENCH.md) 的標準量測方式，待所有功能分支整合後於實機重跑並補上 `lmux-pittari` 的記憶體與閒置 CPU 數據圖表。
 
-Agent 外框提示、History、收回對話和韓文輸入的 GIF 短片，都在[導覽](docs/tour.md)裡。
+---
 
-## lmux vs cmux
+## 開發原則與貢獻
 
-兩個 app 裝在同一台 Mac 上，各開 1、10、20 個工作區（每個工作區 2 個執行中的 shell），然後放著不動。數字越低越好。lmux 不在最前面時會釋放 GPU 記憶體，所以分兩種情況量：在前景，以及被其他 app 蓋住、待在背景。詳細的測量方法寫在 [BENCH.md](scripts/BENCH.md)。
+每一項改動都會依以下原則檢視：
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/bench-scaling-dark.svg">
-    <img src="assets/bench-scaling.svg" alt="1、10、20 個工作區下的記憶體與閒置 CPU：lmux 在前景時為 182、207、235 MB，CPU 0.1%；lmux 在背景時為 45、71、99 MB，CPU 0.0%；cmux 0.65.2 為 398、548、661 MB，CPU 7.2、7.4、8.1%" width="760">
-  </picture>
-</p>
+- **輕量優先**：只增加重量、很少用到的功能會被捨棄；CI 會攔截任何讓閒置 CPU 超標的變更。
+- **絕不包裝 Agent CLI**：僅透過 hooks、status line bridge 與 Agent 本身寫出的檔案運作，不改動 `claude`、`codex` 或 `agy` 的行為。
+- **克制的介面**：每個事件只發一次通知，除非真的需要你介入，否則畫面保持安靜不閃爍。
 
-|                          | cmux 0.65.2 | lmux（前景）   | lmux（背景）            |
-|--------------------------|------------:|---------------:|------------------------:|
-| App 大小                 | 242 MB      | **25 MB**      | **25 MB**               |
-| 記憶體（1 個工作區）     | 398 MB      | **182 MB**     | **45 MB**               |
-| 記憶體（10 個工作區）    | 548 MB      | **207 MB**     | **71 MB**               |
-| 記憶體（20 個工作區）    | 661 MB      | **235 MB**     | **99 MB**               |
-| 閒置 CPU（1 個工作區）   | 7.16 %      | **0.07 %**     | **0.00 %**              |
-| 閒置 CPU（10 個工作區）  | 7.39 %      | **0.12 %**     | **0.00 %**              |
-| 閒置 CPU（20 個工作區）  | 8.10 %      | **0.10 %**     | **0.00 %**              |
-| 設定選項                 | ~200        | **~10**        | **~10**                 |
+歡迎各種修正與改進，編譯與測試說明請見 [CONTRIBUTING.md](CONTRIBUTING.md)；若要提案新功能，請先開 issue 討論。
 
-<sub>M4 Pro，macOS 26.6.2，lmux 0.0.102 vs. cmux 0.65.2。每個工作區 2 個窗格，所有 shell 都在執行，交錯跑 5 輪取中位數。記憶體是 app 所有處理程序的實體記憶體用量（physical footprint）；app 大小是 Apple silicon 版 `.app` 在磁碟上的大小。測試期間螢幕是鎖定的，所以 cmux 也在背景。它的記憶體會隨視窗狀態大幅變動，數字請當成單次快照參考就好。窗格裡跑的 shell 和 agent 兩邊都一樣，沒有算進去，這裡量的只有終端機本身吃掉的資源。lmux 在不同工作區數量下 0.07–0.12 % 的差距，落在每次測量的正常誤差範圍內。</sub>
+---
 
-我最在意的是閒置 CPU。二十個 agent 停在那邊等你看它們寫了什麼的時候，耗你電池的就是這個。
+## 常見問題（FAQ）
 
-**什麼情況下不適合用 lmux？**
+**這是 cmux 的 fork 嗎？**  
+不是。`lmux-pittari` 是 [sooftware/lmux](https://github.com/sooftware/lmux) 的 fork，底層為原生 Swift + libghostty，不包含任何 cmux 程式碼。
 
-- 你會用到 cmux 的內建瀏覽器、SSH 工作區、port 和 PR 小工具、自訂指令，或是需要比 `lmux send` 和 `lmux new-workspace` 更多的腳本功能。
-- 你需要 Linux 或 Windows。
-- 你就是想要一堆可以調的選項。cmux 大概有兩百個。
+**為什麼不直接用 Ghostty + tmux？**  
+Ghostty + tmux 是很棒的組合，但沒有能顯示每個 Agent 狀態與分頁樹的側邊欄、右側 Inspector（伴隨終端機、即時預覽、Git Diff、用量監控與待確認面板）、底部原生用量與重置倒數 HUD、撤回誤送 prompt，以及重開自動接續 Agent session 的體驗。
 
-那就用 cmux 吧。它很棒，我也會繼續跟它學。
+**支援哪些 AI Agent？其他 CLI 可以用嗎？**  
+一等公民支援 **Claude Code**、**Codex** 與 **Antigravity (`agy`)**。任何其他 CLI 只要印出 OSC 7501 跳脫序列（`printf '\e]7501;state=blocked:app=my-agent\e\\'`，詳見 [docs/agents.md](docs/agents.md#any-agent-osc-7501)）就能接入狀態與通知。
 
-## 參與貢獻
+**支援 Linux 或 Windows 嗎？**  
+不支援。本專案基於 macOS 原生 AppKit / SwiftUI 與 libghostty 開發。
 
-每個改動都要符合下面這幾條：
+**會回傳任何遙測或連網資料嗎？**  
+不會。`lmux-pittari` 本體不發起任何網路請求（沒有遙測、沒有當機回報），底部狀態列的用量與重置資訊皆來自本機事件與官方輸出。只有在你主動開啟 `.md` 或 `.html` 預覽時，macOS `WKWebView` 才會載入該檔案本身引用的遠端圖片或腳本。完整磁碟寫入路徑與移除方式請見 [docs/features.md](docs/features.md#what-does-lmux-write-to-disk-and-how-do-i-remove-it)。
 
-- **輕量優先。** 如果一個功能主要只是讓 app 變重，就算「有也不錯」，還是會砍掉。讓閒置 CPU 超出預算的 PR，CI 會直接擋下來。
-- **絕不把 `claude` 包一層**（`codex` 也是）。lmux 透過 hooks 和 agent 本來就會寫的檔案來監聽，所以不管有沒有 lmux，它們的行為都一模一樣。就連 `✎`、`×` 和 `⌘Z` 也不會去改 session：它們是在執行中的 `claude` 裡操作 Claude Code 自己的 rewind 選單，所以什麼都不用重開。
-- **介面要安靜。** 一個事件只發一則通知（可以再加一次提醒），每一列只有一個狀態標示；除非真的需要你處理，不然什麼都不會閃。
-
-從修錯字到整個模組都歡迎，只要符合上面的規則就好。怎麼建置、怎麼跑測試、哪些功能不收，請看 [CONTRIBUTING.md](CONTRIBUTING.md)。想加新功能的話，請先開 issue。
-
-## FAQ
-
-**這是 cmux 的 fork 嗎？**
-> 不是。想法一樣、範圍比較小，從零開始寫，MIT 授權，repo 裡沒有任何 cmux 的程式碼。詳細可以看 [lmux 和 cmux 的差異](https://lmux.dev/docs/vs-cmux/)。
-
-**為什麼不用 Ghostty 加 tmux 就好？**
-> 用 cmux 之前我就是這樣用，這個組合也不錯。但有三件事它做不到：側邊欄看得出哪個 agent 在等你、送出去的 prompt 能收回來、重開後 Claude 和 Codex 的 session 會自己接回來。lmux 基本上就是 libghostty 再加這三樣。
-
-**支援 Codex 嗎？**
-> 支援。Codex CLI 一樣有狀態、通知、重開後恢復、它自己的 session 標題、History 和複製成 Markdown。編輯、移除和收回剛送出的 prompt，只有 Claude Code 能用。Codex 會問一次要不要信任 lmux 的 hooks（「Trust all and continue」），在你同意之前，它就照常跑，只是沒有 hooks。
-
-**其他 agent 呢？Linux 呢？**
-> 什麼 CLI 都能在裡面跑。恢復 session、History 和滑鼠移上去才會出現的那些按鈕，是針對我每天泡在裡面的 Claude Code 和 Codex 做的；其他 agent 只要像 Codex 一樣，用一個 escape sequence（OSC 7501）回報狀態，就能有狀態顯示和通知：由 `my-agent` 自己輸出 `printf '\e]7501;state=blocked:app=my-agent\e\\'` 就行（[作法](docs/agents.md#any-agent-osc-7501)）。Linux 和 Windows 不會支援。lmux 是建在 libghostty 上的原生 AppKit app，要移植的話等於是另一個 app。
-
-**會偷偷連網嗎？**
-> 不會。lmux 本身完全不連網路：沒有遙測、沒有當機回報，連檢查更新都沒有（那是 Homebrew 的事）。僅當你開啟預覽分頁時，macOS `WKWebView` 會載入該 HTML 或 Markdown 檔案所參照的遠端腳本或圖片。它在磁碟上寫了哪些東西、要怎麼刪乾淨，都寫在[功能頁的其中一段](docs/features.md#what-does-lmux-write-to-disk-and-how-do-i-remove-it)。
-
-更多問題請見 [FAQ](https://lmux.dev/docs/faq/)。
+---
 
 ## 致謝
 
-- [Ghostty](https://github.com/ghostty-org/ghostty) 和 libghostty，最難的部分都是它們做的
-- [cmux](https://github.com/manaflow-ai/cmux)，lmux 借用的概念和版面配置都來自它
-
+- [sooftware/lmux](https://github.com/sooftware/lmux)（[@sooftware](https://github.com/sooftware)）—— 本專案的源頭與設計基礎，保留 `lmux` 之名亦是為了向原作者致敬
+- [Ghostty](https://github.com/ghostty-org/ghostty) 與 libghostty —— 強大的終端機渲染核心
+- [cmux](https://github.com/manaflow-ai/cmux) —— 介面與工作流的靈感來源
 
 <p align="center">
-  如果你曾用 lmux 把送錯窗格的 prompt 收回來，按個 Star 吧，讓更多人能找到這個專案。<br><br>
-  <a href="https://github.com/sooftware/lmux"><img src="https://img.shields.io/github/stars/sooftware/lmux?style=social" alt="在 GitHub 上幫 lmux 按個 Star"></a>
+  如果 lmux-pittari 曾幫你救回一個送錯窗格的 prompt，或是讓多 Agent 開發變得更順手，歡迎點一顆 Star 支持。<br><br>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="Star lmux-pittari on GitHub"></a>
 </p>
 
-<sub>MIT 授權。與 cmux、Ghostty、Anthropic 或 OpenAI 沒有任何關係，提到它們的名字只是為了說明 lmux 能搭配什麼使用。第三方授權條款在 <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>，lmux.app 裡也附了一份。</sub>
+<sub>MIT. Not affiliated with cmux, Ghostty, Anthropic, OpenAI, or Google; their names are used only to describe what lmux-pittari works with. Third-party licenses are in <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>, also shipped inside lmux.app.</sub>

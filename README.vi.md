@@ -5,14 +5,15 @@
   </picture>
 </p>
 
-<h3 align="center">light mux.</h3>
+<h3 align="center">lmux-pittari — light mux, vừa vặn đủ dùng.</h3>
 
 <p align="center">
-  Terminal native cho macOS, nhẹ tênh, để cắm mặt cả ngày với Claude Code và Codex.
+  Terminal native cho macOS, nhẹ tênh, để cắm mặt cả ngày với Claude Code và Codex.<br>
+  <em>pittari</em> (ぴったり, tiếng Nhật nghĩa là "vừa khít, vừa đủ") — bản fork từ <a href="https://github.com/sooftware/lmux">sooftware/lmux</a> với tính năng vừa đủ dùng, không thừa không thiếu.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
       <img src="assets/download-macos.svg" alt="Tải ứng dụng cho macOS" width="146" height="60">
@@ -27,12 +28,12 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-2E3440?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/built%20on-libghostty-5E81AC" alt="built on libghostty">
-  <a href="https://github.com/sooftware/lmux/releases/latest"><img src="https://img.shields.io/github/v/release/sooftware/lmux?label=release&color=88C0D0" alt="latest release"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari/releases/latest"><img src="https://img.shields.io/github/v/release/jamisliao/lmux-pittari?label=release&color=88C0D0" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-A3BE8C" alt="MIT">
 </p>
 
 <p align="center">
-  <code>brew install --cask sooftware/tap/lmux</code> · macOS 14+, Apple silicon
+  macOS 14+, Apple silicon · Fork of <a href="https://github.com/sooftware/lmux">sooftware/lmux</a>
 </p>
 
 <p align="center">
@@ -81,16 +82,16 @@ Ngoài ra còn có tab trong mỗi pane, tiêu đề session lấy từ Claude C
 
 ### Tải về
 
-<a href="https://github.com/sooftware/lmux/releases/latest/download/lmux-arm64.dmg">
+<a href="https://github.com/jamisliao/lmux-pittari/releases/latest/download/lmux-arm64.dmg">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/download-macos-dark.svg">
     <img src="assets/download-macos.svg" alt="Tải ứng dụng cho macOS" width="146" height="60">
   </picture>
 </a>
 
-Mở file .dmg rồi kéo lmux.app vào thư mục Applications. Bản zip và các bản cũ hơn có trên [GitHub Releases](https://github.com/sooftware/lmux/releases).
+Mở file .dmg rồi kéo lmux.app vào thư mục Applications. Bản zip và các bản cũ hơn có trên [GitHub Releases](https://github.com/jamisliao/lmux-pittari/releases).
 
-### Homebrew
+### Homebrew (lmux bản gốc)
 
 ```sh
 brew install --cask sooftware/tap/lmux
@@ -197,13 +198,14 @@ Xem thêm các câu hỏi khác tại [FAQ](https://lmux.dev/docs/faq/).
 
 ## Cảm ơn
 
+- [lmux](https://github.com/sooftware/lmux) của [@sooftware](https://github.com/sooftware), dự án gốc mà bản fork này tri ân và kế thừa
 - [Ghostty](https://github.com/ghostty-org/ghostty) và libghostty, vì đã gánh phần khó
 - [cmux](https://github.com/manaflow-ai/cmux), vì ý tưởng và bố cục mà lmux mượn lại
 
 
 <p align="center">
   Nếu bạn từng nhờ lmux mà thu hồi được một prompt gửi nhầm pane, một star sẽ giúp nhiều người biết đến lmux hơn.<br><br>
-  <a href="https://github.com/sooftware/lmux"><img src="https://img.shields.io/github/stars/sooftware/lmux?style=social" alt="Star lmux trên GitHub"></a>
+  <a href="https://github.com/jamisliao/lmux-pittari"><img src="https://img.shields.io/github/stars/jamisliao/lmux-pittari?style=social" alt="Star lmux trên GitHub"></a>
 </p>
 
 <sub>MIT. Không liên kết với cmux, Ghostty, Anthropic hay OpenAI; tên của họ chỉ được nhắc đến để cho biết lmux dùng được với những gì. License của bên thứ ba nằm trong <a href="App/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>, và cũng được đóng gói kèm trong lmux.app.</sub>
