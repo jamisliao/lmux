@@ -1,0 +1,195 @@
+import Foundation
+import LmuxTranscript
+
+extension SessionIndex {
+    /// Called inside the same write transaction that mutates an indexed source.
+    @discardableResult
+    func invalidateDigest(forSessionID id: String, fromTurn: Int? = nil, path capturedPath: String? = nil) throws -> Int64 {
+        let source = try digestSource(id)
+        let chunkCwds = try db.prepare("""
+            SELECT DISTINCT cwd FROM session_digest_chunks WHERE session_id=? AND end_turn>=?
+            """)
+        let boundary = fromTurn ?? 1
+        try chunkCwds.bind([id, boundary])
+        var cwds = Set<String>()
+        let sourceCwd = canonicalDigestCwd(source?.cwd ?? "")
+        if !sourceCwd.isEmpty { cwds.insert(sourceCwd) }
+        while try chunkCwds.step() {
+            // These keys were canonicalized when written. Preserve the original key
+            // even if a symlink or directory has changed since the chunk was created.
+            if let cwd = chunkCwds.string(0) { cwds.insert(cwd) }
+        }
+        try db.run("DELETE FROM session_digest_chunks WHERE session_id=? AND end_turn>=?", [id, boundary])
+        for cwd in cwds.sorted() {
+            try db.run("DELETE FROM workspace_digest_cache WHERE cwd=?", [cwd])
+            try advanceDigestRevision(cwd)
+        }
+        try db.run("""
+            INSERT INTO digest_session_generations(session_id,generation) VALUES(?,1)
+            ON CONFLICT(session_id) DO UPDATE SET generation=generation+1
+            """, [id])
+        let path = capturedPath ?? source?.path
+        try db.run("INSERT INTO digest_invalidations(session_id,path,cwds) VALUES(?,?,?)",
+                   [id, path, try JSONEncoder().encode(cwds.sorted())])
+        return try digestGeneration(id)
+    }
+
+    func digestGeneration(_ id: String) throws -> Int64 {
+        let query = try db.prepare("SELECT generation FROM digest_session_generations WHERE session_id=?")
+        try query.bind([id])
+        return try query.step() ? Int64(query.int(0)) : 0
+    }
+
+    public func digestInvalidations(after cursor: Int64) throws -> [DigestInvalidation] {
+        let query = try db.prepare("SELECT id, session_id, path, cwds FROM digest_invalidations WHERE id>? ORDER BY id")
+        try query.bind([cursor])
+        var events: [DigestInvalidation] = []
+        while try query.step() {
+            let cwds = try JSONDecoder().decode([String].self, from: query.data(3) ?? Data())
+            events.append(DigestInvalidation(id: Int64(query.int(0)), sessionID: query.string(1) ?? "",
+                                             path: query.string(2), cwds: Set(cwds)))
+        }
+        return events
+    }
+
+    public func canReadAskTranscript(sessionID: String, path: String) throws -> Bool {
+        let canonicalPath = canonicalDigestCwd(path)
+        guard !canonicalPath.isEmpty else { return false }
+        return try db.readTransaction {
+            if try hasDigestRewind(sessionID) { return false }
+            if let source = try digestSource(sessionID) {
+                guard !source.hidden, !source.missing, source.size >= 0, canonicalDigestCwd(source.path) == canonicalPath else {
+                    return false
+                }
+                // Detect a replacement before the helper has published a new source identity.
+                guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                      let inode = (attributes[.systemFileNumber] as? NSNumber)?.intValue else { return false }
+                return source.inode == 0 || inode == source.inode
+            }
+            let removed = try db.prepare("SELECT 1 FROM digest_transcript_tombstones WHERE session_id=? AND path=?")
+            try removed.bind([sessionID, canonicalPath])
+            return try !removed.step()
+        }
+    }
+
+    public func prepareDigestRewind(sessionID: String, fromTurnUUID: String,
+                                    transcriptBaseline: DigestTranscriptBaseline? = nil) throws -> Int64 {
+        try db.transaction {
+            let source = try digestSource(sessionID)
+            let path = transcriptBaseline?.path ?? source?.path
+            let indexed = try indexedDigestTurnUUIDs(sessionID)
+            let samePath = path.map(canonicalDigestCwd) == source.map { canonicalDigestCwd($0.path) }
+            let indexedBoundary = samePath ? indexed.firstIndex(of: fromTurnUUID) : nil
+            let capturedBoundary = transcriptBaseline?.turnUUIDs.firstIndex(of: fromTurnUUID)
+            var forbidden = Set<String>()
+            if let boundary = indexedBoundary { forbidden.formUnion(indexed[boundary...]) }
+            if let baseline = transcriptBaseline, let boundary = capturedBoundary {
+                forbidden.formUnion(baseline.turnUUIDs[boundary...])
+            }
+            let generation = try invalidateDigest(forSessionID: sessionID, fromTurn: indexedBoundary.map { $0 + 1 },
+                                                  path: path)
+            let oldSuffix = forbidden.isEmpty ? nil : try JSONEncoder().encode(forbidden.sorted())
+            try db.run("""
+                INSERT INTO digest_rewinds(session_id,generation,path,target_uuid,forbidden_turns) VALUES(?,?,?,?,?)
+                """, [sessionID, generation, path.map(canonicalDigestCwd), fromTurnUUID, oldSuffix])
+            return generation
+        }
+    }
+
+    public func cancelDigestRewind(sessionID: String, generation: Int64) throws {
+        try db.run("DELETE FROM digest_rewinds WHERE session_id=? AND generation=?", [sessionID, generation])
+    }
+
+    func hasDigestRewind(_ id: String) throws -> Bool {
+        let query = try db.prepare("SELECT 1 FROM digest_rewinds WHERE session_id=? LIMIT 1")
+        try query.bind([id])
+        return try query.step()
+    }
+
+    /// A full parse can prove the effective branch excludes the removed suffix. Its raw bytes
+    /// may still contain that suffix. If preparation caught an unknown target without a
+    /// baseline, first observe that target on the effective branch before inferring progress.
+    func reconcileDigestRewinds(_ file: FileInfo, parsed: Parsed) throws {
+        let query = try db.prepare("""
+            SELECT generation,path,target_uuid,forbidden_turns FROM digest_rewinds WHERE session_id=?
+            """)
+        try query.bind([file.id])
+        guard try query.step() else { return }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.url.path),
+              (attrs[.systemFileNumber] as? NSNumber)?.intValue == file.inode,
+              (attrs[.size] as? NSNumber)?.intValue == parsed.indexedBytes,
+              try Self.fingerprint(file.url, endingAt: parsed.indexedBytes) == parsed.fingerprint else { return }
+        let turns = parsed.chunk.turns.map(\.uuid)
+        let currentPath = canonicalDigestCwd(file.url.path)
+        repeat {
+            if let storedPath = query.string(1), storedPath != currentPath { continue }
+            let generation = query.int(0)
+            if let data = query.data(3) {
+                let oldSuffix = try JSONDecoder().decode([String].self, from: data)
+                if Set(turns).isDisjoint(with: oldSuffix) {
+                    try db.run("DELETE FROM digest_rewinds WHERE session_id=? AND generation=?", [file.id, generation])
+                }
+            } else if let uuid = query.string(2), let at = turns.firstIndex(of: uuid) {
+                try db.run("""
+                    UPDATE digest_rewinds SET path=?, forbidden_turns=? WHERE session_id=? AND generation=?
+                    """, [currentPath, try JSONEncoder().encode(Array(turns[at...])), file.id, generation])
+            }
+        } while try query.step()
+    }
+
+    func rememberRemovedDigestSource(_ id: String, path: String) throws {
+        try db.run("INSERT OR IGNORE INTO digest_transcript_tombstones(session_id,path) VALUES(?,?)",
+                   [id, canonicalDigestCwd(path)])
+    }
+
+    /// Detect changes to any input already offered to inference, including an unsaved tail.
+    /// Full reindexing can preserve digest chunks that end before the first changed turn.
+    func firstChangedDigestTurn(sessionID: String, in turns: [Transcript.Turn], startingAt start: Int = 1) throws -> Int? {
+        let query = try db.prepare("""
+            SELECT CAST(turn AS INTEGER), turn_uuid, prompt, reply, ts FROM turns_fts
+            WHERE session_id=? AND CAST(turn AS INTEGER)>=? ORDER BY CAST(turn AS INTEGER)
+            """)
+        try query.bind([sessionID, start])
+        while try query.step() {
+            let indexedTurn = query.int(0)
+            let offset = indexedTurn - start
+            guard turns.indices.contains(offset) else { return indexedTurn }
+            let turn = turns[offset]
+            guard query.string(1) == turn.uuid, query.string(2) == Self.norm(turn.prompt),
+                  query.string(3) == turn.assistantText.map(Self.norm), query.string(4) == turn.timestamp else {
+                return indexedTurn
+            }
+        }
+        return nil
+    }
+
+    private func indexedDigestTurnUUIDs(_ id: String) throws -> [String] {
+        let query = try db.prepare("SELECT turn_uuid FROM turns_fts WHERE session_id=? ORDER BY CAST(turn AS INTEGER)")
+        try query.bind([id])
+        var turns: [String] = []
+        while try query.step() { turns.append(query.string(0) ?? "") }
+        return turns
+    }
+
+    struct DigestSource {
+        let path: String
+        let cwd: String?
+        let inode: Int
+        let size: Int
+        let indexedBytes: Int
+        let fingerprint: Data?
+        let hidden: Bool
+        let missing: Bool
+    }
+
+    func digestSource(_ id: String) throws -> DigestSource? {
+        let query = try db.prepare("""
+            SELECT path,cwd,file_inode,file_size,indexed_bytes,tail_fp,hidden,missing FROM sessions WHERE id=?
+            """)
+        try query.bind([id])
+        guard try query.step(), let path = query.string(0) else { return nil }
+        return DigestSource(path: path, cwd: query.string(1), inode: query.int(2), size: query.int(3),
+                            indexedBytes: query.int(4), fingerprint: query.data(5), hidden: query.int(6) != 0,
+                            missing: query.int(7) != 0)
+    }
+}

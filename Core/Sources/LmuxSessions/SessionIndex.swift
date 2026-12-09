@@ -184,7 +184,7 @@ public final class SessionIndex {
       session_id UNINDEXED, turn UNINDEXED, turn_uuid UNINDEXED, ts UNINDEXED,
       tokenize='trigram'
     );
-    """
+    """ + digestSchema
 
     // MARK: - Listing
 
@@ -247,6 +247,7 @@ public final class SessionIndex {
         let lastTurnUuid: String?
         let turnCount: Int
         let missing: Bool
+        let digestGeneration: Int64
         var agent: SessionAgent = .claude
     }
 
@@ -258,6 +259,13 @@ public final class SessionIndex {
         let mtime: Double
         let inode: Int
         var agent: SessionAgent = .claude
+
+        func stillMatchesSource() -> Bool {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return false }
+            return (attributes[.systemFileNumber] as? NSNumber)?.intValue == inode
+                && (attributes[.size] as? NSNumber)?.intValue == size
+                && (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 == mtime
+        }
     }
 
     /// Scans the projects root and brings the index up to date. Unchanged files
@@ -271,22 +279,23 @@ public final class SessionIndex {
         stats.scanned = files.count
         var stored: [String: Stored] = [:]
         let q = try db.prepare("""
-            SELECT id, path, file_size, file_mtime, file_inode, indexed_bytes, tail_fp,
-                   last_turn_offset, last_turn_uuid, turn_count, missing, agent FROM sessions
+            SELECT s.id, path, file_size, file_mtime, file_inode, indexed_bytes, tail_fp,
+                   last_turn_offset, last_turn_uuid, turn_count, missing, agent, COALESCE(g.generation, 0)
+            FROM sessions s LEFT JOIN digest_session_generations g ON g.session_id=s.id
             """)
         while try q.step() {
             stored[q.string(0) ?? ""] = Stored(
                 path: q.string(1) ?? "", size: q.int(2), mtime: q.double(3), inode: q.int(4),
                 indexedBytes: q.int(5), tailFP: q.data(6), lastTurnOffset: q.optInt(7),
-                lastTurnUuid: q.string(8), turnCount: q.int(9), missing: q.int(10) != 0,
+                lastTurnUuid: q.string(8), turnCount: q.int(9), missing: q.int(10) != 0, digestGeneration: Int64(q.int(12)),
                 agent: SessionAgent(rawValue: q.string(11) ?? "") ?? .claude)
         }
 
         var appendable: [(FileInfo, Stored)] = []
-        var full: [FileInfo] = []
+        var full: [(FileInfo, Int64)] = []
         for f in files {
             let old = stored[f.id]
-            if let old, !old.missing, old.path == f.url.path, old.size == f.size, old.mtime == f.mtime {
+            if let old, !old.missing, old.path == f.url.path, old.inode == f.inode, old.size == f.size, old.mtime == f.mtime {
                 stats.unchanged += 1
             } else if let old, !old.missing, old.path == f.url.path, old.inode == f.inode,
                       // >=: a previous refresh may have read lines written after its stat.
@@ -294,15 +303,15 @@ public final class SessionIndex {
                 appendable.append((f, old))
             } else {
                 if let old, old.missing { stats.reappeared += 1 }
-                full.append(f)
+                full.append((f, try old?.digestGeneration ?? digestGeneration(f.id)))
             }
         }
         try db.transaction {
             for (f, old) in appendable {
+                guard try digestGeneration(f.id) == old.digestGeneration, f.stillMatchesSource() else { continue }
                 if try appendIndex(f, old: old) {
                     stats.appended += 1
-                } else {
-                    try fullIndex(f)
+                } else if try fullIndex(f, expectedGeneration: old.digestGeneration) {
                     stats.reindexed += 1
                 }
             }
@@ -314,11 +323,13 @@ public final class SessionIndex {
         for start in stride(from: 0, to: full.count, by: batch) {
             let slice = Array(full[start..<min(start + batch, full.count)])
             try autoreleasepool {
-                let parsed = Self.parseInParallel(slice)
+                let parsed = Self.parseInParallel(slice.map { $0.0 })
                 try db.transaction {
-                    for (f, p) in zip(slice, parsed) {
-                        try fullIndex(f, parsed: try p.get())
-                        stats.reindexed += 1
+                    for ((f, generation), result) in zip(slice, parsed) {
+                        guard try digestGeneration(f.id) == generation, f.stillMatchesSource() else { continue }
+                        if try fullIndex(f, parsed: result.get(), expectedGeneration: generation) {
+                            stats.reindexed += 1
+                        }
                     }
                 }
             }
@@ -328,6 +339,7 @@ public final class SessionIndex {
             let seen = Set(files.map(\.id))
             // Only the agents scanned this time (no Codex home: its sessions are left alone).
             for (id, old) in stored where !old.missing && !seen.contains(id) && (old.agent == .claude || codexHome != nil) {
+                try invalidateDigest(forSessionID: id)
                 try db.run("UPDATE sessions SET missing=1 WHERE id=?", [id])
                 stats.newlyMissing += 1
             }
@@ -487,9 +499,19 @@ public final class SessionIndex {
         return box.results
     }
 
-    func fullIndex(_ f: FileInfo, parsed: Parsed? = nil) throws {
+    func fullIndex(_ f: FileInfo, parsed: Parsed? = nil, expectedGeneration: Int64) throws -> Bool {
         let p = try parsed ?? Self.parseFile(f.url, agent: f.agent)
+        guard try digestGeneration(f.id) == expectedGeneration, f.stillMatchesSource() else { return false }
         let c = p.chunk
+        let cwd = Self.pickCwd(c.cwds, projectDir: f.projectDir)
+        if let source = try digestSource(f.id) {
+            if canonicalDigestCwd(source.cwd ?? "") != canonicalDigestCwd(cwd ?? "") ||
+                source.path != f.url.path || source.inode != f.inode {
+                try invalidateDigest(forSessionID: f.id)
+            } else if let changed = try firstChangedDigestTurn(sessionID: f.id, in: c.turns) {
+                try invalidateDigest(forSessionID: f.id, fromTurn: changed)
+            }
+        }
         try db.run("DELETE FROM turns_fts WHERE session_id=?", [f.id])
         try insertTurns(c.turns, sessionId: f.id, base: 0)
         let (fp, indexedBytes) = (p.fingerprint, p.indexedBytes)
@@ -507,19 +529,23 @@ public final class SessionIndex {
               last_turn_offset=excluded.last_turn_offset, last_turn_uuid=excluded.last_turn_uuid, missing=0,
               agent=excluded.agent
             """, [
-                f.id, f.projectDir, f.url.path, Self.pickCwd(c.cwds, projectDir: f.projectDir),
+                f.id, f.projectDir, f.url.path, cwd,
                 c.turns.first.map { Self.norm($0.prompt) }, c.customTitle, c.aiTitle, c.summary,
                 (c.firstTimestamp?.timeIntervalSince1970) ?? f.mtime,
                 (c.lastTimestamp?.timeIntervalSince1970) ?? f.mtime,
                 c.turns.count, c.gitBranch, f.size, f.mtime, f.inode, indexedBytes, fp,
                 c.lastTurnOffset, c.turns.last?.uuid, f.agent.rawValue, c.internalSession,
             ])
+        try reconcileDigestRewinds(f, parsed: p)
+        return true
     }
 
     /// Append-only fast path: re-parses from the last indexed turn's prompt to EOF.
     /// Returns false (caller does a full index) if the prefix changed or the new tail
     /// does not continue the last indexed turn (rewind, branch, compaction oddities).
     func appendIndex(_ f: FileInfo, old: Stored) throws -> Bool {
+        // An append cannot prove the effective branch excludes the rewound suffix.
+        if try hasDigestRewind(f.id) { return false }
         guard try Self.fingerprint(f.url, endingAt: old.indexedBytes) == old.tailFP else { return false }
         let start = old.lastTurnUuid != nil ? (old.lastTurnOffset ?? -1) : old.indexedBytes
         guard start >= 0, start <= old.indexedBytes else { return false }
@@ -536,9 +562,7 @@ public final class SessionIndex {
         if let lastUuid = old.lastTurnUuid {
             guard c.turns.first?.uuid == lastUuid else { return false }
             base = old.turnCount - 1
-            try db.run("DELETE FROM turns_fts WHERE session_id=? AND turn>=?", [f.id, old.turnCount])
         }
-        try insertTurns(c.turns, sessionId: f.id, base: base)
 
         let cur = try db.prepare("SELECT cwd, first_prompt, last_turn_offset FROM sessions WHERE id=?")
         try cur.bind([f.id])
@@ -550,6 +574,16 @@ public final class SessionIndex {
            oldCwd == nil || Self.projectDirectoryName(forCwd: picked) == f.projectDir {
             cwd = picked
         }
+        if canonicalDigestCwd(oldCwd ?? "") != canonicalDigestCwd(cwd ?? "") {
+            try invalidateDigest(forSessionID: f.id)
+        } else if old.lastTurnUuid != nil,
+                  let changed = try firstChangedDigestTurn(sessionID: f.id, in: c.turns, startingAt: old.turnCount) {
+            try invalidateDigest(forSessionID: f.id, fromTurn: changed)
+        }
+        if old.lastTurnUuid != nil {
+            try db.run("DELETE FROM turns_fts WHERE session_id=? AND turn>=?", [f.id, old.turnCount])
+        }
+        try insertTurns(c.turns, sessionId: f.id, base: base)
         let firstPrompt = cur.string(1) ?? c.turns.first.map { Self.norm($0.prompt) }
         let lastTurnOffset = c.lastTurnOffset.map { start + $0 } ?? cur.optInt(2)
         let fp = try Self.fingerprint(f.url, endingAt: newEnd)
@@ -686,8 +720,13 @@ public final class SessionIndex {
     /// Hide a session from the list and search. Its transcript is archived first: nothing
     /// in lmux points at it any more, so Claude's cleanup would be the end of it.
     public func setHidden(_ id: String, _ hidden: Bool = true) throws {
-        try db.run("UPDATE sessions SET hidden=? WHERE id=?", [hidden, id])
-        if db.changes == 0 { throw SessionIndexError.notFound(id) }
+        try db.transaction {
+            guard let source = try digestSource(id) else { throw SessionIndexError.notFound(id) }
+            if source.hidden != hidden {
+                try invalidateDigest(forSessionID: id)
+                try db.run("UPDATE sessions SET hidden=? WHERE id=?", [hidden, id])
+            }
+        }
         if hidden, archiveDirectory != nil, let r = try? session(id), !r.isArchived, r.agent == .claude { _ = try? archive(id) }
     }
 
@@ -797,6 +836,7 @@ public final class SessionIndex {
             try FileManager.default.removeItem(at: a)
         }
         try db.transaction {
+            try invalidateDigest(forSessionID: id)
             try db.run("DELETE FROM turns_fts WHERE session_id=?", [id])
             try db.run("""
                 UPDATE sessions SET first_prompt=NULL, custom_title=NULL, ai_title=NULL, summary=NULL,
@@ -846,6 +886,8 @@ public final class SessionIndex {
             if let result { trashed.append(result as URL) }
         }
         try db.transaction {
+            try invalidateDigest(forSessionID: id, path: jsonl.path)
+            try rememberRemovedDigestSource(id, path: jsonl.path)
             try db.run("DELETE FROM turns_fts WHERE session_id=?", [id])
             try db.run("DELETE FROM sessions WHERE id=?", [id])
         }

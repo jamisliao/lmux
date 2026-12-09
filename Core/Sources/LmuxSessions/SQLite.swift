@@ -60,7 +60,16 @@ final class SQLiteDB {
     }
 
     func transaction<T>(_ body: () throws -> T) throws -> T {
-        try exec("BEGIN IMMEDIATE")
+        try transact(begin: "BEGIN IMMEDIATE", body)
+    }
+
+    /// Pin a WAL snapshot across statements without reserving the writer lock.
+    func readTransaction<T>(_ body: () throws -> T) throws -> T {
+        try transact(begin: "BEGIN", body)
+    }
+
+    private func transact<T>(begin: String, _ body: () throws -> T) throws -> T {
+        try exec(begin)
         do {
             let r = try body()
             try exec("COMMIT")
