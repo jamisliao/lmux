@@ -2,21 +2,21 @@
 
 ## Approach
 
-在現有的 `SessionIndex`（`sessions.db`）與 `HistoryStore` 之上加入一條低干擾的本機背景摘要管線，並同時供應給 **右側 Inspector** 新增的「脈絡摘要」分頁（取代原「變更 (Diff)」分頁）與 **待確認面板**：
+在現有的 `SessionIndex`（`sessions.db`）與 `HistoryModel` 之上加入一條低干擾的本機背景摘要管線，並同時供應給 **右側 Inspector** 新增的「脈絡摘要」分頁（取代原「變更 (Diff)」分頁）與 **待確認面板**：
 
 ```
 Claude / Codex JSONL
-        │ (既有增量索引 via HistoryStore / HistoryIndexer)
+        │ (既有增量索引 via HistoryModel / HistoryIndexer)
         ▼
-HistoryStore.queue ──▶ SessionIndex (sessions.db: sessions + turns_fts)
+HistoryModel.queue ──▶ SessionIndex (sessions.db: sessions + turns_fts)
         │ (瞬間讀取 pending 批次；不於推論期間佔用 queue)
         ▼
 WorkspaceDigestCoordinator (actor) ──▶ LocalDigestModel (protocol)
         │                                 ├─ macOS 26+: FoundationModels (純文字, maxTokens=150, timeout=12s)
         │                                 └─ macOS <26 / 測試: Unavailable / Mock
-        ▼ (瞬間寫回 HistoryStore.queue)
+        ▼ (瞬間寫回 HistoryModel.queue)
 sessions.db (session_digest_chunks + workspace_digest_cache)
-        │ (0 ms SQLite 讀取，canonical cwd + ts >= now - 3h)
+        │ (非同步 SQLite 快取讀取，canonical cwd + ts >= now - 3h)
         ├─────────────────────────────────────────────┐
         ▼                                             ▼
 AppModel.workspaceDigest                       AskContextBuilder ──▶ AskContextCardView (待確認面板)
@@ -24,9 +24,9 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
 ```
 
 核心原則：
-1. **讀寫完全分離且不阻塞 `HistoryStore.queue`**：`HistoryStore` 維持 `SessionIndex` 唯一擁有者；`WorkspaceDigestCoordinator` 只在讀取未整理批次與寫回摘要的毫秒級瞬間進入 `HistoryStore.queue`，長達 12 秒的模型推論全程在 `queue` 外執行；UI 切換分頁或開啟 **待確認面板** 只讀快取，絕不現場推論。
+1. **讀寫完全分離且不阻塞 `HistoryModel.queue`**：`HistoryModel` 管理 App 內的 `SessionIndex` 連線；`WorkspaceDigestCoordinator` 只在讀取未整理批次與寫回摘要的毫秒級瞬間進入 `HistoryModel.queue`，長達 12 秒的模型推論全程在 `queue` 外執行；UI 切換分頁或開啟 **待確認面板** 只讀快取，絕不現場推論。
 2. **兩階段純文字整理（方案 C）**：先將每 4 輪新增對話壓縮成 1 則帶時間戳的 **對話脈絡小塊**，再以同 canonical `cwd` 最近 3 小時的小塊彙整出 2 句 **工作區脈絡總結**。
-3. **雙入口一致性與安全降級**：兩處共用同一份 `sessions.db` 快取資料；任何不可用、逾時或尚無快取情境下，「脈絡摘要」分頁顯示清楚的狀態提示，**待確認面板** 靜默沿用原本 `TranscriptContextExtractor` 產出的 **Session 上下文補充**。
+3. **雙入口一致性與安全降級**：兩處共用同一份 `sessions.db` 快取。Inspector 可顯示仍有效的小塊或總結，沒有有效內容時顯示對應狀態。待確認面板只有在模型可用且已有有效總結時顯示總結與時間軸，其餘情況沿用原本的 **Session 上下文補充**。
 
 ## Key Decisions
 
@@ -72,13 +72,13 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
      - `id INTEGER PRIMARY KEY`、`session_id TEXT NOT NULL`、`cwd TEXT NOT NULL`、`start_turn INTEGER NOT NULL`、`end_turn INTEGER NOT NULL`、`start_ts REAL NOT NULL`、`end_ts REAL NOT NULL`、`summary TEXT NOT NULL`、`created_at REAL NOT NULL`。
      - 索引：`idx_digest_chunks_cwd_time ON session_digest_chunks(cwd, end_ts DESC)`、`idx_digest_chunks_session ON session_digest_chunks(session_id, end_turn)`。
    - 新增資料表 `workspace_digest_cache`：
-     - `cwd TEXT PRIMARY KEY`、`overview TEXT NOT NULL`、`latest_chunk_ts REAL NOT NULL`、`updated_at REAL NOT NULL`。
-   - 新增共用 `canonicalDigestCwd(_:)` 正規化函式與讀寫方法：`pendingDigestBatches(limit:now:)`（過濾 `sessions.hidden = 0` 並處理 `turns_fts.ts` NULL fallback）、`saveDigestChunk(...)`、`saveWorkspaceOverview(cwd:overview:latestChunkTs:)`、`recentWorkspaceDigest(cwd:windowSeconds:now:)`。
-   - 更新 `purgeCopies(_:)`、`moveToTrash(_:)`、`setHidden(_:_:)`：於同一 transaction（且在 `purgeCopies` 的 `PRAGMA wal_checkpoint(TRUNCATE)` 之前）刪除對應 `session_digest_chunks` 並清除受影響 `cwd` 的 `workspace_digest_cache`。
+     - 以 canonical `cwd` 為主鍵，儲存總結、最早及最晚來源小塊的結束時間、更新時間。最早來源離開三小時視窗時，該總結失效。
+   - 以獨立持久化版本記錄對話來源和工作區小塊集合。寫回小塊或總結時，在同一 SQLite transaction 驗證推論使用的來源版本。App 的 History 連線與索引 helper 的連線共用此驗證。
+   - 隱藏、移至垃圾桶、`purgeCopies`、rewind 和替換既有回合的重新索引，都會使受影響的小塊、總結及進行中的推論失效。`purgeCopies` 在 WAL checkpoint 前完成清理。GUI rewind 暫停摘要舊分支，直到索引確認新分支。
 
 2. **`App/Sources/LmuxUI/History.swift`（Thread-safe 資料庫存取橋接）**
-   - 維持 `HistoryStore` 為 `SessionIndex` 唯一擁有者；若 `box.index == nil` 時按需懶開啟 `SessionIndex`。
-   - 暴露非同步方法（內部派送至 `HistoryStore.queue` 快速完成）：`pendingDigestBatches(limit:)`、`saveDigestChunk(...)`、`saveWorkspaceOverview(...)`、`recentWorkspaceDigest(cwd:windowSeconds:)`。
+   - 維持 `HistoryModel` 為 `SessionIndex` 唯一擁有者；若 `box.index == nil` 時按需懶開啟 `SessionIndex`。
+   - 暴露非同步方法（內部派送至 `HistoryModel.queue` 快速完成）：`pendingDigestBatches(limit:)`、`saveDigestChunk(...)`、`saveWorkspaceOverview(...)`、`recentWorkspaceDigest(cwd:windowSeconds:)`。
    - 在 `refreshNow()`、`purgeCopies`、`moveToTrash`、`setHidden` 完成後通知刷新回呼，驅動 `WorkspaceDigestCoordinator` 與 `AppModel.workspaceDigest` 更新。
 
 3. **`App/Sources/LmuxUI/LocalDigestModel.swift`（本機模型抽象與實作）**
@@ -87,12 +87,12 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
    - 提供 `UnavailableDigestModel` 供舊版 macOS 與測試環境使用。
 
 4. **`App/Sources/LmuxUI/WorkspaceDigestCoordinator.swift`（背景增量排程器）**
-   - 單一串行 `actor`，在 `HistoryStore.refreshNow()` 完成後或低頻計時器（每 2 分鐘）被喚醒。
-   - 透過 `HistoryStore` 非同步取出未整理批次 → 在 `HistoryStore.queue` 之外呼叫 `LocalDigestModel` → 透過 `HistoryStore` 寫回 `session_digest_chunks` 與 `workspace_digest_cache` → 通知 `Controller` 重新載入目前 **workspace** 的 `AppModel.workspaceDigest`。
+   - 單一串行 `actor`，在 `HistoryModel.refreshNow()` 完成後或低頻計時器（每 2 分鐘）被喚醒。
+   - 透過 `HistoryModel` 非同步取出未整理批次 → 在 `HistoryModel.queue` 之外呼叫 `LocalDigestModel` → 透過 `HistoryModel` 寫回 `session_digest_chunks` 與 `workspace_digest_cache` → 通知 `Controller` 重新載入目前 **workspace** 的 `AppModel.workspaceDigest`。
    - App 進入背景／休眠或模型暫時不可用時直接略過，待下次喚醒再續跑。
 
 5. **`App/Sources/LmuxUI/InspectorDigestView.swift` & `RightInspectorView.swift` & `Model.swift` & `Controller.swift` & `WindowFooterView.swift`**
-   - `AppModel` 新增 `workspaceDigest: WorkspaceDigestSnapshot?`；`Controller` 在切換 **workspace**、背景整理寫入完成、或對話隱藏／刪除／清除時自動從 `HistoryStore` 非同步重載目前 `cwd` 快取。
+   - `AppModel` 新增 `workspaceDigest: WorkspaceDigestSnapshot?`；`Controller` 在切換 **workspace**、背景整理寫入完成、或對話隱藏／刪除／清除時自動從 `HistoryModel` 非同步重載目前 `cwd` 快取。
    - 新增 `InspectorDigestView`：
      - 頂部顯示目前 **workspace** 的 **工作區脈絡總結** 卡片（附更新時間）。
      - 下方直接列出最近 3 小時的 **對話脈絡小塊** 時間軸卡片（含時間範圍與摘要文字）。
@@ -102,5 +102,5 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
 
 6. **`App/Sources/LmuxUI/AskContextBuilder.swift` & `AskSessionStore.swift` & `InspectorAskCards.swift`**
    - `AskSessionContext` 新增選填欄位：`workspaceOverview: String?` 與 `recentDigestChunks: [WorkspaceDigestChunk]`（含時間範圍與摘要文字）。
-   - `AskContextBuilder.build(...)` 新增選填參數 `workspaceDigest: WorkspaceDigestSnapshot? = nil`（由呼叫端自 `HistoryStore.recentWorkspaceDigest(...)` 以 0 ms 讀取傳入，保持純函式可測性）。
+   - `AskContextBuilder` 將有效快取獨立合併至上下文，不等待原本的 transcript、Git 或引用讀取。待確認工作階段按來源 pane 的 canonical cwd 讀取快取，並在來源失效或過期時清除既有摘要及拒絕過時回寫。
    - `AskContextCardView` 優先在 **Session 上下文補充** 頂部顯示 **工作區脈絡總結**，並提供預設收合（可點擊展開）的「最近 3 小時時間軸」區塊；無快取時完全維持既有顯示。
