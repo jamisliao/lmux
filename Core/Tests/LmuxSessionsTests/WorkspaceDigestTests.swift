@@ -348,6 +348,32 @@ import Testing
         try FileManager.default.removeItem(at: path)
         #expect(!(try index.canReadAskTranscript(sessionID: fixture.sessionId, path: path.path)))
     }
+
+    @Test func failedSidecarTrashStillInvalidatesARemovedTranscript() throws {
+        let env = try Env()
+        let fixture = fixture()
+        let index = try indexed(env, fixture)
+        let source = env.url(fixture)
+        try FileManager.default.createDirectory(at: source.deletingPathExtension(), withIntermediateDirectories: true)
+        let batch = try #require(index.pendingDigestBatches(now: now).first)
+        #expect(try index.saveDigestChunk(batch: batch, summary: "The removed transcript", now: now))
+        do {
+            _ = try index.moveToTrash(fixture.sessionId) { item in
+                guard canonicalDigestCwd(item.path) == canonicalDigestCwd(source.path) else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                try FileManager.default.removeItem(at: item)
+                return nil
+            }
+            Issue.record("Expected the sidecar move to fail")
+        } catch let error as CocoaError {
+            #expect(error.code == .fileWriteNoPermission)
+        }
+        #expect(!FileManager.default.fileExists(atPath: source.path))
+        #expect(try index.recentWorkspaceDigest(cwd: cwd, now: now).chunks.isEmpty)
+        #expect(try index.digestInvalidations(after: 0).last?.sessionID == fixture.sessionId)
+        #expect(!(try index.canReadAskTranscript(sessionID: fixture.sessionId, path: source.path)))
+    }
 }
 
 private extension SessionIndex {

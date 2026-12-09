@@ -861,6 +861,14 @@ public final class SessionIndex {
     /// unlinked), then drops the session from the index. Returns the items' Trash URLs.
     @discardableResult
     public func moveToTrash(_ id: String) throws -> [URL] {
+        try moveToTrash(id) { url in
+            var result: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+            return result.map { $0 as URL }
+        }
+    }
+
+    func moveToTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL] {
         // A compressed copy goes to the Trash with it, so putting it back stays possible
         // even after the Trash's own transcript copy was edited or lost.
         if archiveDirectory != nil, let r = try? session(id), !r.isArchived, r.agent == .claude { _ = try? archive(id) }
@@ -879,17 +887,21 @@ public final class SessionIndex {
             guard isInside(a, root) else { throw SessionIndexError.outsideRoot(a.path) }
             items.append(a)
         }
+        // Commit removal as soon as the live transcript has moved. An archive or sidecar
+        // can fail separately, after the source is already gone.
         var trashed: [URL] = []
-        for u in items {
-            var result: NSURL?
-            try fm.trashItem(at: u, resultingItemURL: &result)
-            if let result { trashed.append(result as URL) }
+        if let first = items.first, first == jsonl {
+            if let url = try movingItem(first) { trashed.append(url) }
+            items.removeFirst()
         }
         try db.transaction {
             try invalidateDigest(forSessionID: id, path: jsonl.path)
             try rememberRemovedDigestSource(id, path: jsonl.path)
             try db.run("DELETE FROM turns_fts WHERE session_id=?", [id])
             try db.run("DELETE FROM sessions WHERE id=?", [id])
+        }
+        for item in items {
+            if let url = try movingItem(item) { trashed.append(url) }
         }
         return trashed
     }

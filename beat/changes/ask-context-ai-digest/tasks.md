@@ -54,7 +54,7 @@ If the main assertion is `toHaveBeenCalledWith`, rewrite to assert on the functi
   - Add the source generation to `PendingDigestBatch`, and the workspace revision and next expiry to `WorkspaceDigestSnapshot`. Provide explicit public initializers for values constructed in App/tests.
   - `SessionIndex.recentWorkspaceDigest(cwd:windowSeconds:now:) throws -> WorkspaceDigestSnapshot`
 
-- [ ] **Step 1: Write failing unit tests in `Core/Tests/LmuxSessionsTests/WorkspaceDigestTests.swift`**
+- [x] **Step 1: Write failing unit tests in `Core/Tests/LmuxSessionsTests/WorkspaceDigestTests.swift`**
 
 Cover:
 1. `canonicalDigestCwd` normalizes symlink paths (`/tmp` vs `/private/tmp`) and strips trailing `/`.
@@ -70,24 +70,24 @@ Cover:
 11. Suspend inference on an undigested append tail, append while changing that indexed tail, and assert the old batch is rejected even when no persisted chunk overlapped. Repeat with a persisted overlapping chunk and assert its overview is invalidated.
 12. Seed recent chunks and missing, expired and lagging cached overviews. Reopen the database with no pending turns and assert the overview query finds each eligible workspace, honors cooldown before limiting, and omits fully expired workspaces.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `swift test --package-path Core --filter WorkspaceDigestTests`
 Expected: FAIL (types and methods not yet defined)
 
-- [ ] **Step 3: Create `Core/Sources/LmuxSessions/WorkspaceDigest.swift` and extend `SessionIndex.swift`**
+- [x] **Step 3: Create `Core/Sources/LmuxSessions/WorkspaceDigest.swift` and extend `SessionIndex.swift`**
 
 1. Add `session_digest_chunks` and `workspace_digest_cache` tables + `idx_digest_chunks_cwd_time` and `idx_digest_chunks_session` indexes to `SessionIndex.schema` (`CREATE TABLE/INDEX IF NOT EXISTS`).
 2. Add persisted session generations and workspace revisions using additive migrations. Keep tombstones or allocate generations without reusing them across delete/reinsert. Add a unique chunk key for session and turn range. Advance workspace revision on chunk insertion or invalidation even when no overview row exists. Use the existing date parser for FTS timestamps, apply the recent window before selection, reject missing/blank/relative cwd, and keep chronological ordering deterministic. Cap each input batch at four turns and scope it to the indexed session cwd, the project path selected by `SessionIndex`.
 3. Use a module-internal `invalidateDigest(forSessionID:)` shared by purge (before WAL truncation), Trash, hide, rewind, and reindex transactions. Advance session generation on any rewrite of indexed source content, including a changed append tail with no saved chunk. Delete overlapping chunks, invalidate caches under affected stored cwds, and record the invalidation event with the source identity in the same transaction. Release rewind suppression only on positive branch evidence that excludes the old suffix. For an unindexed UUID use the captured transcript baseline to distinguish actual branch progress from indexing the old transcript.
 4. Use one SQL statement or an explicit read transaction for each payload and its version. For overview work, order eligible cwds by oldest work first and apply exclusions before the limit. Save using the transactional checks above, record the source revision and earliest/latest contributing end times, and expose the next expiry of a returned UI snapshot. Until expiry, a cache with a lagging revision can remain readable while remaining eligible for retry.
 
-- [ ] **Step 4: Run Core tests to verify pass**
+- [x] **Step 4: Run Core tests to verify pass**
 
 Run: `swift test --package-path Core --filter WorkspaceDigestTests`
 Expected: PASS (0 failures)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Core/Sources/LmuxSessions/WorkspaceDigest.swift Core/Sources/LmuxSessions/SessionIndex.swift Core/Tests/LmuxSessionsTests/WorkspaceDigestTests.swift
