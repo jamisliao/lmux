@@ -1,0 +1,161 @@
+// @feature: ask-context-ai-digest.feature
+
+import Foundation
+import LmuxSessions
+@testable import LmuxUI
+
+// @scenario: 隱藏、遺忘或刪除對話紀錄時同步清除對應的脈絡小塊與快取
+@MainActor
+func runDigestHistoryChecks(_ report: Report) async {
+    let savedSection = report.section
+    report.section = "workspace-digest history"
+    defer { report.section = savedSection }
+    let controller = makeController()
+    defer { controller.shutdown() }
+    let state = FileManager.default.temporaryDirectory
+        .appendingPathComponent("digest-history-\(UUID().uuidString)", isDirectory: true)
+    let history = HistoryModel(paths: LmuxPaths(environment: ["LMUX_STATE_DIR": state.path]), controller: controller)
+    let cwd = state.appendingPathComponent("workspace", isDirectory: true)
+    let project = history.projectsRoot.appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: cwd.path))
+    let fm = FileManager.default
+    defer {
+        try? fm.removeItem(at: project)
+        try? fm.removeItem(at: state)
+    }
+    let now = Date()
+    let ids = (0..<7).map { _ in UUID().uuidString.lowercased() }
+    func write(_ id: String, message: String = "Original reply", replacing: Bool = true) throws -> URL {
+        let file = project.appendingPathComponent(id + ".jsonl")
+        let turns = (1...4).map { FixtureTurn(prompt: "Digest prompt \($0)", reply: "\(message) \($0)") }
+        try fixtureJSONL(session: id, cwd: cwd.path, turns: turns, start: now.addingTimeInterval(-180))
+            .write(to: file, atomically: replacing, encoding: .utf8)
+        return file
+    }
+    do {
+        try fm.createDirectory(at: cwd, withIntermediateDirectories: true)
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        let files = try ids.dropLast().map { try write($0) }
+        let lazyAllowed = await history.canReadAskTranscript(sessionID: ids[0], path: files[0].path)
+        report.check("reading an ordinary unindexed Ask transcript preserves lazy History",
+                     lazyAllowed && !fm.fileExists(atPath: history.databaseURL.path))
+        let index = try SessionIndex(databaseURL: history.databaseURL, projectsRoot: history.projectsRoot,
+                                     archiveDirectory: history.archiveDirectory, codexHome: history.codexHome)
+        try index.refresh()
+        let batches = try index.pendingDigestBatches(limit: 1_000, now: now).filter { ids.contains($0.sessionID) }
+        guard batches.count == files.count, let first = batches.first else {
+            report.check("test workspace has all completed source batches", false)
+            return
+        }
+        try index.saveDigestChunk(batch: first, summary: "Persisted fixture digest", now: now)
+        let initial = await history.recentWorkspaceDigest(cwd: cwd.path + "/", now: now)
+        report.check("a digest read opens a fresh History connection and returns the persisted chunk",
+                     initial.chunks.map(\.summary) == ["Persisted fixture digest"] && !history.started)
+        for batch in batches.dropFirst() {
+            let saved = await history.saveDigestChunk(batch: batch, summary: batch.sessionID, now: now)
+            report.check("a fresh History saves a source batch before its first refresh", saved)
+        }
+        let initialIDs = await history.recentWorkspaceDigest(cwd: cwd.path, now: now).chunks.map(\.sessionID)
+        report.check("saved chunks are readable through History", Set(initialIDs) == Set(ids.dropLast()))
+
+        var events: [DigestInvalidation] = []
+        var unreadableChunkIDs = Set<String>()
+        var refreshEventCounts: [Int] = []
+        history.onDidInvalidateDigest = { delivered in
+            events += delivered
+            if let freshIndex = try? SessionIndex(databaseURL: history.databaseURL, projectsRoot: history.projectsRoot),
+               let snapshot = try? freshIndex.recentWorkspaceDigest(cwd: cwd.path, now: now) {
+                unreadableChunkIDs.formUnion(Set(delivered.map(\.sessionID)).subtracting(snapshot.chunks.map(\.sessionID)))
+            }
+        }
+        history.onDidRefresh = { refreshEventCounts.append(events.count) }
+        defer {
+            history.onDidInvalidateDigest = nil
+            history.onDidRefresh = nil
+        }
+        await history.refresh()
+        report.check("refresh completion follows the refresh callback", refreshEventCounts.count == 1)
+
+        func delivered(_ id: String, path: URL) -> Bool {
+            events.contains { $0.sessionID == id && $0.path.map(canonicalDigestCwd) == canonicalDigestCwd(path.path)
+                && $0.cwds.contains(canonicalDigestCwd(cwd.path)) }
+                && unreadableChunkIDs.contains(id)
+        }
+        history.hide(ids[0])
+        _ = await waitFor(3) { delivered(ids[0], path: files[0]) }
+        report.check("Hide publishes the committed digest removal", delivered(ids[0], path: files[0]))
+        let trash = await withCheckedContinuation { continuation in
+            history.moveToTrash(ids[1]) { continuation.resume(returning: $0) }
+        }
+        defer { for url in trash { try? fm.removeItem(at: url) } }
+        report.check("Move to Trash publishes the committed removal before completion",
+                     !trash.isEmpty && delivered(ids[1], path: files[1]))
+        let baseline = DigestTranscriptBaseline(path: files[2].path, turnUUIDs: (1...4).map { "\(ids[2])-u\($0)" })
+        let generation = try await history.prepareDigestRewind(sessionID: ids[2], fromTurnUUID: baseline.turnUUIDs[0],
+                                                               transcriptBaseline: baseline)
+        let allowedDuringRewind = await history.canReadAskTranscript(sessionID: ids[2], path: files[2].path)
+        report.check("rewind preparation invalidates the cached source before returning and blocks raw Ask reads",
+                     delivered(ids[2], path: files[2]) && !allowedDuringRewind)
+        try await history.cancelDigestRewind(sessionID: ids[2], generation: generation)
+        let allowedAfterCancellation = await history.canReadAskTranscript(sessionID: ids[2], path: files[2].path)
+        report.check("matching rewind cancellation makes the source readable again", allowedAfterCancellation)
+
+        history.helper = Bundle.main.executableURL
+        _ = try write(ids[3], message: "Helper replacement with a later source generation")
+        let refreshBeforeHelper = refreshEventCounts.count
+        await history.refresh()
+        report.check("helper reindex publishes the committed rewrite before the refresh callback",
+                     delivered(ids[3], path: files[3]) && refreshEventCounts.count == refreshBeforeHelper + 1
+                         && refreshEventCounts.last == events.count)
+        history.helper = nil
+
+        try index.archive(ids[4])
+        try fm.removeItem(at: files[4])
+        await history.refresh()
+        _ = try write(ids[5], message: "Archive restore indexes this changed reply")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            history.resume(ids[4]) { _ in continuation.resume() }
+        }
+        report.check("archive resume publishes a different transcript's committed rewrite",
+                     fm.fileExists(atPath: files[4].path) && delivered(ids[5], path: files[5]))
+
+        try await checkPartialDigestRefresh(report, history: history, file: files[3], changedID: ids[3],
+                                            rejectedID: ids[6], events: { events }, write: write)
+    } catch {
+        report.check("test workspace operations complete", false, String(describing: error))
+    }
+    await history.drain()
+}
+
+@MainActor
+private func checkPartialDigestRefresh(
+    _ report: Report, history: HistoryModel, file: URL, changedID: String, rejectedID: String,
+    events: () -> [DigestInvalidation], write: (String, String, Bool) throws -> URL
+) async throws {
+    func sql(_ statement: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        process.arguments = [history.databaseURL.path, statement]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+    await history.drain()
+    try sql("""
+        CREATE TRIGGER digest_fixture_reject BEFORE INSERT ON sessions
+        WHEN NEW.id = '\(rejectedID)' BEGIN SELECT RAISE(ABORT, 'fixture rejects later refresh batch'); END;
+        """)
+    defer { try? sql("DROP TRIGGER digest_fixture_reject") }
+    let prior = events().filter { $0.sessionID == changedID }.count
+    _ = try write(changedID, "Changed reply in the same file with sufficient bytes for the append candidate", false)
+    _ = try write(rejectedID, "New transcript belongs to the later rejected batch", true)
+    await history.refresh()
+    let committed = events().filter { $0.sessionID == changedID }
+    let matchesFile = committed.last?.path.map(canonicalDigestCwd) == canonicalDigestCwd(file.path)
+    report.check("refresh reports the later transaction failure and delivers the earlier committed invalidation",
+                 history.lastError?.contains("fixture rejects later refresh batch") == true
+                     && committed.count == prior + 1 && matchesFile,
+                 "error=\(history.lastError ?? "nil") count=\(committed.count) prior=\(prior) path=\(committed.last?.path ?? "nil") expected=\(file.path)")
+    await history.refresh()
+    report.check("a committed invalidation is delivered exactly once across refresh retries",
+                 events().filter { $0.sessionID == changedID }.count == prior + 1)
+}

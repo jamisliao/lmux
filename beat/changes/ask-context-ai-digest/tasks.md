@@ -113,7 +113,7 @@ git commit -m "feat(sessions): add workspace digest cache schema, queries, and p
   - `public struct AppleIntelligenceDigestModel: LocalDigestModel` (guarded with `#if canImport(FoundationModels)` and `@available(macOS 26, *)`, `maximumResponseTokens: 150`, 12s timeout)
   - `public enum DigestTextProcessor { static func formatTurnsPrompt(_ turns: [DigestTurnInput]) -> String; static func formatOverviewPrompt(_ chunks: [WorkspaceDigestChunk]) -> String; static func sanitize(_ raw: String, maxSentences: Int) -> String? }`
 
-- [ ] **Step 1: Register the digest suite in the Swift and shell runners, then write failing tests**
+- [x] **Step 1: Register the digest suite in the Swift and shell runners, then write failing tests**
 
 Add Swift dispatch for `--workspace-digest`. In `App/scripts/apptest.sh`, add a named runner with its own `LMUX_STATE_DIR` and explicit `--workspace-digest` argument. Call it from both a focused dispatch branch (before fallback) and the default CI suite. Use existing status and hygiene checks. Verify with a temporary failing digest assertion that both routes execute the digest case and both exit nonzero, then remove the temporary assertion.
 
@@ -123,21 +123,21 @@ Test:
 3. `UnavailableDigestModel` reports `.unsupportedOS` / non-available and throws when invoked.
 4. Exercise the timeout wrapper with an injected deadline and a mock that ignores cancellation until explicitly released. Assert the caller sees the timeout, the late result is discarded, and a second call cannot start underlying inference until the first exits. Limit overview input and record the expiry of the chunks actually sent.
 
-- [ ] **Step 2: Run build to verify it fails**
+- [x] **Step 2: Run build to verify it fails**
 
 Run: `swift build --package-path App`
 Expected: FAIL (`LocalDigestModel` not defined)
 
-- [ ] **Step 3: Implement `App/Sources/LmuxUI/LocalDigestModel.swift`**
+- [x] **Step 3: Implement `App/Sources/LmuxUI/LocalDigestModel.swift`**
 
 Implement the model, sanitizer and SDK availability guards. Use `LanguageModelSession` with `GenerationOptions(maximumResponseTokens: 150)`. Race a retained model task against an injected deadline (12 seconds in production). On deadline, resolve the caller once and request cancellation. Keep the shared inference slot occupied until the original task exits and discard its late value. Apply the same wrapper to chunk and overview calls. Keep the wrapper independently testable without Foundation Models.
 
-- [ ] **Step 4: Run `--workspace-digest` apptest to verify pass**
+- [x] **Step 4: Run `--workspace-digest` apptest to verify pass**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add App/Sources/LmuxUI/LocalDigestModel.swift App/Sources/lmux-apptest/WorkspaceDigestTests.swift App/Sources/lmux-apptest/main.swift App/scripts/apptest.sh
@@ -166,32 +166,32 @@ git commit -m "feat(ui): add LocalDigestModel protocol, sanitizer, and Foundatio
   - `HistoryModel.prepareDigestRewind(sessionID:fromTurnUUID:transcriptBaseline:) async throws -> Int64` and `cancelDigestRewind(sessionID:generation:) async throws` bridge Task 1 on the same queue. Capture the pre-mutation transcript identity and branch boundary from the active pane and its transcript before preparing. Retain the marker even if the current index has no matching row.
   - `HistoryModel.recentWorkspaceDigest(cwd:windowSeconds:now:) async -> WorkspaceDigestSnapshot` (logs error & returns empty `WorkspaceDigestSnapshot(cwd: canonicalDigestCwd(cwd), ...)` on SQLite failure)
 
-- [ ] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
+- [x] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
 
 Test:
 1. Calling `recentWorkspaceDigest` and `saveDigestChunk` on a fresh `HistoryModel` (before `refreshNow()`) lazily opens `SessionIndex` on `HistoryModel.queue` and returns persisted chunks without crashing.
 2. `refreshNow()` invokes `onDidRefresh`. Production `hide(_:)` and `moveToTrash(_:)`, rewind preparation, and helper reindex that rewrites indexed turns invoke `onDidInvalidateDigest` after commit. Assert the callback sees invalidated data, including when no model work is pending.
 3. Resume a transcript from the archive while another transcript was rewritten, and assert its invalidation is delivered after restore-triggered reindex. Also simulate a refresh that commits one invalidation batch and fails later. Assert the committed invalidation is still delivered exactly once.
 
-- [ ] **Step 2: Run `--workspace-digest` to verify failure**
+- [x] **Step 2: Run `--workspace-digest` to verify failure**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: FAIL (missing `HistoryModel` digest methods/callbacks)
 
-- [ ] **Step 3: Implement async digest bridge methods and callbacks in `App/Sources/LmuxUI/History.swift`**
+- [x] **Step 3: Implement async digest bridge methods and callbacks in `App/Sources/LmuxUI/History.swift`**
 
 Reuse a private `ensureIndex(box:db:root:archive:codex:)` on `HistoryModel.queue`. Implement the async bridge via checked continuations. Log SQLite failures and make rejected writes observable to the coordinator. Drain committed invalidations with one queue-owned cursor after hide, Trash, rewind, helper or direct refresh, and `resume`/archive restore. Drain after errors as well because an earlier transaction may have committed. Deliver events on the main actor before `onDidRefresh` starts another pass.
 
-- [ ] **Step 3a: Connect the existing rewind entry point in `App/Sources/LmuxUI/Rewind.swift`**
+- [x] **Step 3a: Connect the existing rewind entry point in `App/Sources/LmuxUI/Rewind.swift`**
 
 Prepare suppression before the earliest key that can remove a turn. Cover interrupt Esc when the latest unanswered turn can be taken back (even when the requested target is older), the first Return on a rewind-list row which can restore immediately without a checkpoint, and the final confirmation when shown. Keep the affected boundary conservative through the flow and preserve last-moment screen and focus checks after every async prepare. Abort via the existing rewind failure path if suppression cannot be recorded for a tracked source. Clear only the matching attempt when it is known that no mutation-capable key took effect. When the result is ambiguous, retain suppression until transcript evidence resolves it. Task 11 covers all three paths with fake Claude.
 
-- [ ] **Step 4: Run `--workspace-digest` and `--history-isolation` to verify pass**
+- [x] **Step 4: Run `--workspace-digest` and `--history-isolation` to verify pass**
 
 Run: `App/scripts/apptest.sh --workspace-digest && App/scripts/apptest.sh --history-isolation`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add App/Sources/LmuxUI/History.swift App/Sources/LmuxUI/Rewind.swift App/Sources/lmux-apptest/WorkspaceDigestTests.swift
@@ -216,7 +216,7 @@ git commit -m "feat(history): expose thread-safe async workspace digest bridge o
   - `func triggerNow()`
   - `func runOnePass(now: Date = Date()) async -> Bool`
 
-- [ ] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
+- [x] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
 
 Using a deterministic mock `LocalDigestModel`:
 1. Happy path: `runOnePass()` summarizes pending turns into a chunk, updates 3h workspace overview, fires `onDigestUpdated(canonicalCwd)`, and a second `runOnePass()` returns `false` without re-invoking the model.
@@ -230,12 +230,12 @@ Using a deterministic mock `LocalDigestModel`:
 7. Stop while a write is queued behind controlled History work. Assert stop completes after any admitted write and no later result enqueues another write or publishes a callback. Verify a timed-out model that ignores cancellation keeps its inference slot until exit.
 8. Start with an inactive app, assert no model calls or writes, then activate and tick to persist a chunk. Restart from recent chunks and no pending turns. In separate cases use a missing, expired and lagging overview, including a previous failed overview after a successful chunk save. Assert the retry invokes only overview inference and publishes its new result.
 
-- [ ] **Step 2: Run `--workspace-digest` to verify failure**
+- [x] **Step 2: Run `--workspace-digest` to verify failure**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: FAIL (`WorkspaceDigestCoordinator` not defined)
 
-- [ ] **Step 3: Implement `App/Sources/LmuxUI/WorkspaceDigestCoordinator.swift`**
+- [x] **Step 3: Implement `App/Sources/LmuxUI/WorkspaceDigestCoordinator.swift`**
 
 Implement single serial `actor` (<= 220 lines):
 1. Acquire the one-pass flag before any suspension and clear it on exit. Coalesce timer and refresh triggers while a pass runs and guard availability and foreground state. On stop, reject new work, cancel the timer and active pass, and drain admitted database saves before returning. Reject callback publication and further save admission from a stopped run using a run generation. Keep the underlying inference slot occupied per Task 2 even when a cancelled pass has returned.
@@ -244,12 +244,12 @@ Implement single serial `actor` (<= 220 lines):
 4. Query `pendingWorkspaceOverviews` on later ticks even when no pending batch is found. Exclude workspaces in overview cooldown before limiting candidates, and key cooldown by cwd and source revision so an updated input set is independently eligible. After a new chunk, try its cwd through the same snapshot contract. Bound the prompt and save using the captured revision and actual input expiry against the current clock. On failure keep the last readable overview and mark the input revision eligible for retry after cooldown.
 5. Notify `onDigestUpdated` for committed chunks or overviews only. Verify the model callback cannot publish a stale read after removal or stop.
 
-- [ ] **Step 4: Run `--workspace-digest` to verify pass**
+- [x] **Step 4: Run `--workspace-digest` to verify pass**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add App/Sources/LmuxUI/WorkspaceDigestCoordinator.swift App/Sources/lmux-apptest/WorkspaceDigestTests.swift
@@ -271,7 +271,7 @@ git commit -m "feat(ui): add WorkspaceDigestCoordinator serial background digest
   - `public enum DisplayState: Equatable { case content(overview: String?, chunks: [WorkspaceDigestChunk]), empty, unavailable(title: String, detail: String) }`
   - `public static func displayState(for snapshot: WorkspaceDigestSnapshot?, availability: LocalDigestAvailability) -> DisplayState`
 
-- [ ] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
+- [x] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
 
 Test `InspectorDigestView.displayState(for:availability:)`:
 1. Snapshot with overview + chunks → `.content` (even when `availability == .modelNotReady`, cached content still renders).
@@ -279,24 +279,24 @@ Test `InspectorDigestView.displayState(for:availability:)`:
 3. Empty snapshot + `.available` → `.empty`.
 4. Empty snapshot + `.unsupportedOS`, `.appleIntelligenceNotEnabled`, `.modelNotReady`, and `.unavailable("reason")` → `.unavailable(title:detail:)` with clear zh-TW message.
 
-- [ ] **Step 2: Run `--workspace-digest` to verify failure**
+- [x] **Step 2: Run `--workspace-digest` to verify failure**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: FAIL (`InspectorDigestView` not defined)
 
-- [ ] **Step 3: Implement `App/Sources/LmuxUI/InspectorDigestView.swift`**
+- [x] **Step 3: Implement `App/Sources/LmuxUI/InspectorDigestView.swift`**
 
 Follow `InspectorTraceView` / `InspectorDocumentsView` Liquid Glass card styling (`T.Colors.glassCard`, `T.Colors.glassBorder`, `T.Colors.textPrimary/Secondary/Tertiary`, <= 220 lines):
 - Top section (when `overview` non-empty): **工作區脈絡總結** card with `sparkles` icon, 2-sentence overview text, and formatted updated time.
 - Bottom section (when `chunks` non-empty): **最近 3 小時時間軸** vertical list of **對話脈絡小塊** cards with `HH:mm–HH:mm` time range pill and summary text.
 - Empty / unavailable states: centered icon + title + concise zh-TW explanation (never blocks main thread, never shows alert).
 
-- [ ] **Step 4: Run `--workspace-digest` to verify pass**
+- [x] **Step 4: Run `--workspace-digest` to verify pass**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add App/Sources/LmuxUI/InspectorDigestView.swift App/Sources/lmux-apptest/WorkspaceDigestTests.swift
@@ -321,31 +321,31 @@ git commit -m "feat(ui): add InspectorDigestView for workspace overview and 3h t
   - `AskContextBuilder.applyingWorkspaceDigest(_:availability:to:) -> AskSessionContext`, plus a legacy builder taking a captured source and a source-eligibility check.
   - An Ask source value with immutable pane ID, session/transcript identity, path and canonical cwd. Define injectable closures for cache loading, availability and source eligibility, and a pending-session invalidation operation. Task 8 supplies production dependencies.
 
-- [ ] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
+- [x] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
 
 Test:
 1. An available model and valid nonblank overview enable the digest section. An unavailable model with a seeded cache, or an available model with only chunks, falls back to the original transcript context.
 2. `AskSessionContext.isEmpty` returns `false` when only `workspaceOverview` is non-empty OR only `recentDigestChunks` is non-empty, and `true` when all fields (including whitespace-only overview) are empty.
 3. Use injected loaders to simulate workspace A selected while pane B issues the Ask, and assert only B's digest is used. Pause the injected legacy enrichment and assert it can neither delay a warm digest nor restore one cleared from an open or queued Ask. Task 8 tests the same behavior with production wiring.
 
-- [ ] **Step 2: Run `--workspace-digest` to verify failure**
+- [x] **Step 2: Run `--workspace-digest` to verify failure**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: FAIL (missing `workspaceOverview` / `recentDigestChunks` on `AskSessionContext`)
 
-- [ ] **Step 3: Update `AskSessionStore.swift`, `AskContextBuilder.swift`, and `AskControl.swift`**
+- [x] **Step 3: Update `AskSessionStore.swift`, `AskContextBuilder.swift`, and `AskControl.swift`**
 
 1. `AskSessionStore.swift`: add `public var workspaceOverview: String? = nil` and `public var recentDigestChunks: [WorkspaceDigestChunk] = []` to `AskSessionContext`; update `isEmpty` to check `(workspaceOverview?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && recentDigestChunks.isEmpty`.
 2. `AskContextBuilder.swift`: add a synchronous digest projection that copies the trimmed overview and timeline only for `.available` and a valid nonblank overview. Keep legacy extraction independent.
 3. Capture the immutable Ask source from the pane when the Ask is created. Keep source-specific legacy extraction and digest projection independently testable with injected loaders. Separate cache publication from transcript/Git/ref enrichment and have legacy enrichment merge only its own fields into the latest context. Task 8 wires the asynchronous production loading path.
 4. In `AskSessionStore.swift`, invalidate open and queued sessions by source identity and affected cwd. Clear all materialized transcript-derived fields such as title, initial goal, recent turns and transcript-derived file lists for affected sources. Clear digest fields for affected cwds. Increment load generations before restarting reads. Match the captured identity and generation on every completion. Check source eligibility against the current History visibility and effective rewind boundary for both in-flight and newly created Asks. Permit eligible visible, unindexed transcripts so the normal legacy fallback still works. Test a pre-populated Ask and a fresh Ask with a hidden or rewound transcript whose old bytes remain on disk.
 
-- [ ] **Step 4: Run `--workspace-digest` and `--inspector-ask` to verify pass**
+- [x] **Step 4: Run `--workspace-digest` and `--inspector-ask` to verify pass**
 
 Run: `App/scripts/apptest.sh --workspace-digest && App/scripts/apptest.sh --inspector-ask`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add App/Sources/LmuxUI/AskSessionStore.swift App/Sources/LmuxUI/AskContextBuilder.swift App/Sources/LmuxUI/AskControl.swift App/Sources/lmux-apptest/WorkspaceDigestTests.swift
@@ -365,30 +365,30 @@ git commit -m "feat(ask): pass cached workspace digest into AskSessionContext wi
 - Produces:
   - `AskContextCardView` displaying **工作區脈絡總結** at the top of `expandedDetails(_:)` + default-collapsed disclosure `"最近 3 小時時間軸（N）"` expanding `recentDigestChunks`; completely hidden when both are empty/nil (preserving exact legacy zero-token UI).
 
-- [ ] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
+- [x] **Step 1: Add failing behavior tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
 
 Test:
 1. `AskContextCardView.hasVisibleContent` returns `true` for overview-only context and chunks-only context, and `false` for empty context.
 2. Rendering `AskContextCardView` via `NSHostingView` with overview + chunks displays the overview text and `"最近 3 小時時間軸（N）"` toggle button (default collapsed), and when overview + chunks are nil/empty, renders legacy fields without the digest section.
 
-- [ ] **Step 2: Run `--workspace-digest` to verify failure**
+- [x] **Step 2: Run `--workspace-digest` to verify failure**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: FAIL (digest section not rendered in `AskContextCardView`)
 
-- [ ] **Step 3: Update `App/Sources/LmuxUI/InspectorAskCards.swift`**
+- [x] **Step 3: Update `App/Sources/LmuxUI/InspectorAskCards.swift`**
 
 Add `@State private var isTimelineExpanded = false`. At the top of `expandedDetails(_ ctx: AskSessionContext)`:
 - If `let overview = ctx.workspaceOverview, !overview.isEmpty`, render a highlighted overview block (`sparkles` icon + `"工作區脈絡總結"` + `overview`).
 - If `!ctx.recentDigestChunks.isEmpty`, render a compact disclosure button (`chevron.right` / `chevron.down` + `"最近 3 小時時間軸（\(ctx.recentDigestChunks.count)）"`, accessibilityIdentifier `"ask-digest-timeline-toggle"`) that reveals the chronological chunk list when toggled.
 - When both are absent/empty, render nothing extra so legacy fallback UI is unchanged.
 
-- [ ] **Step 4: Run `--workspace-digest` and `--inspector-ask` to verify pass**
+- [x] **Step 4: Run `--workspace-digest` and `--inspector-ask` to verify pass**
 
 Run: `App/scripts/apptest.sh --workspace-digest && App/scripts/apptest.sh --inspector-ask`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add App/Sources/LmuxUI/InspectorAskCards.swift App/Sources/lmux-apptest/WorkspaceDigestTests.swift
@@ -414,7 +414,7 @@ git commit -m "feat(ask): render workspace overview and expandable 3h timeline i
   - `Controller.digestCoordinator: WorkspaceDigestCoordinator`
   - `Controller.reloadWorkspaceDigest(for cwd: String?)` (asynchronous cached read updating `model.workspaceDigest` & refreshing `model.digestAvailability`, guarding against stale workspace switches)
 
-- [ ] **Step 1: Add failing integration tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
+- [x] **Step 1: Add failing integration tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
 
 Test:
 1. Verify headless apptest and the bundled-app headless benchmark select the unavailable model by default. The real-window fixture explicitly passes the unavailable model. An injected mock uses a foreground override.
@@ -424,12 +424,12 @@ Test:
 5. Start without a DB and with the model initially not ready. Switch to available without opening History and assert indexing starts once and enables digest production.
 6. Seed a saved workspace and a valid persisted digest, then pause the startup indexing helper. Assert the cached digest is published before helper completion. Separately hold a cache result across its expiry and assert neither Inspector nor queued Ask activation displays that result, even briefly.
 
-- [ ] **Step 2: Run `--workspace-digest` to verify failure**
+- [x] **Step 2: Run `--workspace-digest` to verify failure**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: FAIL (`workspaceDigest` / `digestCoordinator` not wired)
 
-- [ ] **Step 3: Wire Controller lifecycle and production Ask loading**
+- [x] **Step 3: Wire Controller lifecycle and production Ask loading**
 
 1. `Model.swift`: add `public var workspaceDigest: WorkspaceDigestSnapshot?` and `public var digestAvailability: LocalDigestAvailability = .unsupportedOS` on `AppModel`.
 2. `Controller.swift`:
@@ -440,12 +440,12 @@ Expected: FAIL (`workspaceDigest` / `digestCoordinator` not wired)
    - Serve warm valid snapshots without waiting for a History helper or legacy Ask enrichment. Publish a cold SQLite read asynchronously. Keep retained snapshots scoped to the current Inspector and pending Ask cwds.
 3. `AskControl.swift`: inject cache, availability and source-eligibility loaders from the Controller/History runtime. Check the captured session/path and effective branch before applying raw context, including on a newly opened Ask. Verify expired, stale-generation or suppressed raw and digest results cannot merge into an existing session.
 
-- [ ] **Step 4: Run `--workspace-digest` to verify pass**
+- [x] **Step 4: Run `--workspace-digest` to verify pass**
 
 Run: `App/scripts/apptest.sh --workspace-digest`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add App/Sources/LmuxUI/{Model,Controller,AskControl}.swift App/Sources/lmux-apptest/{WorkspaceDigestTests,RealWindow}.swift
@@ -473,7 +473,7 @@ git commit -m "feat(ui): wire WorkspaceDigestCoordinator lifecycle and AppModel.
   - `RightInspectorView.tabLabel(.digest, compact:)` returning `compact ? "脈絡" : "脈絡摘要"`, `iconName(.digest)` returning `"sparkles"`
   - Read-only Git status view in `WindowFooterView` pinned with `accessibilityIdentifier("footer-git-button")` (no click navigation, no button hover highlight)
 
-- [ ] **Step 1: Perform atomic `.diff` → `.digest` swap across `LmuxUI`**
+- [x] **Step 1: Perform atomic `.diff` → `.digest` swap across `LmuxUI`**
 
 1. `Model.swift`: replace `case diff` with `case digest` in `InspectorTab`.
 2. `RightInspectorView.swift`: replace `DiffContent`/`diffContent` with `DigestContent`/`digestContent`; update `visibleTabs`, `tabLabel`, `iconName(.digest)` → `"sparkles"`, `body` switch, `nonAskFallbackContent`, and `RightInspectorHostView` to render `InspectorDigestView(snapshot: model.workspaceDigest, availability: model.digestAvailability)`.
@@ -481,11 +481,11 @@ git commit -m "feat(ui): wire WorkspaceDigestCoordinator lifecycle and AppModel.
 4. In `Controller.swift` and `Agent.swift`, keep summary refresh and watch the active worktree with `includeHunks: false`. Remove `refreshDiffHunksIfVisible` and all callers, including `AskControl.swift`. Preserve standalone `GitDiffService` hunk support and Ask Git Diff refs.
 5. Delete `App/Sources/LmuxUI/InspectorDiffView.swift`.
 
-- [ ] **Step 2: Verify the Inspector migration**
+- [x] **Step 2: Verify the Inspector migration**
 
 Run `swift build --package-path App --target LmuxUI`, then `rg -n 'InspectorDiffView|refreshDiffHunksIfVisible|inspectorTab[[:space:]]*==[[:space:]]*[.]diff|onInspectTab[?][(][.]diff[)]' App/Sources/LmuxUI -g '*.swift'`. Expect a successful build and ripgrep exit 1 with no matches.
 
-- [ ] **Step 3: Stage the tab swap for a joint commit with Task 10**
+- [x] **Step 3: Stage the tab swap for a joint commit with Task 10**
 
 ```bash
 git add App/Sources/LmuxUI/{Model,RightInspectorView,WindowFooterView,Controller,Agent,AskControl,InspectorDiffView}.swift
@@ -506,7 +506,7 @@ git add App/Sources/LmuxUI/{Model,RightInspectorView,WindowFooterView,Controller
 - Consumes: `InspectorTab.digest` & read-only `footer-git-button` (Task 9)
 - Produces: All 5 migrated `lmux-apptest` files compiling and passing, plus legacy `"inspectorTab": "diff"` → `.preview` decode fallback coverage.
 
-- [ ] **Step 1: Migrate `.diff` references across the 5 existing `lmux-apptest` files**
+- [x] **Step 1: Migrate `.diff` references across the 5 existing `lmux-apptest` files**
 
 1. `PreviewInteractions.swift` & `AgentHUDUITests.swift`: replace `.diff` tab switch with `.digest`.
 2. `LiquidGlassTelemetryTests.swift`: remove `InspectorDiffView.displayState` / `InspectorDiffView.resolvePreviewURL` assertions (superseded by `InspectorDigestView.displayState` in Task 5); update persistence restore check to `.digest` AND add explicit test that legacy JSON `"inspectorTab": "diff"` decodes safely as `.preview`.
@@ -514,7 +514,7 @@ git add App/Sources/LmuxUI/{Model,RightInspectorView,WindowFooterView,Controller
 3. `InspectorAskTests.swift`: update `visibleTabs` expectations to include `.digest` instead of `.diff`; replace `.diff` save/restore assertions with `.digest`; remove F5 `.diff` `includeHunks` test.
 4. `LiquidGlassWorkbenchTests.swift`: replace `.diff` tab switching/restore checks with `.digest`; update `footer-git-button` check to verify Git branch and `+adds -dels` text remain rendered while clicking does NOT switch `model.inspectorTab` or open Diff.
 
-- [ ] **Step 2: Run all migrated `lmux-apptest` suites**
+- [x] **Step 2: Run all migrated `lmux-apptest` suites**
 
 Run:
 ```bash
@@ -528,7 +528,7 @@ App/scripts/apptest.sh --statusline
 ```
 Expected: ALL PASS (0 failures)
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add App/Sources/lmux-apptest/PreviewInteractions.swift App/Sources/lmux-apptest/AgentHUDUITests.swift App/Sources/lmux-apptest/LiquidGlassTelemetryTests.swift App/Sources/lmux-apptest/InspectorAskTests.swift App/Sources/lmux-apptest/LiquidGlassWorkbenchTests.swift
@@ -551,25 +551,27 @@ git commit -m "feat(ui): replace Inspector Diff with Digest and migrate app test
 - Consumes: All tasks 1–10
 - Produces: Complete E2E coverage for Inspector Digest, Ask panel overview + expandable timeline, and privacy cleanup; `# @covered-by:` traceability annotations; full passing test suite; manual Light/Dark UX verification.
 
-- [ ] **Step 1: Add cross-boundary E2E tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
+- [x] **Step 1: Add cross-boundary E2E tests in `App/Sources/lmux-apptest/WorkspaceDigestTests.swift`**
 
 Verify with real `Controller` + `RightInspectorHostView` + `AskContextCardView` + pre-seeded `sessions.db`:
 1. Seed two Git workspaces with distinct digest, footer, titlebar and preview content. Drive sidebar selection and assert the mounted Inspector shows the selected workspace's overview and timeline with zero model calls. Verify both tab labels and absence of the retired tab.
 2. Extend the terminal `lmux ask` CLI test. With background model inference suspended, open a real Ask and assert warm overview and the default-collapsed timeline appear without an additional model call. Click to reveal the timeline. With unavailable-with-cache and chunks-only cases, assert a real legacy transcript retains its original fields with no digest section.
 3. Extend the fake-Claude harness with an isolated seeded controller so the shared History laziness test remains valid. Exercise final checkpoint confirmation, no-checkpoint list Return and interrupt Esc with an unanswered latest turn, including an attempt aimed at an older turn. Assert Inspector and pre-populated open and queued Ask sessions drop removed text before the source is rewritten, and a fresh Ask or late completion cannot restore raw or generated text. Cover definite no-send and ambiguous outcomes. Also cover hide and Trash through the production History API and purge and rewrite at the Core boundary.
 
-- [ ] **Step 2: Annotate scenario coverage and run the full suite**
+- [x] **Step 2: Annotate scenario coverage and run the full suite**
 
 Add exact test-side `@feature` and `@scenario` annotations and matching `# @covered-by:` paths. Retain mappings for unchanged scenarios. Run `App/scripts/apptest.sh --workspace-digest`, `App/scripts/apptest.sh --rewind`, then `scripts/test-local.sh`. Expect all to pass and the default App suite to report the digest cases.
 
-- [ ] **Step 3: Manual UX visual verification (Light & Dark themes)**
+Implementation checks passed across two runs of the same code. The full run used an isolated temporary directory and passed the bundle, default App suite (including all 75 digest checks), simulated IME, idle and performance stages. Its legacy hook install fixture failed under that temporary directory. A `scripts/test-local.sh --core-only` rerun with the system temporary directory passed Core and hook latency. The focused digest, rewind and history isolation runs also passed.
+
+- [x] **Step 3: Manual UX visual verification (Light & Dark themes)**
 
 Launch built app and verify:
 - `InspectorDigestView` in **High-Key Crystal (Light)** and **Obsidian Midnight (Dark)** across `.content`, `.empty`, and `.unavailable` states, and compact (`脈絡`) vs wide (`脈絡摘要`) Inspector widths.
 - `AskContextCardView` overview card + collapsed/expanded `"最近 3 小時時間軸（N）"` and empty fallback.
 - `WindowFooterView` Git stats render cleanly with non-interactive appearance (no hover highlight or click navigation).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add App/Sources/lmux-apptest/{WorkspaceDigestTests,InspectorAskTests,P2Tests,LiquidGlassWorkbenchTests}.swift beat/changes/ask-context-ai-digest/features/{ask-context-ai-digest,liquid-glass-app}.feature

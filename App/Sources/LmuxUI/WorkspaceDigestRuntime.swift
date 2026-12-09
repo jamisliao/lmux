@@ -1,0 +1,238 @@
+import AppKit
+import Foundation
+import LmuxSessions
+
+extension LmuxController {
+    var selectedDigestDirectory: String? {
+        model.selected?.focusedPane?.cwd ?? model.selected?.panes.first?.cwd
+    }
+
+    var digestAvailability: LocalDigestAvailability { model.digestAvailability }
+    var digestCoordinator: WorkspaceDigestCoordinator? { workspaceDigestRuntime?.coordinator }
+
+    func warmWorkspaceDigest(for cwd: String) -> WorkspaceDigestSnapshot? {
+        workspaceDigestRuntime?.warmSnapshot(canonicalDigestCwd(cwd))
+    }
+
+    func configureAskContextLoader() {
+        askStore.onContextPromotion = { [weak self] session in self?.populateLegacyAskContext(session) }
+        askContextLoader = AskSessionContextLoader(
+            warmSnapshot: { [weak self] cwd in self?.warmWorkspaceDigest(for: cwd) },
+            loadSnapshot: { [weak self] cwd in await self?.workspaceDigestRuntime?.snapshot(cwd) },
+            availability: { [weak self] in self?.digestAvailability ?? .unsupportedOS },
+            canReadTranscript: { [weak self] source in
+                guard let self else { return false }
+                guard let sessionID = source.sessionID, let path = source.transcriptPath else { return true }
+                return await self.history.canReadAskTranscript(sessionID: sessionID, path: path)
+            }
+        )
+    }
+
+    func beginStoppingWorkspaceDigest() {
+        guard digestShutdownTask == nil, let workspaceDigestRuntime else { return }
+        digestShutdownTask = Task { await workspaceDigestRuntime.stop() }
+    }
+
+    public func waitForWorkspaceDigestShutdown() async {
+        beginStoppingWorkspaceDigest()
+        await digestShutdownTask?.value
+    }
+
+    public var hasWorkspaceDigestRuntime: Bool { workspaceDigestRuntime != nil }
+}
+
+@MainActor
+final class WorkspaceDigestRuntime {
+    private weak var controller: LmuxController?
+    private let history: HistoryModel
+    private let model: any LocalDigestModel
+    let coordinator: WorkspaceDigestCoordinator
+    private var snapshots: [String: WorkspaceDigestSnapshot] = [:]
+    private var revisions: [String: Int] = [:]
+    private var selectedKey: String?
+    private var selectionGeneration = 0
+    private var expiryTask: Task<Void, Never>?
+    private var availabilityTask: Task<Void, Never>?
+    private var stopped = false
+    private var started = false
+    private var historyLaunched = false
+
+    init(controller: LmuxController, history: HistoryModel, model: any LocalDigestModel) {
+        self.controller = controller
+        self.history = history
+        self.model = model
+        self.coordinator = WorkspaceDigestCoordinator(storage: history, model: model, isAppActive: { [weak controller] in
+            controller?.isAppActive == true
+        }, onDigestUpdated: { [weak controller] cwd in
+            controller?.workspaceDigestRuntime?.digestDidChange(cwd)
+        })
+    }
+
+    static func defaultModel(headless: Bool) -> any LocalDigestModel {
+        #if canImport(FoundationModels)
+        if !headless, #available(macOS 26.0, *) { return AppleIntelligenceDigestModel() }
+        #endif
+        return UnavailableDigestModel()
+    }
+
+    func start(cwd: String?) {
+        guard !started, !stopped else { return }
+        started = true
+        history.onDidInvalidateDigest = { [weak self] events in self?.invalidate(events) }
+        history.onDidRefresh = { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.refreshAvailability()
+            Task { await self.coordinator.triggerNow() }
+        }
+        let initial = setSelection(cwd)
+        Task { [weak self] in
+            guard let self else { return }
+            if let initial { await initial.value }
+            guard !self.stopped else { return }
+            // Publish the initial persisted snapshot before the helper takes History's queue.
+            self.history.launch()
+            self.historyLaunched = true
+            await self.coordinator.start()
+            self.refreshAvailability()
+            await self.coordinator.triggerNow()
+        }
+        if !(model is UnavailableDigestModel) {
+            availabilityTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                    self?.refreshAvailability()
+                }
+            }
+        }
+    }
+
+    func stop() async {
+        stopped = true
+        expiryTask?.cancel()
+        availabilityTask?.cancel()
+        snapshots.removeAll()
+        await coordinator.stop()
+    }
+
+    func refreshAvailability() {
+        guard started, !stopped, let controller else { return }
+        let availability = model.availability
+        let changed = controller.model.digestAvailability != availability
+        controller.model.digestAvailability = availability
+        if availability == .available, historyLaunched {
+            history.start()
+            if changed { Task { await coordinator.triggerNow() } }
+        }
+        if changed { controller.refreshAskWorkspaceDigests() }
+    }
+
+    @discardableResult
+    func setSelection(_ raw: String?) -> Task<Void, Never>? {
+        guard started, !stopped else { return nil }
+        let key = raw.map(canonicalDigestCwd).flatMap { $0.isEmpty ? nil : $0 }
+        guard key != selectedKey else { return nil }
+        selectedKey = key
+        selectionGeneration += 1
+        controller?.model.workspaceDigest = key.flatMap(warmSnapshot)
+        pruneSnapshots()
+        return key.flatMap(reloadSelected)
+    }
+
+    func warmSnapshot(_ cwd: String) -> WorkspaceDigestSnapshot? {
+        guard !stopped, let snapshot = snapshots[cwd], isCurrent(snapshot) else { return nil }
+        return snapshot
+    }
+
+    func snapshot(_ raw: String) async -> WorkspaceDigestSnapshot? {
+        let cwd = canonicalDigestCwd(raw)
+        guard !cwd.isEmpty, !stopped else { return nil }
+        if let cached = warmSnapshot(cwd) { return cached }
+        guard FileManager.default.fileExists(atPath: history.databaseURL.path) else { return nil }
+        let revision = revisions[cwd, default: 0]
+        let snapshot = await history.recentWorkspaceDigest(cwd: cwd)
+        guard !stopped, !Task.isCancelled, revision == revisions[cwd, default: 0], isCurrent(snapshot) else { return nil }
+        if interestedCwds.contains(cwd) {
+            snapshots[cwd] = snapshot
+            scheduleExpiry()
+        }
+        return snapshot
+    }
+
+    @discardableResult
+    private func reloadSelected(_ key: String) -> Task<Void, Never> {
+        let generation = selectionGeneration
+        return Task { [weak self] in
+            guard let self else { return }
+            let result = await self.snapshot(key)
+            guard !self.stopped, generation == self.selectionGeneration, key == self.selectedKey else { return }
+            self.controller?.model.workspaceDigest = result.flatMap { self.isCurrent($0) ? $0 : nil }
+        }
+    }
+
+    private func digestDidChange(_ cwd: String) {
+        guard !stopped, interestedCwds.contains(cwd) else { return }
+        revisions[cwd, default: 0] += 1
+        snapshots[cwd] = nil
+        if selectedKey == cwd { reloadSelected(cwd) }
+        controller?.refreshAskWorkspaceDigests(cwds: [cwd])
+    }
+
+    private func invalidate(_ events: [DigestInvalidation]) {
+        guard !stopped, let controller else { return }
+        let affected = Set(events.flatMap(\.cwds))
+        for cwd in affected {
+            revisions[cwd, default: 0] += 1
+            snapshots[cwd] = nil
+        }
+        if let selectedKey, affected.contains(selectedKey) {
+            controller.model.workspaceDigest = nil
+            reloadSelected(selectedKey)
+        }
+        controller.invalidateAskContexts(events)
+        controller.refreshAskWorkspaceDigests(cwds: affected)
+        pruneSnapshots()
+    }
+
+    private var interestedCwds: Set<String> {
+        var keys = controller?.model.askStore.pendingContextCwds ?? []
+        if let selectedKey { keys.insert(selectedKey) }
+        return keys
+    }
+
+    func pruneSnapshots() {
+        let interested = interestedCwds
+        snapshots = snapshots.filter { interested.contains($0.key) }
+        scheduleExpiry()
+    }
+
+    private func scheduleExpiry() {
+        expiryTask?.cancel()
+        let expiries = snapshots.values.compactMap(\.nextExpiry)
+        let askExpiry = controller?.model.askStore.nextWorkspaceDigestExpiry
+        guard let deadline = (expiries + [askExpiry].compactMap { $0 }).min() else { return }
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(deadline.timeIntervalSinceNow, 0))) } catch { return }
+            self?.expire()
+        }
+    }
+
+    private func expire() {
+        guard !stopped, let controller else { return }
+        let expired = Set(snapshots.filter { !isCurrent($0.value) }.keys)
+        for cwd in expired {
+            revisions[cwd, default: 0] += 1
+            snapshots[cwd] = nil
+        }
+        if let selectedKey, expired.contains(selectedKey) {
+            controller.model.workspaceDigest = nil
+            reloadSelected(selectedKey)
+        }
+        controller.model.askStore.expireWorkspaceDigests()
+        controller.refreshAskWorkspaceDigests(cwds: expired)
+        scheduleExpiry()
+    }
+
+    private func isCurrent(_ snapshot: WorkspaceDigestSnapshot) -> Bool {
+        snapshot.nextExpiry.map { $0 > Date() } ?? true
+    }
+}

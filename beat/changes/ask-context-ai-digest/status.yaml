@@ -1,6 +1,6 @@
 name: ask-context-ai-digest
 created: 2026-12-08
-phase: implement
+phase: verify
 preset: full
 pipeline:
   proposal: { status: done }

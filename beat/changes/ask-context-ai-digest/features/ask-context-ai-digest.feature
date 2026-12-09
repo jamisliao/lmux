@@ -7,9 +7,9 @@
   並同步供應給 **待確認面板** 的 **Session 上下文補充**，
   使開發者在零等待與零外部 Token 下，隨時或作答時都能數秒內掌握近期完整脈絡（含跨 `/clear`）。
 
-  身為 同時切換多個 Claude Code 與 Codex **workspace** 的開發者
+  作為 同時切換多個 Claude Code 與 Codex **workspace** 的開發者
   我想要 在 **右側 Inspector** 的「脈絡摘要」分頁與 **待確認面板** 裡，直接看到本機預先整理好的近期脈絡總結與時間軸
-  以便 隨時切換工作區或離開一段時間回來時，不必重翻長對話就能快速理解背景並做出正確決策
+  這樣切換工作區或離開一段時間回來時，就能快速理解背景
 
   架構流程:
     Claude / Codex 對話紀錄 ──(增量索引)──▶ sessions.db
@@ -34,6 +34,7 @@
   # ===========================================================================
 
   @behavior @happy-path
+  # @covered-by: App/Sources/lmux-apptest/WorkspaceDigestCoordinatorTests.swift
   場景: 背景增量整理新對話回合並更新工作區脈絡總結
     假設 系統支援且已就緒本機 Apple Intelligence 摘要服務
     而且 該 **workspace** 的對話索引已累積尚未整理的新對話回合
@@ -43,6 +44,7 @@
     而且 已整理過的回合在下一輪排程中不應被重複送交模型推論
 
   @behavior @happy-path
+  # @covered-by: Core/Tests/LmuxSessionsTests/WorkspaceDigestTests.swift
   場景: 同一 workspace 執行清除重開新對話後仍保留近期脈絡時間軸
     假設 該 **workspace** 先前的對話已於近期時間窗內產出 **對話脈絡小塊**
     而且 使用者於同一 **workspace** 清除並開始新對話，新對話亦產出新的 **對話脈絡小塊**
@@ -51,12 +53,14 @@
     而且 超過近期時間窗的舊小塊與其他 **workspace** 的小塊不應混入結果
 
   @behavior @error-handling
+  # @covered-by: App/Sources/lmux-apptest/WorkspaceDigestCoordinatorTests.swift
   場景: 本機模型不可用、逾時或輸出異常時背景整理安全跳過寫入
     假設 本機 Apple Intelligence 處於不支援、未啟用、模型尚未就緒、推論逾時或回傳異常內容的狀態
     當 背景脈絡整理排程嘗試執行增量整理
     那麼 系統應記錄失敗並跳過該次寫入，不應阻塞主執行緒、不應顯示錯誤彈窗且不應寫入損毀摘要
 
   @behavior @edge-case
+  # @covered-by: Core/Tests/LmuxSessionsTests/WorkspaceDigestTests.swift
   場景: 隱藏、遺忘或刪除對話紀錄時同步清除對應的脈絡小塊與快取
     假設 某個對話已於本機索引資料庫存有 **對話脈絡小塊** 與關聯的 **工作區脈絡總結**
     當 使用者對該對話執行隱藏、遺忘、移至垃圾桶或清除操作
@@ -68,6 +72,7 @@
   # ===========================================================================
 
   @e2e @happy-path
+  # @covered-by: App/Sources/lmux-apptest/LiquidGlassWorkbenchTests.swift
   場景: 右側 Inspector 移除 Diff 分頁並於脈絡摘要分頁零延遲顯示總結與時間軸
     假設 該 **workspace** 的本機索引資料庫已有快取的 **工作區脈絡總結** 與多則近期 **對話脈絡小塊**
     當 使用者檢視 **右側 Inspector** 並切換至「脈絡摘要」分頁
@@ -76,12 +81,14 @@
     而且 切換至其他 **workspace** 時，「脈絡摘要」分頁應隨即切換為目標 **workspace** 的快取內容
 
   @behavior @edge-case
+  # @covered-by: App/Sources/lmux-apptest/WorkspaceDigestViewTests.swift
   場景: 脈絡摘要分頁在模型不可用或尚無快取時顯示清楚狀態提示
     假設 本機 Apple Intelligence 處於不支援、未啟用或模型尚未就緒狀態，或目前 **workspace** 尚無近期 **對話脈絡小塊**
     當 使用者切換至 **右側 Inspector** 的「脈絡摘要」分頁
     那麼 分頁應顯示清楚的狀態說明提示，不應阻塞主執行緒或顯示錯誤彈窗
 
   @behavior @happy-path
+  # @covered-by: App/Sources/lmux-apptest/LiquidGlassWorkbenchTests.swift
   場景: 底部狀態列保留 Git 變更統計純顯示且不再跳轉至 Diff 分頁
     假設 目前 **workspace** 位於 Git 版本控制目錄並具有工作區變更統計
     當 視窗渲染 **底部狀態列**
@@ -92,6 +99,7 @@
   # ===========================================================================
 
   @e2e @happy-path
+  # @covered-by: App/Sources/lmux-apptest/WorkspaceDigestRuntimeTests.swift
   場景: 開啟待確認面板時零延遲顯示工作區脈絡總結與可展開時間軸
     假設 該 **workspace** 的本機索引資料庫已有快取的 **工作區脈絡總結** 與多則近期 **對話脈絡小塊**
     當 來源 **終端機 tab** 發起新的 **問答工作階段** 並展開 **待確認面板**
@@ -99,6 +107,7 @@
     而且 使用者應可展開檢視該 **workspace** 的近期 **對話脈絡小塊** 時間軸
 
   @behavior @error-handling
+  # @covered-by: App/Sources/lmux-apptest/WorkspaceDigestAskTests.swift
   場景: 本機模型不可用或尚無快取時待確認面板靜默降級回現有上下文補充
     假設 本機 Apple Intelligence 不可用，或目前 **workspace** 尚無快取的 **工作區脈絡總結**
     當 來源 **終端機 tab** 發起新的 **問答工作階段** 並展開 **待確認面板**

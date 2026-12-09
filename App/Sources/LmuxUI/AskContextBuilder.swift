@@ -1,41 +1,119 @@
 import Foundation
 import LmuxHooks
+import LmuxSessions
 import LmuxTranscript
+
+/// Cache reads and transcript eligibility are injected independently of legacy enrichment.
+@MainActor
+struct AskSessionContextLoader {
+    var warmSnapshot: (String) -> WorkspaceDigestSnapshot?
+    var loadSnapshot: (String) async -> WorkspaceDigestSnapshot?
+    var availability: () -> LocalDigestAvailability
+    var canReadTranscript: (AskContextSource) async -> Bool
+
+    static let legacy = Self(
+        warmSnapshot: { _ in nil },
+        loadSnapshot: { _ in nil },
+        availability: { .unsupportedOS },
+        canReadTranscript: { _ in true }
+    )
+
+    @discardableResult
+    func publishWarmDigest(for session: AskSession, in store: AskSessionStore) -> Bool {
+        let status = availability()
+        guard status == .available, let cwd = session.contextSource?.cwd else {
+            store.publishWorkspaceDigest(nil, availability: status, for: session, generation: session.digestContextGeneration)
+            return true
+        }
+        guard let snapshot = warmSnapshot(cwd) else { return false }
+        store.publishWorkspaceDigest(snapshot, availability: status, for: session, generation: session.digestContextGeneration)
+        return true
+    }
+}
 
 /// Assembles zero-token `AskSessionContext` from local transcript caches, recent tool calls, and pane-local git state.
 enum AskContextBuilder {
+    static func applyingWorkspaceDigest(
+        _ snapshot: WorkspaceDigestSnapshot?,
+        availability: LocalDigestAvailability,
+        to context: AskSessionContext,
+        now: Date = Date()
+    ) -> AskSessionContext {
+        var result = context
+        result.workspaceOverview = nil
+        result.recentDigestChunks = []
+        guard availability == .available, let snapshot,
+              snapshot.nextExpiry.map({ $0 > now }) ?? true,
+              let overview = snapshot.overview?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !overview.isEmpty else { return result }
+        result.workspaceOverview = overview
+        result.recentDigestChunks = snapshot.chunks
+        return result
+    }
+
+    @MainActor
+    static func captureSource(for pane: Pane) -> AskContextSource {
+        AskContextSource(
+            paneID: pane.id,
+            sessionID: pane.claudeSessionID,
+            transcriptPath: pane.agentKind == .agy ? nil : pane.transcriptPath,
+            cwd: pane.cwd
+        )
+    }
+
     @MainActor
     static func build(
         for pane: Pane,
         transcripts: TranscriptCache,
         activeGitSnapshot: GitDiffSnapshot?
     ) async -> AskSessionContext {
-        let paneID = pane.id
-        let cwd = pane.cwd
-        let transcriptPath = pane.transcriptPath
-        let recentTools = formatRecentTools(Array(pane.agent.toolStream.entries.suffix(5)))
+        await build(
+            for: captureSource(for: pane),
+            toolEntries: Array(pane.agent.toolStream.entries.suffix(5)),
+            transcripts: transcripts,
+            activeGitSnapshot: activeGitSnapshot,
+            canReadTranscript: { _ in true }
+        )
+    }
 
+    @MainActor
+    static func build(
+        for source: AskContextSource,
+        toolEntries: [ToolCallEntry],
+        transcripts: TranscriptCache,
+        activeGitSnapshot: GitDiffSnapshot?,
+        canReadTranscript: (AskContextSource) async -> Bool
+    ) async -> AskSessionContext {
         var summary = TranscriptContextSummary()
-        if pane.agentKind != .agy, let transcriptPath, !transcriptPath.isEmpty,
-           let snap = await transcripts.snapshot(pane: paneID, path: transcriptPath, withCodexTitle: true) {
+        let initiallyEligible = source.transcriptPath == nil ? true : await canReadTranscript(source)
+        if let transcriptPath = source.transcriptPath, initiallyEligible,
+           let snap = await transcripts.snapshot(pane: source.paneID, path: transcriptPath, withCodexTitle: true) {
             let title = snap.customTitle ?? snap.aiTitle
             summary = TranscriptContextExtractor.extract(title: title, turns: snap.turns)
         }
 
         let (gitBranch, gitChangedCount) = await resolveGitSummary(
-            cwd: cwd,
+            cwd: source.cwd,
             activeGitSnapshot: activeGitSnapshot
         )
 
-        return AskSessionContext(
+        var context = AskSessionContext(
             sessionTitle: summary.sessionTitle,
             initialGoal: summary.initialGoal,
             recentTurns: summary.recentTurns,
             touchedFiles: summary.touchedFiles,
-            recentTools: recentTools,
+            recentTools: formatRecentTools(toolEntries),
             gitBranch: gitBranch,
             gitChangedCount: gitChangedCount
         )
+        if source.transcriptPath != nil {
+            if !initiallyEligible {
+                context.clearTranscriptFields()
+            } else if !(await canReadTranscript(source)) {
+                context.clearTranscriptFields()
+            }
+        }
+        return context
     }
 
     private static func formatRecentTools(_ entries: [ToolCallEntry]) -> [String] {

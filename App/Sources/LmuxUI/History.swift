@@ -3,9 +3,11 @@ import Darwin
 import LmuxSessions
 import LmuxTokens
 import Observation
+import OSLog
 import SwiftUI
 
 private typealias T = LmuxTokens
+private let historyDigestLog = Logger(subsystem: "com.lmux.app", category: "history-digest")
 
 // History (R12): closed Claude Code sessions at the bottom of the sidebar, full-text
 // search (Korean too), click / Enter = resume in a new workspace at the session's cwd.
@@ -19,10 +21,22 @@ private typealias T = LmuxTokens
 private final class IndexBox: @unchecked Sendable {
     var index: SessionIndex?
     var archiving = false
+    var digestInvalidationCursor: Int64 = 0
+
+    func drainDigestInvalidations() -> [DigestInvalidation] {
+        do {
+            let events = try index?.digestInvalidations(after: digestInvalidationCursor) ?? []
+            if let tail = events.last { digestInvalidationCursor = tail.id }
+            return events
+        } catch {
+            historyDigestLog.error("Read digest invalidations: \(String(describing: error), privacy: .private)")
+            return []
+        }
+    }
 }
 
 @MainActor @Observable
-public final class HistoryModel {
+public final class HistoryModel: WorkspaceDigestPersistence {
     public struct Item: Identifiable, Equatable {
         public var id: String { record.id }
         public let record: SessionRecord
@@ -57,6 +71,8 @@ public final class HistoryModel {
     @ObservationIgnored let archiveDirectory: URL
     @ObservationIgnored private var refreshWork: DispatchWorkItem?
     @ObservationIgnored private var searchWork: DispatchWorkItem?
+    @ObservationIgnored public var onDidRefresh: (@MainActor () -> Void)?
+    @ObservationIgnored public var onDidInvalidateDigest: (@MainActor ([DigestInvalidation]) -> Void)?
     /// The index is in use: a History search was opened once (or the database already existed at
     /// launch). Until then nothing is indexed and Stop events don't refresh it.
     public private(set) var started = false
@@ -156,21 +172,20 @@ public final class HistoryModel {
             var all: [SessionRecord]?
             var err: String?
             do {
-                if box.index == nil {
-                    box.index = try SessionIndex(databaseURL: db, projectsRoot: root, archiveDirectory: archive, codexHome: codex)
-                }
+                let index = try Self.ensureIndex(box: box, db: db, root: root, archive: archive, codex: codex)
                 if let helper, HistoryIndexer.run(helper, "refresh", db: db, root: root, archive: archive, codex: codex,
                                                   qos: .utility) {
                     // Indexed by the helper; nothing left to do here.
                 } else {
-                    let stats = try box.index?.refresh()
+                    let stats = try index.refresh()
                     // A big (first) index frees a lot; hand it back to the system right away.
-                    if (stats?.reindexed ?? 0) > 20 { malloc_zone_pressure_relief(nil, 0) }
+                    if stats.reindexed > 20 { malloc_zone_pressure_relief(nil, 0) }
                 }
-                all = try box.index?.sessions()
+                all = try index.sessions()
             } catch {
                 err = "\(error)"
             }
+            let invalidations = box.drainDigestInvalidations()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -179,6 +194,8 @@ public final class HistoryModel {
                     self.indexing = false
                     self.refreshCount += 1
                     if !self.query.isEmpty { self.scheduleSearch(delay: 0) }
+                    self.deliverDigestInvalidations(invalidations)
+                    self.onDidRefresh?()
                     completion?()
                 }
             }
@@ -197,6 +214,108 @@ public final class HistoryModel {
                 }
                 box.archiving = false
             }
+        }
+    }
+
+    private nonisolated static func ensureIndex(box: IndexBox, db: URL, root: URL, archive: URL,
+                                                codex: URL) throws -> SessionIndex {
+        if let index = box.index { return index }
+        let index = try SessionIndex(databaseURL: db, projectsRoot: root, archiveDirectory: archive, codexHome: codex)
+        box.index = index
+        return index
+    }
+
+    private func deliverDigestInvalidations(_ events: [DigestInvalidation]) {
+        if !events.isEmpty { onDidInvalidateDigest?(events) }
+    }
+
+    private func digestOperation<T: Sendable>(_ operation: String, publishInvalidations: Bool = false,
+                                               withoutDatabase: (@Sendable () -> T)? = nil,
+                                               _ body: @escaping @Sendable (SessionIndex) throws -> T) async throws -> T {
+        let box = box, db = databaseURL, root = projectsRoot, archive = archiveDirectory, codex = codexHome
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                if let withoutDatabase, box.index == nil {
+                    var attributes = stat()
+                    if lstat(db.path, &attributes) == -1, errno == ENOENT {
+                        continuation.resume(returning: withoutDatabase())
+                        return
+                    }
+                }
+                let result = Result {
+                    try body(Self.ensureIndex(box: box, db: db, root: root, archive: archive, codex: codex))
+                }
+                if case .failure(let error) = result {
+                    historyDigestLog.error("\(operation, privacy: .public): \(String(describing: error), privacy: .private)")
+                }
+                if publishInvalidations {
+                    let events = box.drainDigestInvalidations()
+                    DispatchQueue.main.async {
+                        self.deliverDigestInvalidations(events)
+                        continuation.resume(with: result)
+                    }
+                } else {
+                    continuation.resume(with: result)
+                }
+            }
+        }
+    }
+
+    public func pendingDigestBatches(limit: Int = 1, excluding: Set<DigestBatchKey> = [],
+                                     now: Date = Date()) async -> [PendingDigestBatch] {
+        (try? await digestOperation("Read pending digest batches") {
+            try $0.pendingDigestBatches(limit: limit, excluding: excluding, now: now)
+        }) ?? []
+    }
+
+    public func pendingWorkspaceOverviews(limit: Int = 1, excluding: Set<DigestOverviewKey> = [],
+                                          now: Date = Date()) async -> [WorkspaceDigestSnapshot] {
+        (try? await digestOperation("Read pending workspace overviews") {
+            try $0.pendingWorkspaceOverviews(limit: limit, excluding: excluding, now: now)
+        }) ?? []
+    }
+
+    public func canReadAskTranscript(sessionID: String, path: String) async -> Bool {
+        (try? await digestOperation("Verify Ask transcript", withoutDatabase: {
+            path.hasPrefix("/") && FileManager.default.isReadableFile(atPath: path)
+        }) {
+            try $0.canReadAskTranscript(sessionID: sessionID, path: path)
+        }) ?? false
+    }
+
+    @discardableResult
+    public func saveDigestChunk(batch: PendingDigestBatch, summary: String, now: Date) async -> Bool {
+        (try? await digestOperation("Save digest chunk") {
+            try $0.saveDigestChunk(batch: batch, summary: summary, now: now)
+        }) ?? false
+    }
+
+    @discardableResult
+    public func saveWorkspaceOverview(cwd: String, overview: String, sourceRevision: Int64, earliestInputEnd: Date,
+                                      latestInputEnd: Date, now: Date) async -> Bool {
+        (try? await digestOperation("Save workspace overview") {
+            try $0.saveWorkspaceOverview(cwd: cwd, overview: overview, sourceRevision: sourceRevision,
+                                         earliestInputEnd: earliestInputEnd, latestInputEnd: latestInputEnd, now: now)
+        }) ?? false
+    }
+
+    public func recentWorkspaceDigest(cwd: String, windowSeconds: TimeInterval = 10_800,
+                                      now: Date = Date()) async -> WorkspaceDigestSnapshot {
+        (try? await digestOperation("Read workspace digest") {
+            try $0.recentWorkspaceDigest(cwd: cwd, windowSeconds: windowSeconds, now: now)
+        }) ?? WorkspaceDigestSnapshot(cwd: canonicalDigestCwd(cwd))
+    }
+
+    public func prepareDigestRewind(sessionID: String, fromTurnUUID: String,
+                                    transcriptBaseline: DigestTranscriptBaseline? = nil) async throws -> Int64 {
+        try await digestOperation("Prepare digest rewind", publishInvalidations: true) {
+            try $0.prepareDigestRewind(sessionID: sessionID, fromTurnUUID: fromTurnUUID, transcriptBaseline: transcriptBaseline)
+        }
+    }
+
+    public func cancelDigestRewind(sessionID: String, generation: Int64) async throws {
+        try await digestOperation("Cancel digest rewind") {
+            try $0.cancelDigestRewind(sessionID: sessionID, generation: generation)
         }
     }
 
@@ -268,10 +387,12 @@ public final class HistoryModel {
         queue.async { [weak self] in
             var info: ResumeInfo?
             var err: String?
+            var restored = false
             do {
                 guard let index = box.index else { throw SessionIndexError.notFound(id) }
                 var i = try index.resumeInfo(id)
                 if i.needsRestore {
+                    restored = true
                     try index.restore(id)
                     i = try index.resumeInfo(id)
                 }
@@ -279,10 +400,13 @@ public final class HistoryModel {
             } catch {
                 err = "\(error)"
             }
+            let invalidations = box.drainDigestInvalidations()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.lastError = err
+                    self.deliverDigestInvalidations(invalidations)
+                    if restored { self.onDidRefresh?() }
                     let ws = info.flatMap { self.controller?.openResumedSession(id, info: $0) }
                     completion?(ws)
                 }
@@ -300,7 +424,12 @@ public final class HistoryModel {
         sessions.removeAll { $0.id == id }
         hits.removeAll { $0.session.id == id }
         let box = box
-        queue.async { try? box.index?.setHidden(id) }
+        queue.async { [weak self] in
+            do { try box.index?.setHidden(id) }
+            catch { historyDigestLog.error("Hide session: \(String(describing: error), privacy: .private)") }
+            let invalidations = box.drainDigestInvalidations()
+            DispatchQueue.main.async { self?.deliverDigestInvalidations(invalidations) }
+        }
     }
 
     /// Explicit hard delete via the macOS Trash. Returns the trashed items' URLs.
@@ -308,9 +437,18 @@ public final class HistoryModel {
         sessions.removeAll { $0.id == id }
         hits.removeAll { $0.session.id == id }
         let box = box
-        queue.async {
-            let urls = (try? box.index?.moveToTrash(id)) ?? []
-            DispatchQueue.main.async { MainActor.assumeIsolated { completion?(urls) } }
+        queue.async { [weak self] in
+            let urls: [URL]
+            do { urls = try box.index?.moveToTrash(id) ?? [] }
+            catch {
+                historyDigestLog.error("Move transcript to Trash: \(String(describing: error), privacy: .private)")
+                urls = []
+            }
+            let invalidations = box.drainDigestInvalidations()
+            DispatchQueue.main.async {
+                self?.deliverDigestInvalidations(invalidations)
+                completion?(urls)
+            }
         }
     }
 
