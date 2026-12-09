@@ -1,10 +1,10 @@
 ---
 change: ask-context-ai-digest
-date: 2026-12-09
-sha: 96fdcc8
+date: 2026-12-10
+sha: 6749f0f
 mode: incremental
-round: 3
-base: 4f4f476
+round: 4
+base: 96fdcc8
 findings:
   - { id: F1, severity: CRITICAL, dimension: 3, scenario: "", file: "App/Sources/LmuxUI/WorkspaceDigestCoordinator.swift:142", fix: "在每次推論前重新確認 App 是否仍在前景，並測試小塊推論暫停期間切到背景的路徑。", status: fixed }
   - { id: F2, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/WorkspaceDigestRuntime.swift:172", fix: "獨立檢查 Inspector 已顯示快照的到期時間，並測試替代讀取等待期間的到期行為。", status: fixed }
@@ -29,47 +29,43 @@ findings:
   - { id: F21, severity: WARNING, dimension: 4, scenario: "", file: "App/Sources/LmuxUI/History.swift:466", fix: "讓 History 能從持久化的待完成刪除重新開啟重試，包含使用者關閉提示或重啟後。", status: fixed, reach: reachable }
   - { id: F22, severity: CRITICAL, dimension: 4, scenario: "", file: "App/scripts/preview-check.swift:353", fix: "釐清完整 App 套件下 Markdown 標題效能取樣的波動，保留既有 6 倍門檻並確認完整套件能通過。", status: fixed }
   - { id: F23, severity: CRITICAL, dimension: 4, scenario: "", file: "Core/Sources/LmuxSessions/SessionIndex.swift:918", fix: "已有 History 紀錄時，即使 transcript 缺失且有較早的待處理項目，也應完整刪除索引與封存並提交來源失效通知，並新增回歸測試。", status: fixed }
+  - { id: F24, severity: CRITICAL, dimension: 4, scenario: "", file: "Core/Sources/LmuxSessions/SessionIndex.swift:952", fix: "完整刪除目前的 History 紀錄時，保留不同路徑的既有待清理項目，依路徑更新這次觀察到的檔案識別，並測試跨專案目錄還原後再次缺檔的案例。", status: fixed }
+  - { id: F25, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/SessionCommandDockLayoutTests.swift:335", fix: "釐清主機深色外觀下亮色 canvas 顏色或 paneGap 斷言失敗的原因，保留兩項行為檢查並在兩種主機外觀驗證。", status: fixed }
+  - { id: F26, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/SessionCommandDockLayoutTests.swift:428", fix: "釐清主機深色外觀下亮色標題列與選取色的解析，讓測試在明確的亮色外觀驗證既有門檻。", status: fixed }
+  - { id: F27, severity: CRITICAL, dimension: 4, scenario: "", file: "App/Sources/lmux-apptest/NewUser.swift:591", fix: "釐清 Ghostty 主題切換後 hook 遷移讀取的 shell 命令，確認亮色與深色各自定位預期的啟動檔。", status: fixed }
 ---
 
 # ask-context-ai-digest 驗證報告
 
-第三輪採增量驗證。上一輪的 `4f4f476` 是本輪 `96fdcc8` 的祖先。兩位獨立審查者分別核對規格、設計與文件，以及程式碼與測試。增量審查涵蓋摘要分頁的快取優先順序與狀態提示、部分 Trash 與還原、舊版 writer 的投影補建、Markdown 效能檢查及 App 模組文件。Liquid Glass 的變更以 `.feature.orig` 比對。雙主題、減少透明度與動態效果、標題列、側欄、分頁列、既有遙測解析、拖曳與失焦情境未重做語意審查。自動測試仍跑完整套件。
+第四輪以 `96fdcc8..6749f0f` 增量驗證。兩位獨立審查者複核了現有 History 項目缺少 transcript 時的刪除、舊 Trash 重試、隱私清理情境、相應提案與設計及先前發現。Liquid Glass 已修改情境的測試對應以 `.feature.orig` 複核。未重新審查無變動的外觀與無障礙、標題列、側欄、分頁列、遙測、拖曳、失焦或無關摘要排程情境。完整自動套件仍照常執行。
 
-| 檢查面向 | 結果 | 發現 |
-| --- | --- | --- |
-| Gherkin 品質 | 有既有建議 | F14、F15 |
-| 情境覆蓋與斷言 | 已複查相關情境 | — |
-| 提案一致性 | 已確認 Inspector 快取優先 | — |
-| 設計遵循 | 相關決策已複查 | — |
-| 程式碼品質 | 一項明確刪除路徑待修 | F23 |
-| 長期文件 | 有既有建議 | F16 |
-| 自動回歸測試 | 完整 Core 與 App 兩套通過 | — |
+| 檢查面向 | 結果 |
+| --- | --- |
+| 情境品質、覆蓋與斷言 | 已複查隱私清理的實際資料變更，既有建議 F14、F15 維持開放 |
+| 提案與設計 | 同路徑缺檔清理符合設計，跨目錄案例仍有持久化資料待清理 |
+| 程式碼品質 | F23 已修正，新增一項可重現的刪除回歸 F24 |
+| 長期文件 | 既有建議 F16 維持開放 |
+| 自動回歸測試 | Core 通過，App 有三項既有基線失敗 F25–F27 |
 
 ## 封存前必修
 
-- **F23 · 對已無 transcript 的 History 項目執行 Trash，可能回報成功卻留下可搜尋文字。** 先讓主 transcript 移至垃圾桶但 sidecar 移動失敗，再放回 transcript、重建索引與封存，最後讓主檔再次消失並刷新為 missing。此時確認移至垃圾桶，`SessionIndex` 以活檔存在與否選擇刪除路徑，結果只完成舊 sidecar。獨立 Swift fixture 確認回傳一個成功搬移項目，卻保留 missing History row、1 筆 FTS 命中及現有 archive，並且沒有新的失效事件。這是上一個實作版本已存在的剩餘分支。由現存 History 項目發起的明確刪除應執行完整刪除，並以缺少主檔時的案例驗證。參見 `Core/Sources/LmuxSessions/SessionIndex.swift:918` 與 `App/Sources/LmuxUI/History.swift:496`。
+- **F24 · 跨專案目錄還原後再次移至垃圾桶，會遺失原目錄的清理工作。** 第一筆 Trash 將主檔搬走，因 sidecar 搬移失敗而保留舊封存及 sidecar 的待處理紀錄。把同一份 Claude transcript 放回不同專案目錄，加以索引，待主檔再度消失後從 History 執行 Trash。本版移除新的 History 與 FTS 紀錄，卻一併刪除舊的待處理紀錄。操作成功回報搬移 0 項，舊封存與含工具輸出的 sidecar 留在磁碟，History 也失去重試入口。同一個隔離測試在 `96fdcc8` 搬走兩份舊資料，但留下目前 History 與 FTS。`6749f0f` 發生相反結果。保留不同路徑的待處理項目並按路徑更新檔案識別後，隔離驗證的四項 Trash 測試皆通過。工作區實作未修改。參見 `Core/Sources/LmuxSessions/SessionIndex.swift:952` 及 `/tmp/lmux-r4-code.ZsmbLg/focused-{base,head,prototype}.log`。
+- **F25、F26 · Session Command Dock 的兩項亮色外觀檢查失敗。** Canvas 的亮色顏色與間距組合斷言未通過，chrome 的亮色標題列與選取色斷言也未通過。參見 `App/Sources/lmux-apptest/SessionCommandDockLayoutTests.swift:335` 與 `:428`。
+- **F27 · Claude hooks 的 Ghostty 主題切換檢查失敗。** 測試未確認亮色及深色主題切換後分別讀到預期的 shell 啟動檔。參見 `App/Sources/lmux-apptest/NewUser.swift:591`。
+- F25–F27 已在前次 apply 的單獨重跑及獨立建置的修正前版本 `96fdcc8` 重現，本輪完整測試再次重現。三項是實際自動測試失敗，依驗證規則列為阻擋。相關基線日誌位於 `/private/tmp/upbeat-digest-apply-r3.0sU3Y8/baseline-dock.log` 與 `baseline-hooks.log`。
 
-## 修正複核
+## 既有發現
 
-- **F18、F20** 兩份 feature、提案與 App 模組文件已對齊。Inspector 在五種模型狀態下優先顯示有效的總結或時間軸，只有兩者皆缺時才顯示狀態。25 項狀態斷言已複查。
-- **F19** 透過 session 索引定位受影響的 FTS rowid。以 6,000 筆無關歷史與 SQLite 指令數上限驗證，並覆蓋升級保留投影、待修項目和空時間戳回退。
-- **F21** 部分 Trash 的入口已在沒有剩餘 History 項目時顯示，重啟後仍能使用。App 測試驗證掛載入口並直接呼叫正式重試動作。Core 攔下已放回的原路徑與 inode 已替換的檔案。F23 涉及不同的明確刪除路徑。
-- **F22** 配對量測保留嚴格低於 6 倍的門檻。兩次結果分歧才加入第三次，持續超標仍失敗。本輪完整 App 中的 Markdown 效能檢查通過。
-- **F1–F13、F17** 既有修正經獨立審查或本輪測試複查，維持原處置。
+- **F23 已修正。** 同路徑回歸測試涵蓋舊待處理項目、缺檔但存在的 History 紀錄、封存、sidecar、全文搜尋與新的摘要失效事件。參見 `Core/Tests/LmuxSessionsTests/SessionIndexTests.swift:706`。
+- **F1–F13、F17–F22** 維持已修正。**F14–F16** 維持開放建議。
+- 本輪開放發現由 4 項增至 7 項，達到發散條件。先人工複核 `6749f0f` 的待清理紀錄處理，再開始下一輪修正。第四輪仍有新的 CRITICAL，後續可將 Trash 生命週期與 App 外觀測試拆成獨立變更。共享的 `SessionIndex` 如需擴大審查，可另跑 `/upbeat:verify ask-context-ai-digest full`。
 
-## 開放建議
+## 自動測試與 lint
 
-- **F14–F16** 共用 Background 可限於相關情境，Git 服務與掛載 UI 空狀態可拆開，LmuxSessions 可補模組 README。
-- 第三輪另有 3 項非 CRITICAL 候選，依規則僅計數。
+- Core `scripts/test-local.sh --core-only` 退出 0。352 項測試和 1 項 hook 延遲檢查通過。
+- App `App/scripts/apptest.sh` 退出 1，三項失敗如上。工作區摘要 119/119、Inspector Ask 115/115、GPU 38/38，環境清理檢查通過。六輪工作區開關的第 2 至第 6 輪記憶體由 168.3 MiB 增至 168.6 MiB。
+- 變更 schema 和 strict feature lint 皆退出 0。活躍變更數有 1 項提醒，兩份 feature 有 13 項 Swift 測試路徑分類警告。
+- 全專案 strict feature lint 退出 1，18 項既有範圍外錯誤及 86 項警告。6 項是 user story 格式，12 項是工具把 `manual —` 前綴和實際存在的驗證檔路徑一起解析。
+- 採 Gherkin 驅動，兩份 feature 共 12 個 @e2e 與 13 個 @behavior 情境，由原生 Swift 測試執行。未觸發 pytest Test Trust Audit。
 
-## 測試與 lint
-
-- **Core 行為** `scripts/test-local.sh --core-only` 退出 0。351 項測試與 1 項 hook 延遲檢查通過。
-- **原生 App 行為與端對端** `App/scripts/apptest.sh` 退出 0。摘要 119/119、Inspector Ask 115/115、GPU 38/38、相容性 93/93 與環境清理通過。上一輪的 WebKit 首次載入 Markdown 與相對圖片失敗沒有重現，WebKit 套件通過。GPU 第 2 至第 6 輪 footprint 由 163.3 MiB 增至 164.1 MiB。
-- **變更 schema 與 feature lint** 各退出 0。Schema 有活躍變更數提醒。兩份 feature 有 13 項 Swift 測試路徑分類警告。
-- **全專案 feature lint** 退出 1，18 項既有範圍外錯誤及 86 項警告。6 項為 user story 格式，12 項為工具將 `manual —` 前綴一併當成路徑。實際手動驗證檔存在。
-- 測試採 Gherkin 驅動，兩份 feature 共 12 個 `@e2e` 與 13 個 `@behavior` 情境。以原生 Swift 套件執行，無 BDD runner。Test Trust Audit 的 pytest 適用條件未成立。
-
-`SessionIndex`、`HistoryModel` 與摘要輸入投影是共用元件。如需擴大獨立審查範圍，可用 `/upbeat:verify ask-context-ai-digest full`。
-
-本輪有 1 項開放 CRITICAL，須在封存前處理。上一輪實際驗證時有 8 項開放發現，本輪有 4 項，未達發散條件。獨立重現日誌保存在 `/private/tmp/lmux-trash-audit.z77ZcN/missing-source.log`。
+本輪測試日誌位於 `/private/tmp/upbeat-digest-r4.lGGYkb/`。

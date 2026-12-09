@@ -690,6 +690,11 @@ func koreanFixture() -> Fixture {
         }
         #expect(try index.pendingTrashSessionIDs() == [sid1])
         #expect(fm.fileExists(atPath: source.path))
+        let originalSidecar = env.root.appendingPathComponent("original-sidecar")
+        try fm.moveItem(at: sidecar, to: originalSidecar)
+        try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        let replacementResult = sidecar.appendingPathComponent("new-tool-result.txt")
+        try Data("new tool result".utf8).write(to: replacementResult)
         let priorInvalidations = try index.digestInvalidations(after: 0).count
         let movedSidecar = env.root.appendingPathComponent("moved-sidecar")
         let moved = try index.moveToTrash(sid1) { item in
@@ -698,6 +703,8 @@ func koreanFixture() -> Fixture {
             return destination
         }
         #expect(moved == [movedSource, movedSidecar])
+        #expect(fm.fileExists(atPath: movedSidecar.appendingPathComponent(replacementResult.lastPathComponent).path))
+        #expect(fm.fileExists(atPath: originalSidecar.path))
         #expect(try index.session(sid1) == nil)
         #expect(try index.pendingTrashSessionIDs().isEmpty)
         #expect(try index.digestInvalidations(after: 0).count == priorInvalidations + 1)
@@ -747,6 +754,62 @@ func koreanFixture() -> Fixture {
         let invalidations = try index.digestInvalidations(after: cursor)
         #expect(invalidations.map(\.sessionID) == [sid1])
         #expect(invalidations.map(\.path) == [missingSession.path.path])
+    }
+
+    @Test func explicitTrashRetainsPendingCopiesWhenRestoredSessionMovesProjects() throws {
+        let env = try Env()
+        let index = try env.index()
+        let source = try env.write(koreanFixture())
+        let oldSidecar = source.deletingPathExtension()
+        let fm = FileManager.default
+        try fm.createDirectory(at: oldSidecar, withIntermediateDirectories: true)
+        let oldToolResult = oldSidecar.appendingPathComponent("tool-result.txt")
+        try Data("private tool result".utf8).write(to: oldToolResult)
+        try index.refresh()
+        let oldArchive = try index.archive(sid1)
+        let movedSource = env.root.appendingPathComponent("moved-source")
+        #expect(throws: CocoaError(.fileWriteNoPermission)) {
+            try index.moveToTrash(sid1) { item in
+                guard item.pathExtension == "jsonl" else { throw CocoaError(.fileWriteNoPermission) }
+                try fm.moveItem(at: item, to: movedSource)
+                return movedSource
+            }
+        }
+
+        let relocated = env.projects.appendingPathComponent("-new-workspace/\(sid1).jsonl")
+        try fm.createDirectory(at: relocated.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.moveItem(at: movedSource, to: relocated)
+        try index.refresh()
+        let restored = try index.require(sid1)
+        try #require(canonicalDigestCwd(restored.path.path) == canonicalDigestCwd(relocated.path))
+        let currentArchive = try index.archive(sid1)
+        try #require(currentArchive != oldArchive)
+        try fm.removeItem(at: relocated)
+        try index.refresh()
+        try #require(index.require(sid1).isMissing)
+        try #require(!index.search("세션").isEmpty)
+        try #require(index.pendingTrashSessionIDs() == [sid1])
+        try #require(fm.fileExists(atPath: oldArchive.path))
+        try #require(fm.fileExists(atPath: oldToolResult.path))
+
+        let destinations = [
+            canonicalDigestCwd(oldSidecar.path): env.root.appendingPathComponent("moved-old-sidecar"),
+            canonicalDigestCwd(oldArchive.path): env.root.appendingPathComponent("moved-old-archive"),
+            canonicalDigestCwd(currentArchive.path): env.root.appendingPathComponent("moved-current-archive"),
+        ]
+        let moved = try index.moveToTrash(sid1) { item in
+            let destination = try #require(destinations[canonicalDigestCwd(item.path)])
+            try fm.moveItem(at: item, to: destination)
+            return destination
+        }
+
+        #expect(Set(moved) == Set(destinations.values))
+        #expect(!fm.fileExists(atPath: oldToolResult.path))
+        #expect(!fm.fileExists(atPath: oldArchive.path))
+        #expect(!fm.fileExists(atPath: currentArchive.path))
+        #expect(try index.session(sid1) == nil)
+        #expect(try index.search("세션").isEmpty)
+        #expect(try index.pendingTrashSessionIDs().isEmpty)
     }
 
     @Test func reopeningKeepsState() throws {

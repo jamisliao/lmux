@@ -913,8 +913,8 @@ public final class SessionIndex {
     }
 
     func moveToTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL] {
-        // An explicit delete from History supersedes its old request even when
-        // the transcript is missing. With no indexed row, allow a same-ID retry.
+        // An explicit delete removes the History row even when the transcript is
+        // missing. With no indexed row, allow a same-ID retry.
         guard let r = try session(id) else {
             if let retried = try finishPendingTrash(id, movingItem: movingItem) { return retried }
             throw SessionIndexError.notFound(id)
@@ -949,10 +949,14 @@ public final class SessionIndex {
             try rememberRemovedDigestSource(id, path: jsonl.path)
             try deleteIndexedTurns(sessionID: id)
             try db.run("DELETE FROM sessions WHERE id=?", [id])
-            try db.run("DELETE FROM pending_session_trash WHERE session_id=?", [id])
+            // A restored transcript can be indexed in a different project directory.
+            // Keep its older queued copies and update the identity at each observed path.
             for item in remaining {
-                try db.run("INSERT INTO pending_session_trash(session_id,path,archived,device,inode) VALUES(?,?,?,?,?)",
-                           [id, item.url.path, item.archived, item.device, item.inode])
+                try db.run("""
+                    INSERT INTO pending_session_trash(session_id,path,archived,device,inode) VALUES(?,?,?,?,?)
+                    ON CONFLICT(session_id,path) DO UPDATE SET archived=excluded.archived,
+                        device=excluded.device, inode=excluded.inode
+                    """, [id, item.url.path, item.archived, item.device, item.inode])
             }
         }
         return trashed + (try finishPendingTrash(id, movingItem: movingItem) ?? [])
