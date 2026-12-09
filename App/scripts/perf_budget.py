@@ -19,11 +19,15 @@ noisy CI runner doesn't flake but a regression of the kind fixed before does fai
               panes (on vs off), and 1 pane + 9 tabs behind it in front vs in the background
   restore     120 workspaces x 1 pane (same folder) restored: ready time, then new workspace time
   indexer     History first index of a synthetic corpus with big transcripts: peak footprint
+  history     lmux main-process peak footprint when loading a large History index
+  history-soak  eight hours with a large History index and one refresh per minute (opt-in)
 
 Every pane runs an isolated zsh (temp ZDOTDIR / HISTFILE), Claude is never started (hook events
 are synthetic, sent on the real hook socket), and state, projects and config are temp dirs.
 """
 import ctypes, ctypes.util, json, os, plistlib, random, shutil, signal, socket, subprocess, sys, tempfile, time, uuid
+import sqlite3
+from contextlib import closing
 from statistics import median
 
 APP = os.environ.get("LMUX_APP", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../build/lmux.app"))
@@ -44,6 +48,7 @@ BUDGET = {
     "tab_never_shown_mb": 8, "tab_shown_hidden_mb": 12, "tab_bar_40_mb": 8, "foot_bg_1x10tabs_mb": 110,
     "restore120_ready_s": 3.0, "new_ws_at120_ms": 600,
     "indexer_peak_mb": 150,
+    "history_peak_mb": 300,
 }
 
 # CI only (LMUX_CI_SLOW, set by .github/workflows/ci.yml; unset on a Mac: every budget as above). GitHub's
@@ -79,10 +84,15 @@ libc.mach_timebase_info(ctypes.byref(_tb))
 TICK = _tb.numer / _tb.denom / 1e9
 
 
-def usage(pid):
+def resource_usage(pid):
     r = RU()
     if libc.proc_pid_rusage(int(pid), 4, ctypes.byref(r)) != 0:
         raise RuntimeError(f"lmux {pid} is gone")
+    return r
+
+
+def usage(pid):
+    r = resource_usage(pid)
     return (r.user_time + r.system_time) * TICK, r.phys_footprint / 2**20
 
 
@@ -503,8 +513,86 @@ def s_indexer():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def seed_history(L):
+    state = L.env["LMUX_STATE_DIR"]
+    L.env["LMUX_CODEX_HOME"] = os.path.join(L.dir, "codex")
+    db = os.path.join(state, "sessions.db")
+    subprocess.run([EXE, "--lmux-index", "refresh", db, L.projects, os.path.join(state, "archive")], check=True)
+    # Seed an existing index without timing transcript parsing. The sentinel starts
+    # out present and has no source file, so each refresh can confirm it ran.
+    long_prompt = "x" * 34_000
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executemany("""
+            INSERT INTO sessions (id, project_dir, path, first_prompt, updated, missing)
+            VALUES (?, '-tmp', ?, ?, ?, ?)
+            """, ((str(i), f"/tmp/{i}.jsonl", long_prompt if i < 5_700 else None,
+                    i, int(i != 0)) for i in range(14_369)))
+    return db
+
+
+def wait_history_refresh(db):
+    with closing(sqlite3.connect(db)) as conn:
+        deadline = time.monotonic() + 30
+        while not conn.execute("SELECT missing FROM sessions WHERE id='0'").fetchone()[0]:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("History did not refresh the existing index")
+            time.sleep(0.1)
+
+
+def s_history():
+    L = Lmux(4, 1, tabs=2)
+    try:
+        db = seed_history(L)
+        L.start()
+        L.wait_shells(8)
+        wait_history_refresh(db)
+        # The main process loads the records after the refresh helper commits and exits.
+        time.sleep(5)
+        peak_mb = resource_usage(L.pid).lifetime_max_phys_footprint / 1_000_000
+        check("History startup (14,369 sessions), main-process peak footprint", peak_mb, BUDGET["history_peak_mb"], "MB")
+    finally:
+        L.__exit__()
+
+
+def s_history_soak(seconds=8 * 60 * 60, interval=60):
+    L = Lmux(4, 1, tabs=2)
+    try:
+        db = seed_history(L)
+        L.start()
+        start = time.monotonic()
+        finish = start + seconds
+        L.wait_shells(8)
+        wait_history_refresh(db)
+        print(f"INFO  [perf] History soak: pid={L.pid}, duration={seconds}s, refresh interval={interval}s", flush=True)
+        budget = BUDGET["history_peak_mb"]
+        refreshes = 1
+        next_refresh = start + interval
+        with L.hook_socket() as sock:
+            pane = L.panes[0][0]
+            while True:
+                now = time.monotonic()
+                peak_mb = resource_usage(L.pid).lifetime_max_phys_footprint / 1_000_000
+                if refreshes == 1 or refreshes % 5 == 0:
+                    print(f"INFO  [perf] elapsed={now - start:.0f}s, refreshes={refreshes}, peak={peak_mb:.1f}MB", flush=True)
+                if peak_mb >= budget or now >= finish:
+                    break
+                time.sleep(max(0, min(next_refresh, finish) - now))
+                if time.monotonic() >= finish:
+                    continue
+                with closing(sqlite3.connect(db)) as conn, conn:
+                    conn.execute("UPDATE sessions SET missing=0 WHERE id='0'")
+                L.start_claude(sock, [pane])
+                L.hook(sock, pane, {"session_id": "perf-0", "cwd": "/tmp", "hook_event_name": "Stop"})
+                wait_history_refresh(db)
+                refreshes += 1
+                next_refresh += interval
+        check(f"History main-process peak over {now - start:.0f}s ({refreshes} refreshes)", peak_mb, budget, "MB")
+    finally:
+        L.__exit__()
+
+
 SCENARIOS = {"idle20": s_idle20, "footprint": s_footprint, "running": s_running, "events": s_events, "titles": s_titles,
-             "hidden": s_hidden, "tabs": s_tabs, "restore": s_restore, "indexer": s_indexer}
+             "hidden": s_hidden, "tabs": s_tabs, "restore": s_restore, "indexer": s_indexer, "history": s_history}
 
 if __name__ == "__main__":
     if not os.path.exists(EXE):
@@ -512,7 +600,8 @@ if __name__ == "__main__":
     names = sys.argv[1:] or list(SCENARIOS)
     h0 = hist_stamp()
     for n in names:
-        SCENARIOS[n]()
+        scenario = s_history_soak if n == "history-soak" else SCENARIOS[n]
+        scenario()
     h1 = hist_stamp()
     if h1 != h0:
         # Other interactive shells can write to the global history during the benchmark.

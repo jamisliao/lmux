@@ -127,6 +127,25 @@ func koreanFixture() -> Fixture {
 }
 
 @Suite struct IndexingTests {
+    @Test func previewReadsBoundFirstPromptWithoutTruncatingSearchableText() throws {
+        let env = try Env()
+        let prefix = String(repeating: "界", count: 200)
+        let prompt = prefix + " searchabletail"
+        var fixture = Fixture(sid1, cwd: "/tmp/preview")
+        fixture.prompt(prompt)
+        try env.write(fixture)
+        let index = try env.index()
+        try index.refresh()
+
+        #expect(try index.sessions(previewFirstPrompt: true).first?.firstPrompt == prefix)
+        let hit = try #require(index.search("searchabletail", previewFirstPrompt: true).first)
+        #expect(hit.session.firstPrompt == prefix)
+        #expect(hit.snippet.contains("searchabletail"))
+        #expect(try index.sessions().first?.firstPrompt == prompt)
+        #expect(try index.session(sid1)?.firstPrompt == prompt)
+        #expect(try index.search("searchabletail").first?.session.firstPrompt == prompt)
+    }
+
     @Test func indexesMetadataTitlesAndCwd() throws {
         let env = try Env()
         var a = koreanFixture()
