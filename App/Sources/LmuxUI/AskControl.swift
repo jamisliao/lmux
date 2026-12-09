@@ -304,16 +304,16 @@ extension LmuxController {
             guard let self, let session,
                   self.askStore.session(id: session.id) === session,
                   session.legacyContextGeneration == generation else { return }
-            let context = await AskContextBuilder.build(
+            let prepared = await AskContextBuilder.prepare(
                 for: source,
                 toolEntries: toolEntries,
                 transcripts: self.transcripts,
                 activeGitSnapshot: gitSnapshot,
-                canReadTranscript: self.askContextLoader.canReadTranscript
+                transcriptAccess: self.askContextLoader.transcriptAccess
             )
             guard self.askStore.session(id: session.id) === session,
                   session.legacyContextGeneration == generation else { return }
-            self.askStore.publishLegacyContext(context, for: session, generation: generation)
+            self.askStore.publishLegacyContext(prepared.validatedContext(), for: session, generation: generation)
             session.isLoadingContext = false
         }
     }

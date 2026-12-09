@@ -152,6 +152,13 @@ public struct DigestTranscriptBaseline: Sendable, Equatable {
     }
 }
 
+public enum AskTranscriptAccess: Sendable, Equatable {
+    case blocked
+    /// Effective turns are safe to read. Whole-file titles and pane tool arguments lack branch provenance.
+    case effectiveTurnsOnly
+    case unrestricted
+}
+
 extension SessionIndex {
     static let digestWindow: TimeInterval = 3 * 60 * 60
 
@@ -204,6 +211,11 @@ extension SessionIndex {
       target_uuid TEXT NOT NULL,
       forbidden_turns BLOB,
       PRIMARY KEY(session_id, generation)
+    );
+    CREATE TABLE IF NOT EXISTS digest_ask_branch_restrictions(
+      session_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY(session_id, path)
     );
     """
 }

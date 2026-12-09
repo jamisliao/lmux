@@ -1451,6 +1451,7 @@ func runLiquidGlassTelemetry() async -> Int32 {
     let emptyPres = InspectorTraceView.presentation(for: emptyDisplay)
     r.check("InspectorTraceView empty display state",
             !emptyPres.hasActiveAgent && emptyPres.modelName == "—" && emptyPres.costText == "—")
+    await checkMountedTelemetryClearsOnWorkspaceSwitch(r, controller: c)
 
     r.check("InspectorTraceView.formatTokens formats <1k, >=1k, >=1M boundaries",
             InspectorTraceView.formatTokens(999) == "999"
@@ -1752,6 +1753,60 @@ func runLiquidGlassTelemetry() async -> Int32 {
     }
 
     return finish(r, c)
+}
+
+@MainActor
+private func checkMountedTelemetryClearsOnWorkspaceSwitch(_ r: Report, controller c: LmuxController) async {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent("trace-\(UUID().uuidString)")
+    let repo = base.appendingPathComponent("repo")
+    let plain = base.appendingPathComponent("plain")
+    let branch = "trace-switch-fixture"
+    do {
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        try "new file\n".write(to: repo.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
+    } catch {
+        r.check("creates Git and non-Git workspace fixtures", false, String(describing: error))
+        return
+    }
+    defer { try? FileManager.default.removeItem(at: base) }
+    let initialized = await runProcess("/usr/bin/git", ["init", "-q", "-b", branch, repo.path])
+    let previous = c.model.selected
+    let tab = c.model.inspectorTab
+    let populated = c.newWorkspace(cwd: repo.path)
+    let empty = c.newWorkspace(cwd: plain.path, select: false)
+    defer {
+        if let previous { c.select(previous) }
+        c.showInspectorTab(tab)
+        c.closeWorkspace(populated)
+        c.closeWorkspace(empty)
+    }
+    guard initialized.status == 0, let pane = populated.focusedPane else {
+        r.check("starts the populated telemetry workspace", false)
+        return
+    }
+    c.handleHook(try! HookEvent(paneID: pane.id, payload: [
+        "hook_event_name": "SessionStart", "session_id": "trace-switch-session",
+        "source": "startup", "model": "claude-sonnet-4-5",
+    ]))
+    c.showInspectorTab(.trace)
+    let inspector = c.root.rightInspectorHost
+    let footer = c.root.footerHost
+    let displayedPopulated = await waitFor(3) {
+        traceTexts(in: inspector).contains("CONTEXT WINDOW")
+            && traceTexts(in: footer).contains { $0.contains(branch) }
+    }
+    c.select(empty)
+    let displayedEmpty = await waitFor(3) {
+        let trace = traceTexts(in: inspector)
+        let stats = traceTexts(in: footer)
+        return trace.contains("無資料") && !trace.contains("CONTEXT WINDOW")
+            && !stats.contains { $0.contains(branch) }
+            && findAccessibilityElement(in: footer, matching: { $0.accessibilityIdentifier?() == "footer-git-button" }) == nil
+    }
+    r.check("the mounted Trace and Git footer clear when switching to a non-Git workspace without an agent",
+            displayedPopulated && displayedEmpty,
+            "populated=\(displayedPopulated) empty=\(displayedEmpty)")
 }
 
 @MainActor

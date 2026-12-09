@@ -53,7 +53,7 @@ _Avoid_: ask request, prompt session, form instance
 _Avoid_: ask panel, question drawer, form tab
 
 **Session 上下文補充**:
-由 lmux 在本機零額外 Token 條件下，直接分析來源 **終端機 tab** 的對話紀錄、工具呼叫串流與工作區變更所萃取的脈絡摘要（任務起點、近期輪次重點、已異動檔案與近期關鍵工具），自動附在 **待確認面板** 幫助冷啟動使用者快速回憶前後文。
+附在 **待確認面板** 的本機脈絡，包含來源 **終端機 tab** 的任務起點、近期輪次、關鍵工具與異動檔案。有有效快取且本機模型可用時，另顯示 **工作區脈絡總結** 和可展開的 **對話脈絡小塊**，涵蓋同一工作區的近期對話。
 _Avoid_: context summary, auto intro, transcript digest
 
 **底部狀態列**（原型稱 **視窗底部狀態列**）:

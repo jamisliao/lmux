@@ -276,11 +276,15 @@ public final class HistoryModel: WorkspaceDigestPersistence {
     }
 
     public func canReadAskTranscript(sessionID: String, path: String) async -> Bool {
+        await askTranscriptAccess(sessionID: sessionID, path: path) != .blocked
+    }
+
+    public func askTranscriptAccess(sessionID: String, path: String) async -> AskTranscriptAccess {
         (try? await digestOperation("Verify Ask transcript", withoutDatabase: {
-            path.hasPrefix("/") && FileManager.default.isReadableFile(atPath: path)
+            path.hasPrefix("/") && FileManager.default.isReadableFile(atPath: path) ? .unrestricted : .blocked
         }) {
-            try $0.canReadAskTranscript(sessionID: sessionID, path: path)
-        }) ?? false
+            try $0.askTranscriptAccess(sessionID: sessionID, path: path)
+        }) ?? .blocked
     }
 
     @discardableResult
@@ -434,20 +438,42 @@ public final class HistoryModel: WorkspaceDigestPersistence {
 
     /// Explicit hard delete via the macOS Trash. Returns the trashed items' URLs.
     public func moveToTrash(_ id: String, completion: (@MainActor ([URL]) -> Void)? = nil) {
+        performMoveToTrash(id) { result in
+            completion?((try? result.get()) ?? [])
+        }
+    }
+
+    private func performMoveToTrash(_ id: String, completion: @escaping @MainActor (Result<[URL], Error>) -> Void) {
         sessions.removeAll { $0.id == id }
         hits.removeAll { $0.session.id == id }
         let box = box
         queue.async { [weak self] in
-            let urls: [URL]
-            do { urls = try box.index?.moveToTrash(id) ?? [] }
-            catch {
+            let result = Result {
+                guard let index = box.index else { throw SessionIndexError.notFound(id) }
+                return try index.moveToTrash(id)
+            }
+            if case .failure(let error) = result {
                 historyDigestLog.error("Move transcript to Trash: \(String(describing: error), privacy: .private)")
-                urls = []
             }
             let invalidations = box.drainDigestInvalidations()
             DispatchQueue.main.async {
                 self?.deliverDigestInvalidations(invalidations)
-                completion?(urls)
+                completion(result)
+            }
+        }
+    }
+
+    private func moveToTrashWithRetry(_ id: String) {
+        performMoveToTrash(id) { [weak self] result in
+            guard case .failure = result, let self, let controller = self.controller else { return }
+            self.refreshNow()
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t finish moving the session to the Trash"
+            alert.informativeText = "You can retry moving the remaining transcript files."
+            alert.addButton(withTitle: "Retry")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: controller.window) { [weak self] response in
+                if response == .alertFirstButtonReturn { self?.moveToTrashWithRetry(id) }
             }
         }
     }
@@ -460,7 +486,7 @@ public final class HistoryModel: WorkspaceDigestPersistence {
         alert.addButton(withTitle: "Move to Trash")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: c.window) { [weak self] resp in
-            if resp == .alertFirstButtonReturn { self?.moveToTrash(item.record.id) }
+            if resp == .alertFirstButtonReturn { self?.moveToTrashWithRetry(item.record.id) }
         }
     }
 

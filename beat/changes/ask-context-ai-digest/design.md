@@ -26,7 +26,7 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
 核心原則：
 1. **讀寫完全分離且不阻塞 `HistoryModel.queue`**：`HistoryModel` 管理 App 內的 `SessionIndex` 連線；`WorkspaceDigestCoordinator` 只在讀取未整理批次與寫回摘要的毫秒級瞬間進入 `HistoryModel.queue`，長達 12 秒的模型推論全程在 `queue` 外執行；UI 切換分頁或開啟 **待確認面板** 只讀快取，絕不現場推論。
 2. **兩階段純文字整理（方案 C）**：先將每 4 輪新增對話壓縮成 1 則帶時間戳的 **對話脈絡小塊**，再以同 canonical `cwd` 最近 3 小時的小塊彙整出 2 句 **工作區脈絡總結**。
-3. **雙入口一致性與安全降級**：兩處共用同一份 `sessions.db` 快取。Inspector 可顯示仍有效的小塊或總結，沒有有效內容時顯示對應狀態。待確認面板只有在模型可用且已有有效總結時顯示總結與時間軸，其餘情況沿用原本的 **Session 上下文補充**。
+3. **雙入口一致性與安全降級**。兩處共用同一份 `sessions.db` 快取。推論逾時時跳過未完成的寫入，保留仍有效的快取並等待背景重試。Inspector 顯示有效小塊或總結，沒有有效內容時顯示對應狀態。待確認面板在模型可用且已有有效總結時顯示總結與時間軸，其餘情況沿用原本的 **Session 上下文補充**。
 
 ## Key Decisions
 
@@ -74,8 +74,11 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
    - 新增資料表 `workspace_digest_cache`：
      - 以 canonical `cwd` 為主鍵，儲存總結、最早及最晚來源小塊的結束時間、更新時間。最早來源離開三小時視窗時，該總結失效。
    - 以獨立持久化版本記錄對話來源和工作區小塊集合。從同一個 SQLite 讀取快照取得來源資料與版本，寫回小塊或總結時再於寫入交易內驗證。App 的 History 連線與索引 helper 的連線共用此機制。
+   - 摘要排程透過時間索引找出近期回合，再按行號讀取 FTS 文字。既有資料庫須先補建索引，舊版 helper 在遷移後更新的對話則會按來源補建。
    - 隱藏、移至垃圾桶、`purgeCopies`、rewind 和改寫既有回合的重新索引，都會記錄來源身分與受影響的工作目錄，使既有小塊、總結及進行中的推論失效。History 在重新索引或封存還原後送出已提交的失效通知，包含後續交易失敗的情況。`purgeCopies` 在 WAL checkpoint 前清理。
+   - 主 transcript 已移走時立即使快取失效，保留剩餘檔案的路徑與檔案身分供重試。History 會在移動失敗時提供重試，實際搬移檔案在 SQLite 寫入交易外執行。
    - GUI 在送出可能移除對話的按鍵前暫停整理舊分支，涵蓋中斷時收回末輪、無 checkpoint 直接 rewind 和最終確認。有歧義時保留抑制，等索引能確認有效分支已排除舊回合。
+   - 確認新分支後，Ask 可重新讀取有效分支的回合。缺乏分支身分的整份檔案標題與窗格工具參數會繼續略過，重新開啟資料庫也維持這項限制。
 
 2. **`App/Sources/LmuxUI/History.swift`（Thread-safe 資料庫存取橋接）**
    - 維持 `HistoryModel` 為 `SessionIndex` 唯一擁有者；若 `box.index == nil` 時按需懶開啟 `SessionIndex`。

@@ -1,33 +1,144 @@
 import Foundation
 
 extension SessionIndex {
+    private static let insertDigestTurnProjection = """
+        INSERT OR REPLACE INTO digest_turn_lookup(fts_rowid,session_id,turn,ts)
+          SELECT rowid,session_id,CAST(turn AS INTEGER),(julianday(ts) - 2440587.5) * 86400
+          FROM turns_fts WHERE session_id IS NOT NULL AND turn IS NOT NULL
+        """
+
+    static func migrateDigestTurnLookup(_ db: SQLiteDB) throws {
+        func schemaIsCurrent() throws -> Bool {
+            let query = try db.prepare("""
+                SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+                AND name IN ('digest_turn_lookup', 'digest_turn_repair')
+                """)
+            return try query.step() && query.int(0) == 2
+        }
+        guard try !schemaIsCurrent() else { return }
+        try db.transaction {
+            // Another app or indexing helper may have migrated between the read and write lock.
+            guard try !schemaIsCurrent() else { return }
+            try db.exec("""
+                CREATE TABLE IF NOT EXISTS digest_turn_lookup(
+                  fts_rowid INTEGER PRIMARY KEY,
+                  session_id TEXT NOT NULL,
+                  turn INTEGER NOT NULL,
+                  ts REAL
+                );
+                CREATE INDEX IF NOT EXISTS digest_turn_lookup_recent ON digest_turn_lookup(ts);
+                CREATE INDEX IF NOT EXISTS digest_turn_lookup_session ON digest_turn_lookup(session_id,turn);
+                CREATE INDEX IF NOT EXISTS digest_turn_lookup_without_time ON digest_turn_lookup(session_id) WHERE ts IS NULL;
+                CREATE TABLE IF NOT EXISTS digest_turn_repair(session_id TEXT PRIMARY KEY);
+                CREATE TRIGGER IF NOT EXISTS digest_turn_repair_insert AFTER INSERT ON sessions BEGIN
+                  INSERT INTO digest_turn_repair(session_id) VALUES(NEW.id) ON CONFLICT(session_id) DO NOTHING;
+                END;
+                CREATE TRIGGER IF NOT EXISTS digest_turn_repair_update AFTER UPDATE OF indexed_bytes,turn_count ON sessions
+                WHEN NEW.file_size>=0 BEGIN
+                  INSERT INTO digest_turn_repair(session_id) VALUES(NEW.id) ON CONFLICT(session_id) DO NOTHING;
+                END;
+                CREATE TRIGGER IF NOT EXISTS digest_turn_repair_purge AFTER UPDATE OF file_size ON sessions
+                WHEN NEW.file_size<0 BEGIN
+                  DELETE FROM digest_turn_lookup WHERE session_id=NEW.id;
+                  DELETE FROM digest_turn_repair WHERE session_id=NEW.id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS digest_turn_repair_delete AFTER DELETE ON sessions BEGIN
+                  DELETE FROM digest_turn_lookup WHERE session_id=OLD.id;
+                  DELETE FROM digest_turn_repair WHERE session_id=OLD.id;
+                END;
+                DELETE FROM digest_turn_lookup;
+                \(insertDigestTurnProjection);
+                DELETE FROM digest_turn_repair;
+                """)
+        }
+    }
+
+    func digestTurnProjectionNeedsRepair(for sessionID: String) throws -> Bool {
+        let query = try db.prepare("SELECT 1 FROM digest_turn_repair WHERE session_id=?")
+        try query.bind([sessionID])
+        return try query.step()
+    }
+
+    func finishDigestTurnProjection(for sessionID: String) throws {
+        try db.run("DELETE FROM digest_turn_repair WHERE session_id=?", [sessionID])
+    }
+
+    private func hasDigestTurnRepairs() throws -> Bool {
+        try db.prepare("SELECT 1 FROM digest_turn_repair LIMIT 1").step()
+    }
+
+    private func repairDigestTurnProjection() throws {
+        guard try hasDigestTurnRepairs() else { return }
+        try db.exec("""
+            DELETE FROM digest_turn_lookup WHERE session_id IN (SELECT session_id FROM digest_turn_repair);
+            \(Self.insertDigestTurnProjection) AND session_id IN (SELECT session_id FROM digest_turn_repair);
+            DELETE FROM digest_turn_repair;
+            """)
+    }
+
+    func deleteIndexedTurns(sessionID: String, fromTurn: Int? = nil) throws {
+        // The FTS source remains authoritative for privacy cleanup.
+        if let fromTurn {
+            try db.run("DELETE FROM turns_fts WHERE session_id=? AND CAST(turn AS INTEGER)>=?", [sessionID, fromTurn])
+            try db.run("DELETE FROM digest_turn_lookup WHERE session_id=? AND turn>=?", [sessionID, fromTurn])
+        } else {
+            try db.run("DELETE FROM turns_fts WHERE session_id=?", [sessionID])
+            try db.run("DELETE FROM digest_turn_lookup WHERE session_id=?", [sessionID])
+        }
+    }
+
     public func pendingDigestBatches(limit: Int = 1, minBatchTurns: Int = 4, idleMinTurns: Int = 2,
                                      idleSeconds: TimeInterval = 60, excluding: Set<DigestBatchKey> = [],
                                      now: Date = Date()) throws -> [PendingDigestBatch] {
         guard limit > 0 else { return [] }
+        func readBatches() throws -> [PendingDigestBatch] {
+            try readPendingDigestBatches(limit: limit, minBatchTurns: minBatchTurns, idleMinTurns: idleMinTurns,
+                                         idleSeconds: idleSeconds, excluding: excluding, now: now)
+        }
+        // An older writer updates the FTS table and marks its session in the same transaction.
+        // Check for those repairs in the same snapshot as the normal indexed candidate read.
+        if let batches = try db.readTransaction({ () throws -> [PendingDigestBatch]? in
+            guard try !hasDigestTurnRepairs() else { return nil }
+            return try readBatches()
+        }) { return batches }
+        return try db.transaction {
+            try repairDigestTurnProjection()
+            return try readBatches()
+        }
+    }
+
+    private func readPendingDigestBatches(limit: Int, minBatchTurns: Int, idleMinTurns: Int,
+                                          idleSeconds: TimeInterval, excluding: Set<DigestBatchKey>,
+                                          now: Date) throws -> [PendingDigestBatch] {
         let batchSize = min(max(minBatchTurns, 1), 4)
         let idleThreshold = min(max(idleMinTurns, 1), batchSize)
         let cutoff = now.addingTimeInterval(-Self.digestWindow)
-        // Joining source text and generations in a single statement pins one WAL snapshot,
-        // even if the helper commits while the cursor is delivering rows.
+        // Select candidates by timestamp before looking up FTS content by rowid.
+        // Source text and generations still share one WAL snapshot.
         let query = try db.prepare("""
+            WITH recent AS (
+              SELECT fts_rowid,session_id,turn FROM digest_turn_lookup WHERE ts>=?1
+              UNION ALL
+              SELECT d.fts_rowid,d.session_id,d.turn
+              FROM sessions AS source CROSS JOIN digest_turn_lookup AS d INDEXED BY digest_turn_lookup_without_time
+              WHERE (source.updated>=?1 OR source.updated IS NULL) AND source.id=d.session_id AND d.ts IS NULL
+            )
             SELECT s.id, s.cwd, s.updated, COALESCE(g.generation, 0),
-                   CAST(t.turn AS INTEGER), t.prompt, t.reply, t.ts
-            FROM turns_fts t
-            JOIN sessions s ON s.id=t.session_id
+                   d.turn, t.prompt, t.reply, t.ts
+            FROM recent d CROSS JOIN sessions s CROSS JOIN turns_fts t
             LEFT JOIN digest_session_generations g ON g.session_id=s.id
-            WHERE s.hidden=0 AND s.missing=0 AND s.file_size>=0 AND s.cwd LIKE '/%'
-              AND COALESCE((julianday(t.ts) - 2440587.5) * 86400, s.updated, ?) >= ?
+            WHERE s.id=d.session_id AND t.rowid=d.fts_rowid AND t.session_id=d.session_id AND t.turn=d.turn
+              AND s.hidden=0 AND s.missing=0 AND s.file_size>=0 AND s.cwd LIKE '/%'
               AND NOT EXISTS(SELECT 1 FROM digest_rewinds r WHERE r.session_id=s.id)
               AND NOT EXISTS(
                 SELECT 1 FROM session_digest_chunks c
-                WHERE c.session_id=s.id AND CAST(t.turn AS INTEGER) BETWEEN c.start_turn AND c.end_turn
+                WHERE c.session_id=s.id AND d.turn BETWEEN c.start_turn AND c.end_turn
               )
-            ORDER BY s.id, CAST(t.turn AS INTEGER)
+            ORDER BY s.id, d.turn
             """)
         // SQLite's Julian day projection has millisecond precision. Use a slightly wider
         // prefilter and apply the exact boundary after parsing the original ISO timestamp.
-        try query.bind([now.timeIntervalSince1970, cutoff.timeIntervalSince1970 - 0.01])
+        try query.bind([cutoff.timeIntervalSince1970 - 0.01])
         var results: [PendingDigestBatch] = []
         var turns: [DigestTurnInput] = []
         var sessionID = ""

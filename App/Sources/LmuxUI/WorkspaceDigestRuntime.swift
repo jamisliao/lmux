@@ -20,10 +20,10 @@ extension LmuxController {
             warmSnapshot: { [weak self] cwd in self?.warmWorkspaceDigest(for: cwd) },
             loadSnapshot: { [weak self] cwd in await self?.workspaceDigestRuntime?.snapshot(cwd) },
             availability: { [weak self] in self?.digestAvailability ?? .unsupportedOS },
-            canReadTranscript: { [weak self] source in
-                guard let self else { return false }
-                guard let sessionID = source.sessionID, let path = source.transcriptPath else { return true }
-                return await self.history.canReadAskTranscript(sessionID: sessionID, path: path)
+            transcriptAccess: { [weak self] source in
+                guard let self else { return .blocked }
+                guard let sessionID = source.sessionID, let path = source.transcriptPath else { return .unrestricted }
+                return await self.history.askTranscriptAccess(sessionID: sessionID, path: path)
             }
         )
     }
@@ -50,7 +50,7 @@ final class WorkspaceDigestRuntime {
     private var snapshots: [String: WorkspaceDigestSnapshot] = [:]
     private var revisions: [String: Int] = [:]
     private var selectedKey: String?
-    private var selectionGeneration = 0
+    private var selectedReloadGeneration = 0
     private var expiryTask: Task<Void, Never>?
     private var availabilityTask: Task<Void, Never>?
     private var stopped = false
@@ -132,7 +132,6 @@ final class WorkspaceDigestRuntime {
         let key = raw.map(canonicalDigestCwd).flatMap { $0.isEmpty ? nil : $0 }
         guard key != selectedKey else { return nil }
         selectedKey = key
-        selectionGeneration += 1
         controller?.model.workspaceDigest = key.flatMap(warmSnapshot)
         pruneSnapshots()
         return key.flatMap(reloadSelected)
@@ -160,21 +159,24 @@ final class WorkspaceDigestRuntime {
 
     @discardableResult
     private func reloadSelected(_ key: String) -> Task<Void, Never> {
-        let generation = selectionGeneration
+        selectedReloadGeneration += 1
+        let generation = selectedReloadGeneration
         return Task { [weak self] in
             guard let self else { return }
             let result = await self.snapshot(key)
-            guard !self.stopped, generation == self.selectionGeneration, key == self.selectedKey else { return }
+            guard !self.stopped, generation == self.selectedReloadGeneration, key == self.selectedKey else { return }
             self.controller?.model.workspaceDigest = result.flatMap { self.isCurrent($0) ? $0 : nil }
+            self.scheduleExpiry()
         }
     }
 
-    private func digestDidChange(_ cwd: String) {
+    func digestDidChange(_ cwd: String) {
         guard !stopped, interestedCwds.contains(cwd) else { return }
         revisions[cwd, default: 0] += 1
         snapshots[cwd] = nil
         if selectedKey == cwd { reloadSelected(cwd) }
         controller?.refreshAskWorkspaceDigests(cwds: [cwd])
+        scheduleExpiry()
     }
 
     private func invalidate(_ events: [DigestInvalidation]) {
@@ -208,8 +210,9 @@ final class WorkspaceDigestRuntime {
     private func scheduleExpiry() {
         expiryTask?.cancel()
         let expiries = snapshots.values.compactMap(\.nextExpiry)
-        let askExpiry = controller?.model.askStore.nextWorkspaceDigestExpiry
-        guard let deadline = (expiries + [askExpiry].compactMap { $0 }).min() else { return }
+        let publishedExpiries = [controller?.model.workspaceDigest?.nextExpiry,
+                                 controller?.model.askStore.nextWorkspaceDigestExpiry].compactMap { $0 }
+        guard let deadline = (expiries + publishedExpiries).min() else { return }
         expiryTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(max(deadline.timeIntervalSinceNow, 0))) } catch { return }
             self?.expire()
@@ -223,8 +226,11 @@ final class WorkspaceDigestRuntime {
             revisions[cwd, default: 0] += 1
             snapshots[cwd] = nil
         }
-        if let selectedKey, expired.contains(selectedKey) {
+        let publishedExpired = controller.model.workspaceDigest.map { !isCurrent($0) } ?? false
+        if publishedExpired {
             controller.model.workspaceDigest = nil
+        }
+        if let selectedKey, publishedExpired || expired.contains(selectedKey) {
             reloadSelected(selectedKey)
         }
         controller.model.askStore.expireWorkspaceDigests()

@@ -9,13 +9,13 @@ struct AskSessionContextLoader {
     var warmSnapshot: (String) -> WorkspaceDigestSnapshot?
     var loadSnapshot: (String) async -> WorkspaceDigestSnapshot?
     var availability: () -> LocalDigestAvailability
-    var canReadTranscript: (AskContextSource) async -> Bool
+    var transcriptAccess: (AskContextSource) async -> AskTranscriptAccess
 
     static let legacy = Self(
         warmSnapshot: { _ in nil },
         loadSnapshot: { _ in nil },
         availability: { .unsupportedOS },
-        canReadTranscript: { _ in true }
+        transcriptAccess: { _ in .unrestricted }
     )
 
     @discardableResult
@@ -33,6 +33,20 @@ struct AskSessionContextLoader {
 
 /// Assembles zero-token `AskSessionContext` from local transcript caches, recent tool calls, and pane-local git state.
 enum AskContextBuilder {
+    struct PreparedContext {
+        fileprivate let context: AskSessionContext
+        fileprivate let transcriptRead: (path: String, stamp: FileStamp?)?
+
+        /// Recheck after all asynchronous work, immediately before exposing the captured text.
+        func validatedContext() -> AskSessionContext {
+            guard let transcriptRead else { return context }
+            if let stamp = transcriptRead.stamp, FileStamp.of(transcriptRead.path) == stamp { return context }
+            var result = context
+            result.clearTranscriptFields()
+            return result
+        }
+    }
+
     static func applyingWorkspaceDigest(
         _ snapshot: WorkspaceDigestSnapshot?,
         availability: LocalDigestAvailability,
@@ -67,28 +81,32 @@ enum AskContextBuilder {
         transcripts: TranscriptCache,
         activeGitSnapshot: GitDiffSnapshot?
     ) async -> AskSessionContext {
-        await build(
+        let prepared = await prepare(
             for: captureSource(for: pane),
             toolEntries: Array(pane.agent.toolStream.entries.suffix(5)),
             transcripts: transcripts,
             activeGitSnapshot: activeGitSnapshot,
-            canReadTranscript: { _ in true }
+            transcriptAccess: { _ in .unrestricted }
         )
+        return prepared.validatedContext()
     }
 
     @MainActor
-    static func build(
+    static func prepare(
         for source: AskContextSource,
         toolEntries: [ToolCallEntry],
         transcripts: TranscriptCache,
         activeGitSnapshot: GitDiffSnapshot?,
-        canReadTranscript: (AskContextSource) async -> Bool
-    ) async -> AskSessionContext {
+        transcriptAccess: (AskContextSource) async -> AskTranscriptAccess
+    ) async -> PreparedContext {
         var summary = TranscriptContextSummary()
-        let initiallyEligible = source.transcriptPath == nil ? true : await canReadTranscript(source)
-        if let transcriptPath = source.transcriptPath, initiallyEligible,
-           let snap = await transcripts.snapshot(pane: source.paneID, path: transcriptPath, withCodexTitle: true) {
-            let title = snap.customTitle ?? snap.aiTitle
+        var transcriptRead: (path: String, stamp: FileStamp?)?
+        let initialAccess: AskTranscriptAccess = source.transcriptPath == nil ? .unrestricted : await transcriptAccess(source)
+        if let transcriptPath = source.transcriptPath, initialAccess != .blocked,
+           let snap = await transcripts.snapshot(pane: source.paneID, path: transcriptPath,
+                                                 withCodexTitle: initialAccess == .unrestricted, verifiedForAsk: true) {
+            transcriptRead = (transcriptPath, snap.stamp)
+            let title = initialAccess == .unrestricted ? (snap.customTitle ?? snap.aiTitle) : nil
             summary = TranscriptContextExtractor.extract(title: title, turns: snap.turns)
         }
 
@@ -97,23 +115,19 @@ enum AskContextBuilder {
             activeGitSnapshot: activeGitSnapshot
         )
 
+        let finalAccess = source.transcriptPath != nil && initialAccess != .blocked ? await transcriptAccess(source) : initialAccess
+        let includesMetadata = initialAccess == .unrestricted && finalAccess == .unrestricted
         var context = AskSessionContext(
-            sessionTitle: summary.sessionTitle,
+            sessionTitle: includesMetadata ? summary.sessionTitle : nil,
             initialGoal: summary.initialGoal,
             recentTurns: summary.recentTurns,
             touchedFiles: summary.touchedFiles,
-            recentTools: formatRecentTools(toolEntries),
+            recentTools: includesMetadata ? formatRecentTools(toolEntries) : [],
             gitBranch: gitBranch,
             gitChangedCount: gitChangedCount
         )
-        if source.transcriptPath != nil {
-            if !initiallyEligible {
-                context.clearTranscriptFields()
-            } else if !(await canReadTranscript(source)) {
-                context.clearTranscriptFields()
-            }
-        }
-        return context
+        if finalAccess == .blocked { context.clearTranscriptFields() }
+        return PreparedContext(context: context, transcriptRead: transcriptRead)
     }
 
     private static func formatRecentTools(_ entries: [ToolCallEntry]) -> [String] {

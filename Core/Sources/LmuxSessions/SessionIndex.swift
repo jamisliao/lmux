@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import LmuxTranscript
 
@@ -139,6 +140,7 @@ public final class SessionIndex {
         try db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;")
         try db.exec(Self.schema)
         try migrate(db)
+        try migrateDigestTurnLookup(db)
         return db
     }
 
@@ -179,6 +181,14 @@ public final class SessionIndex {
       archived_mtime REAL
     );
     CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated DESC);
+    CREATE TABLE IF NOT EXISTS pending_session_trash(
+      session_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      archived INTEGER NOT NULL,
+      device INTEGER NOT NULL,
+      inode INTEGER NOT NULL,
+      PRIMARY KEY(session_id, path)
+    );
     CREATE VIRTUAL TABLE IF NOT EXISTS turns_fts USING fts5(
       prompt, reply,
       session_id UNINDEXED, turn UNINDEXED, turn_uuid UNINDEXED, ts UNINDEXED,
@@ -512,7 +522,7 @@ public final class SessionIndex {
                 try invalidateDigest(forSessionID: f.id, fromTurn: changed)
             }
         }
-        try db.run("DELETE FROM turns_fts WHERE session_id=?", [f.id])
+        try deleteIndexedTurns(sessionID: f.id)
         try insertTurns(c.turns, sessionId: f.id, base: 0)
         let (fp, indexedBytes) = (p.fingerprint, p.indexedBytes)
         try db.run("""
@@ -536,6 +546,7 @@ public final class SessionIndex {
                 c.turns.count, c.gitBranch, f.size, f.mtime, f.inode, indexedBytes, fp,
                 c.lastTurnOffset, c.turns.last?.uuid, f.agent.rawValue, c.internalSession,
             ])
+        try finishDigestTurnProjection(for: f.id)
         try reconcileDigestRewinds(f, parsed: p)
         return true
     }
@@ -546,6 +557,8 @@ public final class SessionIndex {
     func appendIndex(_ f: FileInfo, old: Stored) throws -> Bool {
         // An append cannot prove the effective branch excludes the rewound suffix.
         if try hasDigestRewind(f.id) { return false }
+        // An older writer may have indexed a prefix that never entered the lookup table.
+        if try digestTurnProjectionNeedsRepair(for: f.id) { return false }
         guard try Self.fingerprint(f.url, endingAt: old.indexedBytes) == old.tailFP else { return false }
         let start = old.lastTurnUuid != nil ? (old.lastTurnOffset ?? -1) : old.indexedBytes
         guard start >= 0, start <= old.indexedBytes else { return false }
@@ -581,7 +594,7 @@ public final class SessionIndex {
             try invalidateDigest(forSessionID: f.id, fromTurn: changed)
         }
         if old.lastTurnUuid != nil {
-            try db.run("DELETE FROM turns_fts WHERE session_id=? AND turn>=?", [f.id, old.turnCount])
+            try deleteIndexedTurns(sessionID: f.id, fromTurn: old.turnCount)
         }
         try insertTurns(c.turns, sessionId: f.id, base: base)
         let firstPrompt = cur.string(1) ?? c.turns.first.map { Self.norm($0.prompt) }
@@ -599,6 +612,7 @@ public final class SessionIndex {
                 c.lastTimestamp?.timeIntervalSince1970, base + c.turns.count, c.gitBranch,
                 f.size, f.mtime, newEnd, fp, lastTurnOffset, c.turns.last?.uuid, f.id,
             ])
+        try finishDigestTurnProjection(for: f.id)
         return true
     }
 
@@ -613,9 +627,17 @@ public final class SessionIndex {
 
     func insertTurns(_ turns: [Transcript.Turn], sessionId: String, base: Int) throws {
         let ins = try db.prepare("INSERT INTO turns_fts(prompt, reply, session_id, turn, turn_uuid, ts) VALUES(?,?,?,?,?,?)")
+        // FTS can reuse a row ID removed by an older writer before its projection is repaired.
+        let lookup = try db.prepare("""
+            INSERT OR REPLACE INTO digest_turn_lookup(fts_rowid,session_id,turn,ts)
+            VALUES(last_insert_rowid(),?,?,(julianday(?) - 2440587.5) * 86400)
+            """)
         for t in turns {
-            try ins.bind([Self.norm(t.prompt), t.assistantText.map(Self.norm), sessionId, base + t.index, t.uuid, t.timestamp])
+            let turn = base + t.index
+            try ins.bind([Self.norm(t.prompt), t.assistantText.map(Self.norm), sessionId, turn, t.uuid, t.timestamp])
             while try ins.step() {}
+            try lookup.bind([sessionId, turn, t.timestamp])
+            while try lookup.step() {}
         }
     }
 
@@ -837,7 +859,7 @@ public final class SessionIndex {
         }
         try db.transaction {
             try invalidateDigest(forSessionID: id)
-            try db.run("DELETE FROM turns_fts WHERE session_id=?", [id])
+            try deleteIndexedTurns(sessionID: id)
             try db.run("""
                 UPDATE sessions SET first_prompt=NULL, custom_title=NULL, ai_title=NULL, summary=NULL,
                   archive_path=NULL, archived_at=NULL, archived_size=NULL, archived_mtime=NULL,
@@ -869,40 +891,91 @@ public final class SessionIndex {
     }
 
     func moveToTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL] {
+        if let retried = try finishPendingTrash(id, movingItem: movingItem) { return retried }
         // A compressed copy goes to the Trash with it, so putting it back stays possible
         // even after the Trash's own transcript copy was edited or lost.
         if archiveDirectory != nil, let r = try? session(id), !r.isArchived, r.agent == .claude { _ = try? archive(id) }
         let r = try require(id)
         let fm = FileManager.default
-        var items: [URL] = []
         let jsonl = r.path
         // A Codex rollout is one file (no sidecar directory), under its sessions folder.
         let sidecar = r.agent == .codex ? nil : jsonl.deletingPathExtension()
         let root = r.agent == .codex ? codexSessionsRoot : projectsRoot
-        for u in [jsonl, sidecar].compactMap({ $0 }) where fm.fileExists(atPath: u.path) {
-            guard let root, isInside(u, root) else { throw SessionIndexError.outsideRoot(u.path) }
-            items.append(u)
+        let hasTranscript = fm.fileExists(atPath: jsonl.path)
+        if hasTranscript {
+            guard let root, isInside(jsonl, root) else { throw SessionIndexError.outsideRoot(jsonl.path) }
         }
-        if let a = try? archiveURL(r), let root = archiveDirectory, fm.fileExists(atPath: a.path) {
-            guard isInside(a, root) else { throw SessionIndexError.outsideRoot(a.path) }
-            items.append(a)
+        let archive = try? archiveURL(r)
+        var remaining: [(url: URL, archived: Bool, device: Int64, inode: Int64)] = []
+        for (candidate, itemRoot, archived) in [(sidecar, root, false), (archive, archiveDirectory, true)] {
+            guard let candidate, let identity = try trashIdentity(candidate) else { continue }
+            guard let itemRoot, isInside(candidate, itemRoot) else { throw SessionIndexError.outsideRoot(candidate.path) }
+            remaining.append((candidate, archived, identity.device, identity.inode))
         }
         // Commit removal as soon as the live transcript has moved. An archive or sidecar
         // can fail separately, after the source is already gone.
         var trashed: [URL] = []
-        if let first = items.first, first == jsonl {
-            if let url = try movingItem(first) { trashed.append(url) }
-            items.removeFirst()
+        if hasTranscript, let url = try movingItem(jsonl) {
+            trashed.append(url)
         }
         try db.transaction {
             try invalidateDigest(forSessionID: id, path: jsonl.path)
             try rememberRemovedDigestSource(id, path: jsonl.path)
-            try db.run("DELETE FROM turns_fts WHERE session_id=?", [id])
+            try deleteIndexedTurns(sessionID: id)
             try db.run("DELETE FROM sessions WHERE id=?", [id])
+            for item in remaining {
+                try db.run("INSERT INTO pending_session_trash(session_id,path,archived,device,inode) VALUES(?,?,?,?,?)",
+                           [id, item.url.path, item.archived, item.device, item.inode])
+            }
         }
-        for item in items {
-            if let url = try movingItem(item) { trashed.append(url) }
+        return trashed + (try finishPendingTrash(id, movingItem: movingItem) ?? [])
+    }
+
+    private func finishPendingTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL]? {
+        let pending = try db.readTransaction {
+            let query = try db.prepare("""
+                SELECT path,archived,device,inode FROM pending_session_trash WHERE session_id=? ORDER BY archived
+                """)
+            try query.bind([id])
+            var items: [(path: String, archived: Bool, device: Int64, inode: Int64)] = []
+            while try query.step() {
+                guard let path = query.string(0) else { continue }
+                items.append((path, query.int(1) != 0, Int64(query.int(2)), Int64(query.int(3))))
+            }
+            return items
+        }
+        guard !pending.isEmpty else { return nil }
+        var trashed: [URL] = []
+        for entry in pending {
+            let item = URL(fileURLWithPath: entry.path)
+            func isPendingFile() throws -> Bool {
+                guard let identity = try trashIdentity(item) else { return false }
+                return identity.device == entry.device && identity.inode == entry.inode
+            }
+            // Do not hold SQLite's writer lock over filesystem I/O. The stored identity
+            // distinguishes a completed concurrent move from a path reused by another item.
+            if try isPendingFile() {
+                let root = entry.archived ? archiveDirectory : projectsRoot
+                guard let root, isInside(item, root) else { throw SessionIndexError.outsideRoot(entry.path) }
+                do {
+                    if let url = try movingItem(item) { trashed.append(url) }
+                } catch {
+                    if (try? isPendingFile()) != false { throw error }
+                }
+            }
+            try db.run("DELETE FROM pending_session_trash WHERE session_id=? AND path=? AND device=? AND inode=?",
+                       [id, entry.path, entry.device, entry.inode])
         }
         return trashed
+    }
+
+    private func trashIdentity(_ url: URL) throws -> (device: Int64, inode: Int64)? {
+        var info = stat()
+        if lstat(url.path, &info) == 0 {
+            return (Int64(info.st_dev), Int64(bitPattern: info.st_ino))
+        }
+        let error = errno
+        if error == ENOENT { return nil }
+        throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
     }
 }

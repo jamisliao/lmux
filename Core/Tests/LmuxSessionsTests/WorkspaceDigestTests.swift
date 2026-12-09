@@ -92,6 +92,90 @@ import Testing
         #expect(!(try index.saveDigestChunk(batch: batch, summary: "Expired chunk", now: late.addingTimeInterval(120))))
     }
 
+    @Test func pendingDigestScansRecentTurnsWithoutReadingTheHistoricalCorpus() throws {
+        let env = try Env()
+        do {
+            let legacy = try indexed(env, fixture(sid2))
+            try legacy.db.exec("DROP TABLE IF EXISTS digest_turn_lookup")
+            try legacy.db.run("INSERT INTO sessions(id,project_dir,path,cwd,updated) VALUES(?,?,?,?,?)",
+                              [sid1, "old", "/tmp/old.jsonl", cwd, 946684800.0])
+            try legacy.db.run("""
+                WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<6000)
+                INSERT INTO turns_fts(prompt,reply,session_id,turn,ts)
+                SELECT 'Older prompt','Older reply',?,i,CASE WHEN i%2=0 THEN '2000-01-01T00:00:00Z' END FROM n
+                """, [sid1])
+        }
+        let index = try env.index(archiving: false)
+        // Ignore migration work and bound the cost of a single normal scheduling pass.
+        let calls = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+        calls.initialize(to: 0)
+        sqlite3_progress_handler(index.db.handle, 100, { state in
+            guard let state else { return 1 }
+            let count = state.assumingMemoryBound(to: Int.self)
+            count.pointee += 1
+            return count.pointee > 20 ? 1 : 0
+        }, calls)
+        defer {
+            sqlite3_progress_handler(index.db.handle, 0, nil, nil)
+            calls.deinitialize(count: 1)
+            calls.deallocate()
+        }
+        let batches = try index.pendingDigestBatches(now: now)
+        #expect(batches.map(\.sessionID) == [sid2])
+        #expect(batches.first?.turns.map(\.prompt) == ["Prompt 1", "Prompt 2", "Prompt 3", "Prompt 4"])
+    }
+
+    @Test func digestProjectionPicksUpTurnsFromALegacyConnection() throws {
+        let env = try Env()
+        let index = try indexed(env, fixture())
+        let legacy = try SQLiteDB(path: index.databaseURL.path)
+        try legacy.transaction {
+            // A pre-projection writer can purge a transcript and reuse its FTS row IDs.
+            try legacy.run("DELETE FROM turns_fts WHERE session_id=?", [sid1])
+            try legacy.run("UPDATE sessions SET file_size=-1,indexed_bytes=0 WHERE id=?", [sid1])
+            try legacy.run("INSERT INTO sessions(id,project_dir,path,cwd,turn_count,updated) VALUES(?,?,?,?,?,?)",
+                           [sid2, "legacy", "/tmp/legacy.jsonl", cwd, 4, now.timeIntervalSince1970])
+            for turn in 1...4 {
+                try legacy.run("INSERT INTO turns_fts(prompt,reply,session_id,turn,ts) VALUES(?,?,?,?,?)",
+                               ["Legacy prompt \(turn)", "Reply", sid2, turn, "2026-10-01T10:00:10Z"])
+            }
+        }
+        let batches = try index.pendingDigestBatches(now: now)
+        #expect(batches.map(\.sessionID) == [sid2])
+        #expect(batches.first?.turns.map(\.prompt) == (1...4).map { "Legacy prompt \($0)" })
+
+        try legacy.transaction {
+            for turn in 5...8 {
+                try legacy.run("INSERT INTO turns_fts(prompt,reply,session_id,turn,ts) VALUES(?,?,?,?,?)",
+                               ["Appended prompt \(turn)", "Reply", sid2, turn, "2026-10-01T10:01:00Z"])
+            }
+            try legacy.run("UPDATE sessions SET indexed_bytes=128,turn_count=8 WHERE id=?", [sid2])
+        }
+        let appended = try index.pendingDigestBatches(excluding: Set(batches.map(\.key)), now: now)
+        #expect(appended.first?.turns.map(\.prompt) == (5...8).map { "Appended prompt \($0)" })
+    }
+
+    @Test(arguments: [true, false])
+    func refreshCanReuseFTSRowIDsAfterALegacyWriterRemovesTurns(purged: Bool) throws {
+        let env = try Env()
+        let removed = fixture()
+        let index = try indexed(env, removed)
+        let legacy = try SQLiteDB(path: index.databaseURL.path)
+        try legacy.transaction {
+            try legacy.run("DELETE FROM turns_fts WHERE session_id=?", [sid1])
+            if purged {
+                try legacy.run("UPDATE sessions SET file_size=-1,indexed_bytes=0 WHERE id=?", [sid1])
+            } else {
+                try legacy.run("UPDATE sessions SET turn_count=0 WHERE id=?", [sid1])
+            }
+        }
+        try FileManager.default.removeItem(at: env.url(removed))
+        try env.write(fixture(sid2))
+        try index.refresh()
+        let batches = try index.pendingDigestBatches(now: now)
+        #expect(batches.map(\.sessionID) == [sid2])
+    }
+
     // @feature: ask-context-ai-digest.feature
     // @scenario: 同一 workspace 執行清除重開新對話後仍保留近期脈絡時間軸
     @Test func combinesAcrossSessionsAndExpiresTheOverviewWithItsOldestInput() throws {
@@ -352,9 +436,13 @@ import Testing
     @Test func failedSidecarTrashStillInvalidatesARemovedTranscript() throws {
         let env = try Env()
         let fixture = fixture()
-        let index = try indexed(env, fixture)
+        try env.write(fixture)
+        let index = try env.index()
+        try index.refresh()
         let source = env.url(fixture)
-        try FileManager.default.createDirectory(at: source.deletingPathExtension(), withIntermediateDirectories: true)
+        let sidecar = source.deletingPathExtension()
+        try FileManager.default.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        let archive = try index.archive(fixture.sessionId)
         let batch = try #require(index.pendingDigestBatches(now: now).first)
         #expect(try index.saveDigestChunk(batch: batch, summary: "The removed transcript", now: now))
         do {
@@ -373,6 +461,30 @@ import Testing
         #expect(try index.recentWorkspaceDigest(cwd: cwd, now: now).chunks.isEmpty)
         #expect(try index.digestInvalidations(after: 0).last?.sessionID == fixture.sessionId)
         #expect(!(try index.canReadAskTranscript(sessionID: fixture.sessionId, path: source.path)))
+        let reopened = try env.index()
+        let sidecarPath = canonicalDigestCwd(sidecar.path)
+        let archivePath = canonicalDigestCwd(archive.path)
+        #expect(throws: CocoaError(.fileWriteNoPermission)) {
+            try reopened.moveToTrash(fixture.sessionId) { item in
+                guard canonicalDigestCwd(item.path) == sidecarPath else { throw CocoaError(.fileWriteNoPermission) }
+                try FileManager.default.removeItem(at: item)
+                return nil
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        #expect(FileManager.default.fileExists(atPath: archive.path))
+        let concurrentIndexer = try env.index()
+        sqlite3_busy_timeout(concurrentIndexer.db.handle, 0)
+        _ = try reopened.moveToTrash(fixture.sessionId) { item in
+            #expect(canonicalDigestCwd(item.path) == archivePath)
+            try concurrentIndexer.db.run("UPDATE sessions SET hidden=hidden WHERE id=?", ["other-source"])
+            try FileManager.default.removeItem(at: item)
+            return nil
+        }
+        #expect(!FileManager.default.fileExists(atPath: archive.path))
+        #expect(try reopened.session(fixture.sessionId) == nil)
+        #expect(try reopened.digestInvalidations(after: 0).count == 1)
+        #expect(throws: SessionIndexError.notFound(fixture.sessionId)) { try reopened.moveToTrash(fixture.sessionId) }
     }
 }
 

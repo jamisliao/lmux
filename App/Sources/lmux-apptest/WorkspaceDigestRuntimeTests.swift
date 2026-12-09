@@ -16,6 +16,7 @@ func runWorkspaceDigestRuntimeChecks(_ report: Report) async {
     report.check("injected deterministic model is available to the digest runtime", injected.digestCoordinator != nil)
     report.check("no working directory yields no cached digest", injected.warmWorkspaceDigest(for: "") == nil)
     await runColdDigestStartupCheck(report)
+    await runPublishedDigestExpiryCheck(report, runtime: runtime)
 }
 
 private final class DelayedAvailabilityModel: LocalDigestModel, @unchecked Sendable {
@@ -84,6 +85,75 @@ private func runColdDigestStartupCheck(_ report: Report) async {
     await controller.history.drain()
 }
 
+@MainActor
+private func runPublishedDigestExpiryCheck(_ report: Report, runtime: GhosttyRuntime) async {
+    let fm = FileManager.default
+    var isolated = paths
+    isolated.stateDir = fm.temporaryDirectory.appendingPathComponent("digest-expiry-" + UUID().uuidString.prefix(8))
+    let cwd = isolated.stateDir.appendingPathComponent("project")
+    let project = isolated.claudeProjects.appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: cwd.path))
+    let controller = LmuxController(runtime: runtime, paths: isolated, headless: true, digestModel: UnavailableDigestModel())
+    defer {
+        controller.shutdown()
+        try? fm.removeItem(at: project)
+        try? fm.removeItem(at: isolated.stateDir)
+    }
+    do {
+        try fm.createDirectory(at: cwd, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        let id = UUID().uuidString.lowercased()
+        let replacementID = UUID().uuidString.lowercased()
+        let now = Date()
+        let turns = (1...4).map { FixtureTurn(prompt: "Expiry prompt \($0)", reply: "Expiry reply \($0)") }
+        let transcript = fixtureJSONL(session: id, cwd: cwd.path, turns: turns,
+                                      start: now.addingTimeInterval(-10_800 - 30 + 4))
+        try transcript.write(to: project.appendingPathComponent(id + ".jsonl"), atomically: true, encoding: .utf8)
+        try fixtureJSONL(session: replacementID, cwd: cwd.path, turns: turns, start: now.addingTimeInterval(-60))
+            .write(to: project.appendingPathComponent(replacementID + ".jsonl"), atomically: true, encoding: .utf8)
+        let index = try SessionIndex(databaseURL: controller.history.databaseURL, projectsRoot: isolated.claudeProjects)
+        try index.refresh()
+        let seedTime = now.addingTimeInterval(-120)
+        let summary = "The published workspace digest is about to expire."
+        let replacementSummary = "The replacement digest remains current."
+        let batches = try index.pendingDigestBatches(limit: 100, now: seedTime)
+        guard let batch = batches.first(where: { $0.sessionID == id }),
+              let replacement = batches.first(where: { $0.sessionID == replacementID }),
+              try index.saveDigestChunk(batch: batch, summary: summary, now: seedTime),
+              let digestRuntime = controller.workspaceDigestRuntime else {
+            report.check("Inspector expiry fixture persists a soon-expiring chunk", false)
+            return
+        }
+
+        controller.start(openingDirectories: [cwd.path])
+        let published = await waitFor(2) { controller.model.workspaceDigest?.chunks.first?.summary == summary }
+        if published, let expiry = controller.model.workspaceDigest?.nextExpiry,
+           try index.saveDigestChunk(batch: replacement, summary: replacementSummary, now: now) {
+            controller.history.queue.suspend()
+            digestRuntime.digestDidChange(canonicalDigestCwd(cwd.path))
+            digestRuntime.pruneSnapshots()
+            let stillVisible = controller.model.workspaceDigest?.chunks.first?.summary == summary
+            let cacheEvicted = controller.warmWorkspaceDigest(for: cwd.path) == nil
+            let cleared = await waitFor(max(expiry.timeIntervalSinceNow, 0) + 1) {
+                Date() >= expiry && controller.model.workspaceDigest == nil
+            }
+            controller.history.queue.resume()
+            report.check("Inspector clears the published digest at expiry while its History replacement is blocked",
+                         stillVisible && cacheEvicted && cleared,
+                         "publishedBeforeExpiry=\(stillVisible) cacheEvicted=\(cacheEvicted) clearedAtExpiry=\(cleared)")
+            let recovered = await waitFor(2) {
+                controller.model.workspaceDigest?.chunks.map(\.summary) == [replacementSummary]
+            }
+            report.check("Inspector publishes only the remaining current digest after History resumes", recovered)
+        } else {
+            report.check("Inspector expiry fixture publishes the soon-expiring chunk", false)
+        }
+    } catch {
+        report.check("Inspector expiry fixture completes", false, String(describing: error))
+    }
+    await controller.waitForWorkspaceDigestShutdown()
+    await controller.history.drain()
+}
+
 private actor SuspendedWorkspaceDigestModel: LocalDigestModel {
     nonisolated let availability: LocalDigestAvailability = .available
     private(set) var chunkCalls = 0
@@ -106,22 +176,38 @@ private actor SuspendedWorkspaceDigestModel: LocalDigestModel {
 // @scenario: 開啟待確認面板時零延遲顯示工作區脈絡總結與可展開時間軸
 @MainActor
 func runWorkspaceDigestCLIChecks(_ report: Report) async {
+    await runWorkspaceDigestCLICheck(report, fixture: .fullCache)
+    await runWorkspaceDigestCLICheck(report, fixture: .chunksOnly)
+    await runWorkspaceDigestCLICheck(report, fixture: .unavailable)
+}
+
+private enum DigestCLIFixture: String {
+    case fullCache = "a cached overview"
+    case chunksOnly = "chunks without an overview"
+    case unavailable = "an unavailable model"
+}
+
+@MainActor
+private func runWorkspaceDigestCLICheck(_ report: Report, fixture: DigestCLIFixture) async {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent("ad-" + String(UUID().uuidString.prefix(8)))
     var isolatedPaths = paths
     isolatedPaths.stateDir = root
     let cwd = root.appendingPathComponent("workspace")
     let project = isolatedPaths.claudeProjects.appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: cwd.path))
-    let seedID = UUID().uuidString.lowercased()
+    let seedIDs = [UUID().uuidString.lowercased(), UUID().uuidString.lowercased()]
     let pendingID = UUID().uuidString.lowercased()
     let now = Date()
     let model = SuspendedWorkspaceDigestModel()
-    let cachedOverview = "預先整理的工作區總結。"
+    let digestModel: any LocalDigestModel = fixture == .unavailable ? UnavailableDigestModel() : model
+    let cachedOverview = "Workspace integration is ready for review."
+    let cachedChunks = ["Prepared the workspace integration.", "Verified the release fixture."]
+    let legacyTitle = "Review the fixture changes"
     guard let runtime = GhosttyRuntime(), let cli = isolatedPaths.binDir?.appendingPathComponent("lmux").path else {
         report.check("digest CLI fixture has runtime and bundled CLI", false)
         return
     }
-    let controller = LmuxController(runtime: runtime, paths: isolatedPaths, headless: true, digestModel: model)
+    let controller = LmuxController(runtime: runtime, paths: isolatedPaths, headless: true, digestModel: digestModel)
     defer {
         controller.shutdown()
         try? fm.removeItem(at: root)
@@ -131,36 +217,52 @@ func runWorkspaceDigestCLIChecks(_ report: Report) async {
         try fm.createDirectory(at: cwd, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try fm.createDirectory(at: project, withIntermediateDirectories: true)
         let turns = (1...4).map { FixtureTurn(prompt: "Fixture prompt \($0)", reply: "Fixture reply \($0)") }
-        for id in [seedID, pendingID] {
-            let transcript = fixtureJSONL(session: id, cwd: cwd.path, turns: turns, start: now.addingTimeInterval(-120))
+        for (offset, id) in (seedIDs + [pendingID]).enumerated() {
+            let transcript = fixtureJSONL(session: id, cwd: cwd.path, turns: turns,
+                                          start: now.addingTimeInterval(-240 + TimeInterval(offset * 60)),
+                                          aiTitle: legacyTitle)
             try transcript.write(to: project.appendingPathComponent(id + ".jsonl"), atomically: true, encoding: .utf8)
         }
         let index = try SessionIndex(databaseURL: controller.history.databaseURL, projectsRoot: isolatedPaths.claudeProjects)
         try index.refresh()
-        guard let batch = try index.pendingDigestBatches(limit: 100, now: now).first(where: { $0.sessionID == seedID }),
-              try index.saveDigestChunk(batch: batch, summary: "已快取的對話小塊。", now: now) else {
-            report.check("digest CLI fixture persists an initial chunk", false)
-            return
+        let batches = try index.pendingDigestBatches(limit: 100, now: now)
+        for (id, summary) in zip(seedIDs, cachedChunks) {
+            guard let batch = batches.first(where: { $0.sessionID == id }),
+                  try index.saveDigestChunk(batch: batch, summary: summary, now: now) else {
+                report.check("digest CLI fixture persists its initial chunks", false, fixture.rawValue)
+                return
+            }
         }
-        let snapshot = try index.recentWorkspaceDigest(cwd: cwd.path, now: now)
-        guard let input = snapshot.chunks.first,
-              try index.saveWorkspaceOverview(cwd: cwd.path, overview: cachedOverview,
-                                               sourceRevision: snapshot.sourceRevision,
-                                               earliestInputEnd: input.endTimestamp, latestInputEnd: input.endTimestamp,
-                                               now: now) else {
-            report.check("digest CLI fixture persists the initial overview", false)
-            return
+        if fixture != .chunksOnly {
+            let snapshot = try index.recentWorkspaceDigest(cwd: cwd.path, now: now)
+            guard let earliest = snapshot.chunks.first?.endTimestamp, let latest = snapshot.latestChunkTimestamp,
+                  try index.saveWorkspaceOverview(cwd: cwd.path, overview: cachedOverview,
+                                                   sourceRevision: snapshot.sourceRevision,
+                                                   earliestInputEnd: earliest, latestInputEnd: latest, now: now) else {
+                report.check("digest CLI fixture persists its initial overview", false, fixture.rawValue)
+                return
+            }
         }
         controller.assumeAppActive = true
         controller.start(openingDirectories: [cwd.path])
-        guard let pane = controller.model.selected?.focusedPane, let nonce = controller.token(for: pane) else {
-            report.check("digest CLI fixture opens a source pane", false)
+        guard let pane = controller.model.selected?.focusedPane, let nonce = controller.token(for: pane),
+              let window = controller.window else {
+            report.check("digest CLI fixture opens a source pane and Inspector window", false, fixture.rawValue)
             return
         }
-        let warm = await waitFor(5) { controller.model.workspaceDigest?.overview == cachedOverview }
-        for _ in 0..<120 {
-            if await model.chunkCalls > 0 { break }
-            await sleepMs(25)
+        window.setContentSize(NSSize(width: 1180, height: 800))
+        controller.model.inspectorWidth = 500
+        pane.claudeSessionID = seedIDs[0]
+        pane.transcriptPath = project.appendingPathComponent(seedIDs[0] + ".jsonl").path
+        let warm = await waitFor(5) {
+            controller.model.workspaceDigest?.chunks.map(\.summary) == cachedChunks
+                && controller.model.workspaceDigest?.overview == (fixture == .chunksOnly ? nil : cachedOverview)
+        }
+        if fixture != .unavailable {
+            for _ in 0..<120 {
+                if await model.chunkCalls > 0 { break }
+                await sleepMs(25)
+            }
         }
         let callsBeforeOpening = await model.chunkCalls
         let specFile = root.appendingPathComponent("digest-ask.json")
@@ -169,24 +271,56 @@ func runWorkspaceDigestCLIChecks(_ report: Report) async {
         ]]
         try JSONSerialization.data(withJSONObject: spec).write(to: specFile)
         let cliTask = Task {
-            await runProcess(cli, ["ask", "--lenient", "--spec", specFile.path, "--timeout", "5"],
+            await runProcess(cli, ["ask", "--lenient", "--spec", specFile.path, "--timeout", "12"],
                              env: ["LMUX_CONTROL_SOCKET": isolatedPaths.controlSocket, "LMUX_STATE_DIR": root.path,
                                    "LMUX_PANE_NONCE": nonce])
         }
-        let opened = await waitFor(4) {
-            controller.askStore.activeSession(for: pane.id)?.context?.workspaceOverview == cachedOverview
+        let host = controller.root.rightInspectorHost
+        var labels: [String] = []
+        let timelineLabel = "最近 3 小時時間軸（\(cachedChunks.count)）"
+        func askIsVisible() -> Bool {
+            controller.model.inspectorTab == .ask && controller.model.inspectorVisible && !host.isHidden
         }
-        let context = controller.askStore.activeSession(for: pane.id)?.context
-        let callsAfterOpening = await model.chunkCalls
-        controller.root.layoutSubtreeIfNeeded()
-        let showsAsk = controller.model.inspectorTab == .ask && controller.model.inspectorVisible
-            && !controller.root.rightInspectorHost.isHidden
+        if fixture == .fullCache {
+            let mounted = await waitFor(4) {
+                labels = traceTexts(in: host)
+                return askIsVisible() && labels.contains(cachedOverview) && labels.contains(timelineLabel)
+            }
+            let collapsed = labels.contains("已收合") && cachedChunks.allSatisfy { !labels.contains($0) }
+            let callsAfterOpening = await model.chunkCalls
+            report.check("terminal CLI mounts the warm overview and collapsed timeline while inference is suspended",
+                         warm && mounted && collapsed && callsBeforeOpening == 1 && callsAfterOpening == 1,
+                         "warm=\(warm) calls=\(callsBeforeOpening)/\(callsAfterOpening) labels=\(labels)")
+
+            let toggle = findAccessibilityElement(in: host) {
+                $0.accessibilityRole?() == .button && traceNodeTexts($0).contains(timelineLabel)
+            }
+            let clicked = if let toggle { await clickAccessibilityElement(toggle, in: host) } else { false }
+            let expanded = await waitFor(2) {
+                labels = traceTexts(in: host)
+                return labels.contains("已展開") && cachedChunks.allSatisfy(labels.contains)
+            }
+            report.check("clicking the mounted CLI Ask timeline reveals both persisted summaries",
+                         clicked && expanded, "clicked=\(clicked) labels=\(labels)")
+        } else {
+            let legacyMounted = await waitFor(4) {
+                labels = traceTexts(in: host)
+                return askIsVisible() && labels.contains("任務：\(legacyTitle)") && labels.contains("目標：Fixture prompt 1")
+            }
+            let context = controller.askStore.activeSession(for: pane.id)?.context
+            let hasNoDigest = context?.workspaceOverview == nil && context?.recentDigestChunks.isEmpty == true
+                && [cachedOverview, timelineLabel, "工作區脈絡總結"].allSatisfy { !labels.contains($0) }
+                && !labels.contains { $0.localizedCaseInsensitiveContains("Apple Intelligence") }
+            let availabilityMatches = fixture == .unavailable
+                ? controller.digestAvailability == .unsupportedOS
+                : controller.digestAvailability == .available && callsBeforeOpening == 1
+            report.check("terminal CLI mounts silent legacy context with \(fixture.rawValue)",
+                         warm && legacyMounted && hasNoDigest && availabilityMatches,
+                         "warm=\(warm) availability=\(controller.digestAvailability) labels=\(labels)")
+        }
         controller.askStore.markAllLost()
         let cliResult = await cliTask.value
-        report.check("terminal CLI opens native Ask with warm overview and timeline while model is suspended",
-                     warm && opened && callsBeforeOpening == 1 && callsAfterOpening == 1
-                         && showsAsk && context?.recentDigestChunks.map(\.summary) == ["已快取的對話小塊。"],
-                     "warm=\(warm) opened=\(opened) calls=\(callsBeforeOpening)/\(callsAfterOpening) mounted=\(showsAsk) CLI=\(cliResult.status) \(cliResult.err)")
+        report.check("terminal CLI completes for \(fixture.rawValue)", cliResult.status == 0, cliResult.err)
     } catch {
         report.check("digest CLI fixture completes", false, String(describing: error))
     }

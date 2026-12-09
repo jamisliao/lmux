@@ -53,22 +53,30 @@ extension SessionIndex {
     }
 
     public func canReadAskTranscript(sessionID: String, path: String) throws -> Bool {
+        try askTranscriptAccess(sessionID: sessionID, path: path) != .blocked
+    }
+
+    public func askTranscriptAccess(sessionID: String, path: String) throws -> AskTranscriptAccess {
         let canonicalPath = canonicalDigestCwd(path)
-        guard !canonicalPath.isEmpty else { return false }
+        guard !canonicalPath.isEmpty else { return .blocked }
         return try db.readTransaction {
-            if try hasDigestRewind(sessionID) { return false }
+            if try hasDigestRewind(sessionID) { return .blocked }
             if let source = try digestSource(sessionID) {
                 guard !source.hidden, !source.missing, source.size >= 0, canonicalDigestCwd(source.path) == canonicalPath else {
-                    return false
+                    return .blocked
                 }
                 // Detect a replacement before the helper has published a new source identity.
                 guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-                      let inode = (attributes[.systemFileNumber] as? NSNumber)?.intValue else { return false }
-                return source.inode == 0 || inode == source.inode
+                      let inode = (attributes[.systemFileNumber] as? NSNumber)?.intValue,
+                      source.inode == 0 || inode == source.inode else { return .blocked }
+            } else {
+                let removed = try db.prepare("SELECT 1 FROM digest_transcript_tombstones WHERE session_id=? AND path=?")
+                try removed.bind([sessionID, canonicalPath])
+                if try removed.step() { return .blocked }
             }
-            let removed = try db.prepare("SELECT 1 FROM digest_transcript_tombstones WHERE session_id=? AND path=?")
-            try removed.bind([sessionID, canonicalPath])
-            return try !removed.step()
+            let restricted = try db.prepare("SELECT 1 FROM digest_ask_branch_restrictions WHERE session_id=? AND path=?")
+            try restricted.bind([sessionID, canonicalPath])
+            return try restricted.step() ? .effectiveTurnsOnly : .unrestricted
         }
     }
 
@@ -127,6 +135,9 @@ extension SessionIndex {
             if let data = query.data(3) {
                 let oldSuffix = try JSONDecoder().decode([String].self, from: data)
                 if Set(turns).isDisjoint(with: oldSuffix) {
+                    // The effective turns exclude the removed suffix. Titles and pane tools may still describe it.
+                    try db.run("INSERT OR IGNORE INTO digest_ask_branch_restrictions(session_id,path) VALUES(?,?)",
+                               [file.id, currentPath])
                     try db.run("DELETE FROM digest_rewinds WHERE session_id=? AND generation=?", [file.id, generation])
                 }
             } else if let uuid = query.string(2), let at = turns.firstIndex(of: uuid) {

@@ -2,7 +2,9 @@
 
 import AppKit
 import Foundation
+import LmuxHooks
 import LmuxSessions
+import LmuxTerminal
 import SwiftUI
 import Vision
 @testable import LmuxUI
@@ -13,6 +15,103 @@ private func askDigestFixture(_ cwd: String, now: Date) -> WorkspaceDigestChunk 
         startTimestamp: now.addingTimeInterval(-60), endTimestamp: now,
         summary: "Completed the cache integration.", createdAt: now
     )
+}
+
+@MainActor
+func runAskRewindMetadataChecks(_ report: Report) async {
+    guard let runtime = GhosttyRuntime() else {
+        report.check("Rewind metadata fixture initializes the terminal runtime", false)
+        return
+    }
+    let id = UUID().uuidString.lowercased()
+    var isolated = paths
+    isolated.stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("ask-\(id.prefix(8))")
+    let cwd = isolated.stateDir.appendingPathComponent("workspace", isDirectory: true)
+    let project = isolated.claudeProjects.appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: cwd.path))
+    let controller = LmuxController(runtime: runtime, paths: isolated, headless: true, digestModel: UnavailableDigestModel())
+    defer {
+        controller.shutdown()
+        try? FileManager.default.removeItem(at: project)
+        try? FileManager.default.removeItem(at: isolated.stateDir)
+    }
+    let history = controller.history!
+    history.helper = nil
+    controller.start()
+    guard let pane = controller.model.selected?.focusedPane, let token = controller.token(for: pane) else {
+        report.check("Rewind metadata fixture has a focused pane with an Ask token", false)
+        return
+    }
+
+    let transcript = project.appendingPathComponent(id + ".jsonl")
+    let oldTitle = "Private title generated for the abandoned branch"
+    let oldArgument = "private-tool-argument"
+    let survivingPrompt = "Surviving setup"
+    let activePrompt = "Current branch prompt"
+    let discardedPrompt = "Private abandoned prompt"
+    let spec: [String: Any] = [
+        "title": "Rewind metadata", "intro": "Review the available context.",
+        "questions": [["id": "q", "question": "Continue?", "allowFreeText": true]],
+    ]
+    func ask() async -> AskSessionContext? {
+        let response = controller.handleAskCreate(["token": token, "spec": spec])
+        guard let askID = response["sessionId"] as? String, let fresh = controller.askStore.session(id: askID) else { return nil }
+        defer { controller.askStore.cancel(sessionID: askID) }
+        guard await waitFor(3, { !fresh.isLoadingContext }) else { return nil }
+        return fresh.context
+    }
+
+    do {
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let original = fixtureJSONL(session: id, cwd: cwd.path, turns: [
+            FixtureTurn(prompt: survivingPrompt, reply: "Surviving reply"),
+            FixtureTurn(prompt: discardedPrompt, reply: "Private abandoned reply"),
+        ], aiTitle: oldTitle)
+        try original.write(to: transcript, atomically: true, encoding: .utf8)
+        pane.cwd = cwd.path
+        pane.claudeSessionID = id
+        pane.transcriptPath = transcript.path
+        controller.handleHook(try HookEvent(paneID: pane.id, payload: [
+            "hook_event_name": "PreToolUse", "session_id": id, "tool_name": "Bash",
+            "tool_use_id": "abandoned-tool", "tool_input": ["command": oldArgument],
+        ]))
+        await history.refresh()
+        let before = await ask()
+        report.check("Ask displays the stored title and pane tool argument before rewind",
+                     before?.sessionTitle == oldTitle && before?.recentTools == ["Bash: \(oldArgument)"])
+
+        _ = try await history.prepareDigestRewind(sessionID: id, fromTurnUUID: "\(id)-u2")
+        let blocked = await history.canReadAskTranscript(sessionID: id, path: transcript.path)
+        let activeBranch: [[String: Any]] = [
+            ["type": "user", "uuid": "branch-user", "parentUuid": "\(id)-a1", "turnOrigin": "human",
+             "message": ["role": "user", "content": activePrompt]],
+            ["type": "assistant", "uuid": "branch-reply", "parentUuid": "branch-user",
+             "message": ["id": "branch-message", "role": "assistant", "content": [["type": "text", "text": "Current branch reply"]]]],
+            ["type": "last-prompt", "leafUuid": "branch-reply", "explicit": true],
+        ]
+        let writer = try FileHandle(forWritingTo: transcript)
+        _ = try writer.seekToEnd()
+        for line in activeBranch {
+            try writer.write(contentsOf: JSONSerialization.data(withJSONObject: line) + Data([0x0A]))
+        }
+        try writer.close()
+        await history.refresh()
+        _ = await history.indexCodexHome(drop: true)
+        let released = await history.canReadAskTranscript(sessionID: id, path: transcript.path)
+        let after = await ask()
+        let file = try String(contentsOf: transcript, encoding: .utf8)
+        report.check("A fresh Ask resumes effective branch turns after an append-only rewind",
+                     !blocked && released && file.hasPrefix(original) && after?.initialGoal == survivingPrompt
+                        && after?.recentTurns.map(\.promptSummary) == [activePrompt],
+                     "Published context: \(String(describing: after))")
+        report.check("A fresh Ask omits abandoned metadata after rewind reconciliation and index reopen",
+                     after != nil && after?.sessionTitle == nil && after?.recentTools.isEmpty == true,
+                     "Published context: \(String(describing: after))")
+    } catch {
+        report.check("Sets up the append-only Ask rewind fixture", false, "\(error)")
+    }
+    await controller.waitForWorkspaceDigestShutdown()
+    await history.drain()
 }
 
 @MainActor
@@ -167,7 +266,7 @@ func runWorkspaceDigestAskChecks(_ report: Report) async {
     var requestedCwds: [String] = []
     let loader = AskSessionContextLoader(
         warmSnapshot: { key in requestedCwds.append(key); return key == cwd ? snapshot : nil },
-        loadSnapshot: { _ in nil }, availability: { .available }, canReadTranscript: { _ in false }
+        loadSnapshot: { _ in nil }, availability: { .available }, transcriptAccess: { _ in .blocked }
     )
     let reads = [open, queued].map { session in
         let legacyGeneration = session.legacyContextGeneration
@@ -202,18 +301,78 @@ func runWorkspaceDigestAskChecks(_ report: Report) async {
     ].joined(separator: "\n").appending("\n").write(to: transcript, atomically: true, encoding: .utf8)
     let oldSource = AskContextSource(paneID: "pane-b", sessionID: "old-session", transcriptPath: transcript.path, cwd: directory.path)
     let cache = TranscriptCache()
-    let visible = await AskContextBuilder.build(
-        for: oldSource, toolEntries: [], transcripts: cache, activeGitSnapshot: nil, canReadTranscript: { _ in true }
-    )
-    let hidden = await AskContextBuilder.build(
-        for: oldSource, toolEntries: [], transcripts: cache, activeGitSnapshot: nil, canReadTranscript: { _ in false }
-    )
+    let visible = await AskContextBuilder.prepare(
+        for: oldSource, toolEntries: [], transcripts: cache, activeGitSnapshot: nil, transcriptAccess: { _ in .unrestricted }
+    ).validatedContext()
+    let hidden = await AskContextBuilder.prepare(
+        for: oldSource, toolEntries: [], transcripts: cache, activeGitSnapshot: nil, transcriptAccess: { _ in .blocked }
+    ).validatedContext()
     var eligibilityChecks = 0
-    let hiddenDuringRead = await AskContextBuilder.build(
+    let hiddenDuringRead = await AskContextBuilder.prepare(
         for: oldSource, toolEntries: [], transcripts: cache, activeGitSnapshot: nil,
-        canReadTranscript: { _ in eligibilityChecks += 1; return eligibilityChecks == 1 }
-    )
+        transcriptAccess: { _ in eligibilityChecks += 1; return eligibilityChecks == 1 ? .unrestricted : .blocked }
+    ).validatedContext()
     report.check("Fresh and in-flight Ask reads suppress hidden transcript bytes even when still on disk",
                  visible.sessionTitle == "Old transcript title" && visible.initialGoal == "Old transcript prompt"
                     && hidden.isEmpty && hiddenDuringRead.isEmpty)
+
+    let controller = makeController()
+    defer { controller.shutdown() }
+    let ask = try! controller.askStore.create(
+        spec: spec, paneID: oldSource.paneID, createdInsidePane: true, source: oldSource
+    )
+    let original = try! String(contentsOf: transcript, encoding: .utf8)
+    let replacement = Data(original.replacingOccurrences(of: "Old transcript", with: "New transcript").utf8)
+    let originalMtime = Date(timeIntervalSince1970: 10_000)
+    try! FileManager.default.setAttributes([.modificationDate: originalMtime], ofItemAtPath: transcript.path)
+    let originalInode = try! FileManager.default.attributesOfItem(atPath: transcript.path)[.systemFileNumber] as! NSNumber
+    var checksBeforePublish = 0
+    controller.askContextLoader.transcriptAccess = { _ in
+        checksBeforePublish += 1
+        if checksBeforePublish == 2 {
+            let writer = try! FileHandle(forWritingTo: transcript)
+            try! writer.write(contentsOf: replacement)
+            try! writer.close()
+            try! FileManager.default.setAttributes([.modificationDate: originalMtime], ofItemAtPath: transcript.path)
+        }
+        return .unrestricted
+    }
+    controller.populateLegacyAskContext(ask)
+    let complete = await waitFor(3) { !ask.isLoadingContext }
+    let attributes = try! FileManager.default.attributesOfItem(atPath: transcript.path)
+    report.check("Ask preserves the pane path, inode, size and mtime in the in-place rewrite fixture",
+                 checksBeforePublish == 2 && attributes[.systemFileNumber] as? NSNumber == originalInode
+                     && attributes[.size] as? Int == original.utf8.count
+                     && attributes[.modificationDate] as? Date == originalMtime)
+    report.check("Ask publishes no captured transcript text after a same-inode rewrite",
+                 complete && ask.context != nil && ask.context?.isEmpty == true,
+                 "Published context: \(String(describing: ask.context))")
+
+    controller.askContextLoader = .legacy
+    let warmTranscript = directory.appendingPathComponent("warm-session.jsonl")
+    let warmSource = AskContextSource(paneID: oldSource.paneID, sessionID: "warm-session",
+                                     transcriptPath: warmTranscript.path, cwd: directory.path)
+    let padding = String(repeating: "x", count: 8_192)
+    let warmText = original + "{\"type\":\"file-history-snapshot\",\"padding\":\"\(padding)\"}\n"
+    try! warmText.write(to: warmTranscript, atomically: true, encoding: .utf8)
+    try! FileManager.default.setAttributes([.modificationDate: originalMtime], ofItemAtPath: warmTranscript.path)
+
+    func loadWarmAsk() async -> AskSessionContext? {
+        let session = try! controller.askStore.create(spec: spec, paneID: warmSource.paneID,
+                                                       createdInsidePane: true, source: warmSource)
+        defer { controller.askStore.cancel(sessionID: session.id) }
+        controller.populateLegacyAskContext(session)
+        guard await waitFor(3, { !session.isLoadingContext }) else { return nil }
+        return session.context
+    }
+    let firstWarmRead = await loadWarmAsk()
+    let writer = try! FileHandle(forWritingTo: warmTranscript)
+    try! writer.write(contentsOf: replacement)
+    try! writer.close()
+    try! FileManager.default.setAttributes([.modificationDate: originalMtime], ofItemAtPath: warmTranscript.path)
+    let secondWarmRead = await loadWarmAsk()
+    report.check("A fresh Ask reloads an early transcript rewrite behind an unchanged tail",
+                 firstWarmRead?.initialGoal == "Old transcript prompt" && secondWarmRead?.initialGoal == "New transcript prompt"
+                     && secondWarmRead?.sessionTitle == "New transcript title",
+                 "Published context: \(String(describing: secondWarmRead))")
 }

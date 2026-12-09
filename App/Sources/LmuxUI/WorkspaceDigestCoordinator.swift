@@ -99,6 +99,7 @@ public actor WorkspaceDigestCoordinator {
 
         var changedCwd: String?
         if let batch = batches.first {
+            guard await isAppActive(), canContinue(run) else { return false }
             do {
                 let text = try await model.summarizeChunk(turns: batch.turns)
                 guard canContinue(run) else { return false }
@@ -138,6 +139,7 @@ public actor WorkspaceDigestCoordinator {
         guard let earliest = chunks.map(\.endTimestamp).min(), let latest = chunks.map(\.endTimestamp).max() else {
             return nil
         }
+        guard await isAppActive(), canContinue(run) else { return nil }
         do {
             let text = try await model.summarizeOverview(chunks: chunks)
             guard canContinue(run) else { return nil }

@@ -15,6 +15,7 @@ func runWorkspaceDigest() async -> Int32 {
     await runWorkspaceDigestCoordinatorChecks(report)
     runWorkspaceDigestViewChecks(report)
     await runWorkspaceDigestAskChecks(report)
+    await runAskRewindMetadataChecks(report)
     await runWorkspaceDigestAskCardChecks(report)
     await runWorkspaceDigestRuntimeChecks(report)
     await runWorkspaceDigestCLIChecks(report)
