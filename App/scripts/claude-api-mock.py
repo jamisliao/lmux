@@ -6,6 +6,7 @@
 #   - a prompt containing WRITEFILE <path>: a Write tool call for <path>, then "Wrote it."
 #   - a prompt containing STREAM: part of the reply at once, the rest 8s later (Claude mid-reply)
 #   - a prompt containing ASKTOOL: a Bash tool call that needs permission (Claude's dialog stays up)
+#   - a prompt containing APPROVETOOL: a local Bash command that takes four seconds after approval
 # Each /v1/messages request is logged as one JSON line: {"model", "texts": [user texts]}.
 #
 #   claude-api-mock.py <port> <log file>
@@ -82,6 +83,9 @@ class Handler(BaseHTTPRequestHandler):
         if 'ASKTOOL' in words and not after_tool:
             tool = {'type': 'tool_use', 'id': 'toolu_mock_%d' % int(time.time() * 1000), 'name': 'Bash',
                     'input': {'command': 'curl -s https://example.invalid/lmux-e2e', 'description': 'Fetch a page'}}
+        if 'APPROVETOOL' in words and not after_tool:
+            tool = {'type': 'tool_use', 'id': 'toolu_mock_%d' % int(time.time() * 1000), 'name': 'Bash',
+                    'input': {'command': 'sleep 4', 'description': 'Wait four seconds'}}
         if 'LMUX_DOCK_MULTI' in words and not after_tool:
             text = (
                 "Run this multiline command manually:\n\n"
