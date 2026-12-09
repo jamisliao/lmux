@@ -167,7 +167,7 @@ public final class HistoryModel {
                     // A big (first) index frees a lot; hand it back to the system right away.
                     if (stats?.reindexed ?? 0) > 20 { malloc_zone_pressure_relief(nil, 0) }
                 }
-                all = try box.index?.sessions()
+                all = try box.index?.sessions(previewFirstPrompt: true)
             } catch {
                 err = "\(error)"
             }
@@ -237,7 +237,7 @@ public final class HistoryModel {
     private func runSearch(_ q: String, completion: (@MainActor () -> Void)? = nil) {
         let box = box
         queue.async { [weak self] in
-            let found = (try? box.index?.search(q, limit: 300)) ?? []
+            let found = (try? box.index?.search(q, limit: 300, previewFirstPrompt: true)) ?? []
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
