@@ -579,11 +579,15 @@ private func checkClaudeHooksPreview(_ r: Report, _ c: LmuxController, env: [Str
         try Data("command = /bin/zsh\n".utf8).write(to: lightTheme)
         try Data("command = /bin/bash\n".utf8).write(to: darkTheme)
         do {
-            defer { try? baselineConfig.write(to: config, options: .atomic) }
+            let appearance = NSApp.appearance
+            defer {
+                NSApp.appearance = appearance
+                try? baselineConfig.write(to: config, options: .atomic)
+            }
             let fixture = "theme = light:\(lightTheme.path),dark:\(darkTheme.path)\n"
             try Data(fixture.utf8).write(to: config, options: .atomic)
             if let app = c.runtime.app {
-                ghostty_app_set_color_scheme(app, GHOSTTY_COLOR_SCHEME_LIGHT)
+                NSApp.appearance = NSAppearance(named: .aqua)
                 let loadedTheme = c.runtime.reloadConfig()
                 let lightPreview = try? c.planClaudeHooksPreview(install: true, settingsPath: settings.path)
                 ghostty_app_set_color_scheme(app, GHOSTTY_COLOR_SCHEME_DARK)

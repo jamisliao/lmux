@@ -331,7 +331,10 @@ func runSessionCommandDockCanvasMaterial() async -> Int32 {
     controller.setAppearance(.light)
     controller.root.layoutSubtreeIfNeeded()
     let lightPaneFrame = content.paneFrame
-    let lightBackdropColor = T.Colors.canvasTint.nsColor.usingColorSpace(.sRGB)
+    var lightBackdropColor: NSColor?
+    controller.window.effectiveAppearance.performAsCurrentDrawingAppearance {
+        lightBackdropColor = T.Colors.canvasTint.nsColor.usingColorSpace(.sRGB)
+    }
     report.check("light mode preserves 8pt paneGap and light canvas token",
                  abs(lightPaneFrame.minX - T.Layout.paneGap) <= 0.5
                  && (lightBackdropColor?.redComponent ?? 0) > 0.8)
@@ -423,8 +426,12 @@ func runSessionCommandDockChromeMaterial() async -> Int32 {
     // 3. Light / Dark switching and drag/opaque fallback behave cleanly across all chrome backdrops.
     controller.setAppearance(.light)
     controller.root.layoutSubtreeIfNeeded()
-    let lightTitleColor = T.Colors.titlebarBackground.nsColor.usingColorSpace(.sRGB)
-    let lightSelectedColor = T.Colors.glassCardSelected.nsColor.usingColorSpace(.sRGB)
+    var lightTitleColor: NSColor?
+    var lightSelectedColor: NSColor?
+    controller.window.effectiveAppearance.performAsCurrentDrawingAppearance {
+        lightTitleColor = T.Colors.titlebarBackground.nsColor.usingColorSpace(.sRGB)
+        lightSelectedColor = T.Colors.glassCardSelected.nsColor.usingColorSpace(.sRGB)
+    }
     report.check("light mode keeps bright titlebar and selection pill tokens",
                  (lightTitleColor?.redComponent ?? 0) > 0.9 && (lightSelectedColor?.redComponent ?? 0) > 0.9)
 
