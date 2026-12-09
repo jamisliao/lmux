@@ -913,14 +913,15 @@ public final class SessionIndex {
     }
 
     func moveToTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL] {
-        // An explicit delete from a live History row supersedes its old request.
-        // Without a live row, preserve the existing same-ID retry behavior.
-        if try !hasLiveSessionForTrash(id, includeUnindexedRestore: false),
-           let retried = try finishPendingTrash(id, movingItem: movingItem) { return retried }
+        // An explicit delete from History supersedes its old request even when
+        // the transcript is missing. With no indexed row, allow a same-ID retry.
+        guard let r = try session(id) else {
+            if let retried = try finishPendingTrash(id, movingItem: movingItem) { return retried }
+            throw SessionIndexError.notFound(id)
+        }
         // A compressed copy goes to the Trash with it, so putting it back stays possible
         // even after the Trash's own transcript copy was edited or lost.
-        if archiveDirectory != nil, let r = try? session(id), !r.isArchived, r.agent == .claude { _ = try? archive(id) }
-        let r = try require(id)
+        if archiveDirectory != nil, !r.isArchived, r.agent == .claude { _ = try? archive(id) }
         let fm = FileManager.default
         let jsonl = r.path
         // A Codex rollout is one file (no sidecar directory), under its sessions folder.
@@ -982,7 +983,7 @@ public final class SessionIndex {
             // Do not hold SQLite's writer lock over filesystem I/O. The stored identity
             // distinguishes a completed concurrent move from a path reused by another item.
             // A Finder Put Back can also happen between pending files, before reindexing.
-            let restored = try preserveRestoredSession && hasLiveSessionForTrash(id, includeUnindexedRestore: true)
+            let restored = try preserveRestoredSession && hasRestoredTranscriptForTrash(id)
             if try !restored && isPendingFile() {
                 let root = entry.archived ? archiveDirectory : projectsRoot
                 guard let root, isInside(item, root) else { throw SessionIndexError.outsideRoot(entry.path) }
@@ -998,11 +999,12 @@ public final class SessionIndex {
         return trashed
     }
 
-    private func hasLiveSessionForTrash(_ id: String, includeUnindexedRestore: Bool) throws -> Bool {
-        let indexedPath = "SELECT path FROM sessions WHERE id=? AND missing=0"
-        let restoredPath = " UNION SELECT path FROM digest_transcript_tombstones WHERE session_id=?"
-        let query = try db.prepare(includeUnindexedRestore ? indexedPath + restoredPath : indexedPath)
-        try query.bind(includeUnindexedRestore ? [id, id] : [id])
+    private func hasRestoredTranscriptForTrash(_ id: String) throws -> Bool {
+        let query = try db.prepare("""
+            SELECT path FROM sessions WHERE id=? AND missing=0
+            UNION SELECT path FROM digest_transcript_tombstones WHERE session_id=?
+            """)
+        try query.bind([id, id])
         while try query.step() {
             if let path = query.string(0), try trashIdentity(URL(fileURLWithPath: path)) != nil { return true }
         }

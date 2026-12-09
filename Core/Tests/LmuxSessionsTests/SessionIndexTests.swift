@@ -703,6 +703,52 @@ func koreanFixture() -> Fixture {
         #expect(try index.digestInvalidations(after: 0).count == priorInvalidations + 1)
     }
 
+    @Test func explicitTrashDeletesMissingSessionWithPendingRequest() throws {
+        let env = try Env()
+        let index = try env.index()
+        let source = try env.write(koreanFixture())
+        let sidecar = source.deletingPathExtension()
+        let fm = FileManager.default
+        try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        try index.refresh()
+
+        let movedSource = env.root.appendingPathComponent("moved-source")
+        #expect(throws: CocoaError(.fileWriteNoPermission)) {
+            try index.moveToTrash(sid1) { item in
+                guard item.pathExtension == "jsonl" else { throw CocoaError(.fileWriteNoPermission) }
+                try fm.moveItem(at: item, to: movedSource)
+                return movedSource
+            }
+        }
+        try fm.moveItem(at: movedSource, to: source)
+        try index.refresh()
+        let archive = try index.archive(sid1)
+        try fm.removeItem(at: source)
+        try index.refresh()
+
+        let missingSession = try index.require(sid1)
+        try #require(missingSession.isMissing)
+        try #require(!index.search("세션").isEmpty)
+        try #require(index.pendingTrashSessionIDs() == [sid1])
+        let cursor = try #require(index.digestInvalidations(after: 0).last).id
+        let movedArchive = env.root.appendingPathComponent("moved-archive")
+        let movedSidecar = env.root.appendingPathComponent("moved-sidecar")
+        let moved = try index.moveToTrash(sid1) { item in
+            let destination = item.pathExtension == "lzfse" ? movedArchive : movedSidecar
+            try fm.moveItem(at: item, to: destination)
+            return destination
+        }
+
+        #expect(moved == [movedSidecar, movedArchive])
+        #expect(!fm.fileExists(atPath: archive.path))
+        #expect(try index.session(sid1) == nil)
+        #expect(try index.search("세션").isEmpty)
+        #expect(try index.pendingTrashSessionIDs().isEmpty)
+        let invalidations = try index.digestInvalidations(after: cursor)
+        #expect(invalidations.map(\.sessionID) == [sid1])
+        #expect(invalidations.map(\.path) == [missingSession.path.path])
+    }
+
     @Test func reopeningKeepsState() throws {
         let env = try Env()
         try env.write(koreanFixture())
