@@ -155,6 +155,62 @@ import Testing
         #expect(appended.first?.turns.map(\.prompt) == (5...8).map { "Appended prompt \($0)" })
     }
 
+    @Test func pendingDigestRepairsOnlyTheSourcesChangedByALegacyWriter() throws {
+        let env = try Env()
+        let original = try indexed(env, fixture(sid2))
+        let legacy = try SQLiteDB(path: original.databaseURL.path)
+        try legacy.transaction {
+            try legacy.run("INSERT INTO sessions(id,project_dir,path,cwd,updated) VALUES(?,?,?,?,?)",
+                           [sid1, "old", "/tmp/old.jsonl", cwd, 946684800.0])
+            try legacy.run("""
+                WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<6000)
+                INSERT INTO turns_fts(prompt,reply,session_id,turn,ts)
+                SELECT 'Older prompt','Older reply',?,i,CASE WHEN i%2=0 THEN '2000-01-01T00:00:00Z' END FROM n
+                """, [sid1])
+        }
+        let covered = try #require(original.pendingDigestBatches(now: now).first)
+        #expect(covered.sessionID == sid2)
+        #expect(!(try original.digestTurnProjectionNeedsRepair(for: sid1)))
+
+        // Recreate the prior schema, with an existing projection and one pending source repair.
+        try legacy.exec("DROP INDEX IF EXISTS digest_turn_source_session")
+        try legacy.transaction {
+            for turn in 5...8 {
+                try legacy.run("INSERT INTO turns_fts(prompt,reply,session_id,turn,ts) VALUES(?,?,?,?,?)",
+                               ["Appended prompt \(turn)", "Reply", sid2, turn,
+                                turn == 5 ? nil : "2026-10-01T10:01:00Z"])
+            }
+            try legacy.run("UPDATE sessions SET indexed_bytes=128,turn_count=8,updated=? WHERE id=?",
+                           [now.timeIntervalSince1970, sid2])
+        }
+        let index = try env.index(archiving: false)
+        #expect(try index.digestTurnProjectionNeedsRepair(for: sid2))
+        do {
+            let historical = try index.db.prepare("SELECT COUNT(*) FROM digest_turn_lookup WHERE session_id=?")
+            try historical.bind([sid1])
+            let foundHistorical = try historical.step()
+            try #require(foundHistorical)
+            #expect(historical.int(0) == 6_000)
+        }
+
+        // Count in blocks of 100 SQLite VM instructions, including the repair and candidate read.
+        var calls = 0
+        let batches = try withUnsafeMutablePointer(to: &calls) { counter in
+            sqlite3_progress_handler(index.db.handle, 100, { state in
+                state?.assumingMemoryBound(to: Int.self).pointee += 1
+                return 0
+            }, counter)
+            defer { sqlite3_progress_handler(index.db.handle, 0, nil, nil) }
+            return try index.pendingDigestBatches(excluding: [covered.key], now: now)
+        }
+        #expect(calls <= 20)
+        #expect(batches.map(\.sessionID) == [sid2])
+        #expect(batches.first?.turns.map(\.prompt) == (5...8).map { "Appended prompt \($0)" })
+        #expect(batches.first?.turns.first?.timestamp == nil)
+        #expect(batches.first?.startTimestamp == now)
+        #expect(!(try index.digestTurnProjectionNeedsRepair(for: sid2)))
+    }
+
     @Test(arguments: [true, false])
     func refreshCanReuseFTSRowIDsAfterALegacyWriterRemovesTurns(purged: Bool) throws {
         let env = try Env()

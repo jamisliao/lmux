@@ -82,10 +82,18 @@
 
   @behavior @edge-case
   # @covered-by: App/Sources/lmux-apptest/WorkspaceDigestViewTests.swift
-  場景: 脈絡摘要分頁在模型不可用或尚無快取時顯示清楚狀態提示
-    假設 本機 Apple Intelligence 處於不支援、未啟用或模型尚未就緒狀態，或目前 **workspace** 尚無近期 **對話脈絡小塊**
+  場景: 脈絡摘要分頁在任何模型狀態下顯示有效快取
+    假設 目前 **workspace** 有有效的 **工作區脈絡總結** 或近期 **對話脈絡小塊** 快取
     當 使用者切換至 **右側 Inspector** 的「脈絡摘要」分頁
-    那麼 分頁應顯示清楚的狀態說明提示，不應阻塞主執行緒或顯示錯誤彈窗
+    那麼 無論本機模型是否可用，分頁都應立即顯示已快取的有效總結、時間軸或兩者
+
+  @behavior @edge-case
+  # @covered-by: App/Sources/lmux-apptest/WorkspaceDigestViewTests.swift
+  場景: 脈絡摘要分頁僅在沒有有效快取時依模型狀態顯示提示
+    假設 目前 **workspace** 同時缺少有效的 **工作區脈絡總結** 與近期 **對話脈絡小塊**
+    當 使用者切換至 **右側 Inspector** 的「脈絡摘要」分頁
+    那麼 分頁應在模型可用時顯示「尚無近期脈絡摘要」，並在模型不可用時說明原因
+    而且 分頁應在原處立即顯示提示，不應阻塞主執行緒或顯示錯誤彈窗
 
   @behavior @happy-path
   # @covered-by: App/Sources/lmux-apptest/LiquidGlassWorkbenchTests.swift

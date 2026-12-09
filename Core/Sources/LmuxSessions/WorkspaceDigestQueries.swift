@@ -3,11 +3,13 @@ import Foundation
 extension SessionIndex {
     private static let insertDigestTurnProjection = """
         INSERT OR REPLACE INTO digest_turn_lookup(fts_rowid,session_id,turn,ts)
-          SELECT rowid,session_id,CAST(turn AS INTEGER),(julianday(ts) - 2440587.5) * 86400
-          FROM turns_fts WHERE session_id IS NOT NULL AND turn IS NOT NULL
+          SELECT t.rowid,t.session_id,CAST(t.turn AS INTEGER),(julianday(t.ts) - 2440587.5) * 86400
         """
 
     static func migrateDigestTurnLookup(_ db: SQLiteDB) throws {
+        // The existing FTS5 schema stores session_id in its third content column (c2).
+        // SQLite maintains this index for writes through the virtual table, including legacy writers.
+        try db.exec("CREATE INDEX IF NOT EXISTS digest_turn_source_session ON turns_fts_content(c2)")
         func schemaIsCurrent() throws -> Bool {
             let query = try db.prepare("""
                 SELECT COUNT(*) FROM sqlite_master WHERE type='table'
@@ -47,7 +49,8 @@ extension SessionIndex {
                   DELETE FROM digest_turn_repair WHERE session_id=OLD.id;
                 END;
                 DELETE FROM digest_turn_lookup;
-                \(insertDigestTurnProjection);
+                \(insertDigestTurnProjection)
+                  FROM turns_fts t WHERE t.session_id IS NOT NULL AND t.turn IS NOT NULL;
                 DELETE FROM digest_turn_repair;
                 """)
         }
@@ -69,9 +72,14 @@ extension SessionIndex {
 
     private func repairDigestTurnProjection() throws {
         guard try hasDigestTurnRepairs() else { return }
+        // Seek rowids by dirty session before opening the virtual table for those rows.
         try db.exec("""
             DELETE FROM digest_turn_lookup WHERE session_id IN (SELECT session_id FROM digest_turn_repair);
-            \(Self.insertDigestTurnProjection) AND session_id IN (SELECT session_id FROM digest_turn_repair);
+            \(Self.insertDigestTurnProjection)
+              FROM digest_turn_repair r
+              CROSS JOIN turns_fts_content c INDEXED BY digest_turn_source_session
+              CROSS JOIN turns_fts t
+              WHERE c.c2=r.session_id AND t.rowid=c.id AND t.turn IS NOT NULL;
             DELETE FROM digest_turn_repair;
             """)
     }

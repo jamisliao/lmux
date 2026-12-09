@@ -1,7 +1,8 @@
 // @feature: ask-context-ai-digest.feature
 
-import Foundation
-import LmuxSessions
+import AppKit
+import SwiftUI
+@testable import LmuxSessions
 @testable import LmuxUI
 
 // @scenario: 隱藏、遺忘或刪除對話紀錄時同步清除對應的脈絡小塊與快取
@@ -12,6 +13,12 @@ func runDigestHistoryChecks(_ report: Report) async {
     defer { report.section = savedSection }
     let controller = makeController()
     defer { controller.shutdown() }
+    await checkDigestHistoryInvalidations(report, controller: controller)
+    await checkPendingHistoryTrash(report, controller: controller)
+}
+
+@MainActor
+private func checkDigestHistoryInvalidations(_ report: Report, controller: LmuxController) async {
     let state = FileManager.default.temporaryDirectory
         .appendingPathComponent("digest-history-\(UUID().uuidString)", isDirectory: true)
     let history = HistoryModel(paths: LmuxPaths(environment: ["LMUX_STATE_DIR": state.path]), controller: controller)
@@ -124,6 +131,110 @@ func runDigestHistoryChecks(_ report: Report) async {
         report.check("test workspace operations complete", false, String(describing: error))
     }
     await history.drain()
+}
+
+@MainActor
+private func checkPendingHistoryTrash(_ report: Report, controller: LmuxController) async {
+    let fm = FileManager.default
+    let state = fm.temporaryDirectory.appendingPathComponent("digest-history-trash-\(UUID().uuidString)", isDirectory: true)
+    let paths = LmuxPaths(environment: ["LMUX_STATE_DIR": state.path])
+    let history = HistoryModel(paths: paths, controller: controller)
+    let cwd = state.appendingPathComponent("workspace", isDirectory: true)
+    let project = history.projectsRoot.appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: cwd.path))
+    let ids = (0..<2).map { _ in UUID().uuidString.lowercased() }
+    let privatePrompt = "Private prompt from the trashed transcript"
+    defer {
+        try? fm.removeItem(at: project)
+        try? fm.removeItem(at: state)
+    }
+    do {
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let files = try ids.map { id in
+            let file = project.appendingPathComponent(id + ".jsonl")
+            let turns = [FixtureTurn(prompt: privatePrompt, reply: "Private reply")]
+            try fixtureJSONL(session: id, cwd: cwd.path, turns: turns, start: Date())
+                .write(to: file, atomically: true, encoding: .utf8)
+            try fm.createDirectory(at: file.deletingPathExtension(), withIntermediateDirectories: true)
+            return file
+        }
+        let index = try SessionIndex(databaseURL: history.databaseURL, projectsRoot: history.projectsRoot,
+                                     archiveDirectory: nil, codexHome: history.codexHome)
+        try index.refresh()
+        for (id, file) in zip(ids, files) {
+            do {
+                _ = try index.moveToTrash(id) { item in
+                    guard item.pathExtension == "jsonl" else { throw CocoaError(.fileWriteNoPermission) }
+                    try fm.moveItem(at: item, to: state.appendingPathComponent(item.lastPathComponent))
+                    return nil
+                }
+                report.check("fixture fails after moving the main transcript", false)
+            } catch let error as CocoaError where error.code == .fileWriteNoPermission {
+                report.check("fixture commits index removal before sidecar failure",
+                             try index.session(id) == nil && !fm.fileExists(atPath: file.path))
+            }
+        }
+
+        let bounds = NSRect(x: 0, y: 0, width: 220, height: 160)
+        let offscreen = NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: bounds.size)
+        let window = NSWindow(contentRect: offscreen, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.collectionBehavior = [.transient, .ignoresCycle]
+        window.isReleasedWhenClosed = false
+        window.setFrameOrigin(offscreen.origin)
+        let host = NSHostingView(rootView: HistorySection(history: history, reduceMotion: true))
+        host.sizingOptions = []
+        host.frame = bounds
+        window.contentView = NSView(frame: bounds)
+        window.contentView?.addSubview(host)
+        guard NSScreen.screens.allSatisfy({ !$0.frame.intersects(window.frame) }) else {
+            report.check("History fixture stays off the display", false)
+            return
+        }
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        func retryButton() -> AnyObject? {
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            return findAccessibilityElement(in: host) {
+                $0.accessibilityRole?() == .button && $0.accessibilityIdentifier?() == "history-retry-trash"
+            }
+        }
+        await history.refresh()
+        let visibleAfterRefresh = await waitFor(2) { retryButton() != nil }
+        report.check("History shows pending Trash with zero remaining sessions and no open prompt",
+                     history.totalCount == 0 && visibleAfterRefresh)
+
+        let relaunched = HistoryModel(paths: paths, controller: controller)
+        host.rootView = HistorySection(history: relaunched, reduceMotion: true)
+        relaunched.launch()
+        let visibleAfterLaunch = await waitFor(2) { relaunched.refreshCount > 0 && retryButton() != nil }
+        let visibleTexts = traceTexts(in: host)
+        report.check("Relaunched History exposes the retry without any old prompt or full session ID",
+                     relaunched.totalCount == 0 && visibleAfterLaunch
+                         && !visibleTexts.contains { text in text.contains(privatePrompt) || ids.contains(where: text.contains) })
+        let displayedIDs = relaunched.pendingTrashSessionIDs
+
+        // The first transcript was put back without telling History. The other
+        // sidecar path was reused while the control was showing both requests.
+        try fm.moveItem(at: state.appendingPathComponent(files[0].lastPathComponent), to: files[0])
+        report.check("Finder-style Put Back has yet to reindex the restored session", try index.session(ids[0]) == nil)
+        let reusedSidecar = files[1].deletingPathExtension()
+        try fm.moveItem(at: reusedSidecar, to: state.appendingPathComponent("original-sidecar"))
+        try fm.createDirectory(at: reusedSidecar, withIntermediateDirectories: false)
+        relaunched.retryPendingTrash(displayedIDs)
+        let cleared = await waitFor(2) { retryButton() == nil }
+        let pendingCount = try index.pendingTrashSessionIDs().count
+        let restored = fm.fileExists(atPath: files[0].path)
+        let keptSidecars = fm.fileExists(atPath: files[0].deletingPathExtension().path) && fm.fileExists(atPath: reusedSidecar.path)
+        report.check("History retry clears stale requests and preserves restored and replacement files",
+                     cleared && pendingCount == 0 && restored && keptSidecars,
+                     "cleared=\(cleared) pending=\(pendingCount) restored=\(restored) keptSidecars=\(keptSidecars)")
+        await history.drain()
+        await relaunched.drain()
+    } catch {
+        report.check("pending Trash test fixture completes", false, String(describing: error))
+    }
 }
 
 @MainActor

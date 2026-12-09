@@ -23,6 +23,15 @@ private final class IndexBox: @unchecked Sendable {
     var archiving = false
     var digestInvalidationCursor: Int64 = 0
 
+    func readPendingTrashSessionIDs() -> [String]? {
+        do {
+            return try index?.pendingTrashSessionIDs()
+        } catch {
+            historyDigestLog.error("Read pending Trash requests: \(String(describing: error), privacy: .private)")
+            return nil
+        }
+    }
+
     func drainDigestInvalidations() -> [DigestInvalidation] {
         do {
             let events = try index?.digestInvalidations(after: digestInvalidationCursor) ?? []
@@ -46,6 +55,8 @@ public final class HistoryModel: WorkspaceDigestPersistence {
     }
 
     public private(set) var sessions: [SessionRecord] = []
+    private(set) var pendingTrashSessionIDs: [String] = []
+    private(set) var retryingPendingTrash = false
     public private(set) var hits: [SearchHit] = []
     public private(set) var searchedQuery = ""
     public var query = "" {
@@ -185,11 +196,13 @@ public final class HistoryModel: WorkspaceDigestPersistence {
             } catch {
                 err = "\(error)"
             }
+            let pendingTrash = box.readPendingTrashSessionIDs()
             let invalidations = box.drainDigestInvalidations()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     if let all { self.sessions = all }
+                    if let pendingTrash { self.pendingTrashSessionIDs = pendingTrash }
                     self.lastError = err
                     self.indexing = false
                     self.refreshCount += 1
@@ -438,43 +451,100 @@ public final class HistoryModel: WorkspaceDigestPersistence {
 
     /// Explicit hard delete via the macOS Trash. Returns the trashed items' URLs.
     public func moveToTrash(_ id: String, completion: (@MainActor ([URL]) -> Void)? = nil) {
-        performMoveToTrash(id) { result in
+        performMoveToTrash(id) { result, _ in
             completion?((try? result.get()) ?? [])
         }
     }
 
-    private func performMoveToTrash(_ id: String, completion: @escaping @MainActor (Result<[URL], Error>) -> Void) {
+    private func performMoveToTrash(_ id: String,
+                                    completion: @escaping @MainActor (Result<[URL], Error>, Bool) -> Void) {
         sessions.removeAll { $0.id == id }
         hits.removeAll { $0.session.id == id }
+        performTrash([id], onlyPending: false, completion: completion)
+    }
+
+    private func performTrash(_ ids: [String], onlyPending: Bool,
+                              completion: @escaping @MainActor (Result<[URL], Error>, Bool) -> Void) {
+        guard let firstID = ids.first else { completion(.success([]), false); return }
         let box = box
         queue.async { [weak self] in
             let result = Result {
-                guard let index = box.index else { throw SessionIndexError.notFound(id) }
-                return try index.moveToTrash(id)
+                guard let index = box.index else { throw SessionIndexError.notFound(firstID) }
+                var moved: [URL] = []
+                var failure: Error?
+                for id in ids {
+                    do {
+                        moved += try onlyPending ? index.retryPendingTrash(id) : index.moveToTrash(id)
+                    } catch {
+                        historyDigestLog.error("Move transcript to Trash: \(String(describing: error), privacy: .private)")
+                        failure = failure ?? error
+                    }
+                }
+                if let failure { throw failure }
+                return moved
             }
-            if case .failure(let error) = result {
-                historyDigestLog.error("Move transcript to Trash: \(String(describing: error), privacy: .private)")
-            }
+            let pendingTrash = box.readPendingTrashSessionIDs()
             let invalidations = box.drainDigestInvalidations()
+            let wasInvalidated = invalidations.contains { $0.sessionID == firstID }
+            let original: SessionRecord?
+            if !onlyPending, case .failure = result, !wasInvalidated, pendingTrash != nil,
+               let record = try? box.index?.session(firstID), !record.isHidden {
+                original = record
+            } else {
+                original = nil
+            }
+            let removalCommitted = !onlyPending && ((try? result.get()) != nil || wasInvalidated
+                || (original == nil && pendingTrash?.contains(firstID) == true))
             DispatchQueue.main.async {
-                self?.deliverDigestInvalidations(invalidations)
-                completion(result)
+                if let self {
+                    if let pendingTrash { self.pendingTrashSessionIDs = pendingTrash }
+                    if removalCommitted {
+                        self.sessions.removeAll { $0.id == firstID }
+                        self.hits.removeAll { $0.session.id == firstID }
+                    } else if let original, !self.sessions.contains(where: { $0.id == original.id }) {
+                        let date = original.updatedAt ?? .distantPast
+                        let position = self.sessions.firstIndex { ($0.updatedAt ?? .distantPast) < date }
+                        self.sessions.insert(original, at: position ?? self.sessions.endIndex)
+                    }
+                    if !onlyPending && !self.query.isEmpty { self.scheduleSearch(delay: 0) }
+                    self.deliverDigestInvalidations(invalidations)
+                }
+                completion(result, original != nil)
             }
         }
     }
 
     private func moveToTrashWithRetry(_ id: String) {
-        performMoveToTrash(id) { [weak self] result in
-            guard case .failure = result, let self, let controller = self.controller else { return }
-            self.refreshNow()
-            let alert = NSAlert()
-            alert.messageText = "Couldn’t finish moving the session to the Trash"
-            alert.informativeText = "You can retry moving the remaining transcript files."
-            alert.addButton(withTitle: "Retry")
-            alert.addButton(withTitle: "Cancel")
-            alert.beginSheetModal(for: controller.window) { [weak self] response in
-                if response == .alertFirstButtonReturn { self?.moveToTrashWithRetry(id) }
+        performMoveToTrash(id) { [weak self] result, originalStillIndexed in
+            guard case .failure = result, let self else { return }
+            self.showTrashRetry { [weak self] in
+                if originalStillIndexed { self?.moveToTrashWithRetry(id) }
+                else { self?.retryPendingTrash([id]) }
             }
+        }
+    }
+
+    func retryPendingTrash(_ ids: [String]) {
+        guard !retryingPendingTrash else { return }
+        retryingPendingTrash = true
+        performTrash(ids, onlyPending: true) { [weak self] result, _ in
+            guard let self else { return }
+            self.retryingPendingTrash = false
+            if case .failure = result {
+                self.showTrashRetry { [weak self] in self?.retryPendingTrash(ids) }
+            }
+        }
+    }
+
+    private func showTrashRetry(_ retry: @escaping @MainActor () -> Void) {
+        guard let controller, !controller.headless else { return }
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t finish moving session files to the Trash"
+        alert.informativeText = "You can retry moving the remaining transcript files."
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: controller.window) { response in
+            if response == .alertFirstButtonReturn { retry() }
         }
     }
 
@@ -578,20 +648,37 @@ struct HistorySection: View {
     private var searching: Bool { !history.query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
-        if history.started ? history.totalCount == 0 && !history.indexing : !history.available {
+        let showSearch = history.started ? history.totalCount > 0 || history.indexing : history.available
+        let pendingTrash = history.pendingTrashSessionIDs
+        if !showSearch && pendingTrash.isEmpty {
             EmptyView()
         } else {
             let items = Array(history.items.prefix(T.Layout.historyMaxResults))
             VStack(alignment: .leading, spacing: 0) {
                 Rectangle().fill(T.Colors.glassBorder.color).frame(height: 0.5)
-                if expanded {
+                if showSearch && expanded {
                     panel(items)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-                field
+                if !pendingTrash.isEmpty {
+                    Button(pendingTrash.count == 1 ? "Retry Trash" : "Retry Trash (\(pendingTrash.count))", systemImage: "trash") {
+                        history.retryPendingTrash(pendingTrash)
+                    }
+                    .font(T.Typography.rowMeta.font)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(T.Colors.accent.color)
+                    .disabled(history.retryingPendingTrash)
+                    .help("Move the remaining History session files to the Trash")
+                    .accessibilityIdentifier("history-retry-trash")
                     .padding(.horizontal, T.Layout.rowInsetX)
-                    .padding(.top, expanded ? 4 : 8)
-                    .padding(.bottom, 8)
+                    .padding(.vertical, 8)
+                }
+                if showSearch {
+                    field
+                        .padding(.horizontal, T.Layout.rowInsetX)
+                        .padding(.top, expanded ? 4 : 8)
+                        .padding(.bottom, 8)
+                }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: T.Motion.historyExpand), value: expanded)
             .onChange(of: history.focusRequest) { searchFocused = true }

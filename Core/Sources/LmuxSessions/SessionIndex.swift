@@ -883,15 +883,40 @@ public final class SessionIndex {
     /// unlinked), then drops the session from the index. Returns the items' Trash URLs.
     @discardableResult
     public func moveToTrash(_ id: String) throws -> [URL] {
-        try moveToTrash(id) { url in
-            var result: NSURL?
-            try FileManager.default.trashItem(at: url, resultingItemURL: &result)
-            return result.map { $0 as URL }
+        try moveToTrash(id, movingItem: Self.trashItem)
+    }
+
+    /// IDs with remaining Trash work, even after the corresponding session rows have been removed.
+    public func pendingTrashSessionIDs() throws -> [String] {
+        let query = try db.prepare("SELECT DISTINCT session_id FROM pending_session_trash ORDER BY session_id")
+        var ids: [String] = []
+        while try query.step() {
+            if let id = query.string(0) { ids.append(id) }
         }
+        return ids
+    }
+
+    /// Retry an existing request. A completed or superseded request is a no-op.
+    @discardableResult
+    public func retryPendingTrash(_ id: String) throws -> [URL] {
+        try retryPendingTrash(id, movingItem: Self.trashItem)
+    }
+
+    func retryPendingTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL] {
+        try finishPendingTrash(id, preserveRestoredSession: true, movingItem: movingItem) ?? []
+    }
+
+    private static func trashItem(_ url: URL) throws -> URL? {
+        var result: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+        return result.map { $0 as URL }
     }
 
     func moveToTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL] {
-        if let retried = try finishPendingTrash(id, movingItem: movingItem) { return retried }
+        // An explicit delete from a live History row supersedes its old request.
+        // Without a live row, preserve the existing same-ID retry behavior.
+        if try !hasLiveSessionForTrash(id, includeUnindexedRestore: false),
+           let retried = try finishPendingTrash(id, movingItem: movingItem) { return retried }
         // A compressed copy goes to the Trash with it, so putting it back stays possible
         // even after the Trash's own transcript copy was edited or lost.
         if archiveDirectory != nil, let r = try? session(id), !r.isArchived, r.agent == .claude { _ = try? archive(id) }
@@ -923,6 +948,7 @@ public final class SessionIndex {
             try rememberRemovedDigestSource(id, path: jsonl.path)
             try deleteIndexedTurns(sessionID: id)
             try db.run("DELETE FROM sessions WHERE id=?", [id])
+            try db.run("DELETE FROM pending_session_trash WHERE session_id=?", [id])
             for item in remaining {
                 try db.run("INSERT INTO pending_session_trash(session_id,path,archived,device,inode) VALUES(?,?,?,?,?)",
                            [id, item.url.path, item.archived, item.device, item.inode])
@@ -931,7 +957,8 @@ public final class SessionIndex {
         return trashed + (try finishPendingTrash(id, movingItem: movingItem) ?? [])
     }
 
-    private func finishPendingTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL]? {
+    private func finishPendingTrash(_ id: String, preserveRestoredSession: Bool = false,
+                                    movingItem: (URL) throws -> URL?) throws -> [URL]? {
         let pending = try db.readTransaction {
             let query = try db.prepare("""
                 SELECT path,archived,device,inode FROM pending_session_trash WHERE session_id=? ORDER BY archived
@@ -954,7 +981,9 @@ public final class SessionIndex {
             }
             // Do not hold SQLite's writer lock over filesystem I/O. The stored identity
             // distinguishes a completed concurrent move from a path reused by another item.
-            if try isPendingFile() {
+            // A Finder Put Back can also happen between pending files, before reindexing.
+            let restored = try preserveRestoredSession && hasLiveSessionForTrash(id, includeUnindexedRestore: true)
+            if try !restored && isPendingFile() {
                 let root = entry.archived ? archiveDirectory : projectsRoot
                 guard let root, isInside(item, root) else { throw SessionIndexError.outsideRoot(entry.path) }
                 do {
@@ -967,6 +996,17 @@ public final class SessionIndex {
                        [id, entry.path, entry.device, entry.inode])
         }
         return trashed
+    }
+
+    private func hasLiveSessionForTrash(_ id: String, includeUnindexedRestore: Bool) throws -> Bool {
+        let indexedPath = "SELECT path FROM sessions WHERE id=? AND missing=0"
+        let restoredPath = " UNION SELECT path FROM digest_transcript_tombstones WHERE session_id=?"
+        let query = try db.prepare(includeUnindexedRestore ? indexedPath + restoredPath : indexedPath)
+        try query.bind(includeUnindexedRestore ? [id, id] : [id])
+        while try query.step() {
+            if let path = query.string(0), try trashIdentity(URL(fileURLWithPath: path)) != nil { return true }
+        }
+        return false
     }
 
     private func trashIdentity(_ url: URL) throws -> (device: Int64, inode: Int64)? {
