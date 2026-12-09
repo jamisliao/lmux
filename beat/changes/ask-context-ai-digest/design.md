@@ -73,8 +73,9 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
      - 索引：`idx_digest_chunks_cwd_time ON session_digest_chunks(cwd, end_ts DESC)`、`idx_digest_chunks_session ON session_digest_chunks(session_id, end_turn)`。
    - 新增資料表 `workspace_digest_cache`：
      - 以 canonical `cwd` 為主鍵，儲存總結、最早及最晚來源小塊的結束時間、更新時間。最早來源離開三小時視窗時，該總結失效。
-   - 以獨立持久化版本記錄對話來源和工作區小塊集合。寫回小塊或總結時，在同一 SQLite transaction 驗證推論使用的來源版本。App 的 History 連線與索引 helper 的連線共用此驗證。
-   - 隱藏、移至垃圾桶、`purgeCopies`、rewind 和替換既有回合的重新索引，都會使受影響的小塊、總結及進行中的推論失效。`purgeCopies` 在 WAL checkpoint 前完成清理。GUI rewind 暫停摘要舊分支，直到索引確認新分支。
+   - 以獨立持久化版本記錄對話來源和工作區小塊集合。從同一個 SQLite 讀取快照取得來源資料與版本，寫回小塊或總結時再於寫入交易內驗證。App 的 History 連線與索引 helper 的連線共用此機制。
+   - 隱藏、移至垃圾桶、`purgeCopies`、rewind 和改寫既有回合的重新索引，都會記錄來源身分與受影響的工作目錄，使既有小塊、總結及進行中的推論失效。History 在重新索引或封存還原後送出已提交的失效通知，包含後續交易失敗的情況。`purgeCopies` 在 WAL checkpoint 前清理。
+   - GUI 在送出可能移除對話的按鍵前暫停整理舊分支，涵蓋中斷時收回末輪、無 checkpoint 直接 rewind 和最終確認。有歧義時保留抑制，等索引能確認有效分支已排除舊回合。
 
 2. **`App/Sources/LmuxUI/History.swift`（Thread-safe 資料庫存取橋接）**
    - 維持 `HistoryModel` 為 `SessionIndex` 唯一擁有者；若 `box.index == nil` 時按需懶開啟 `SessionIndex`。
@@ -83,13 +84,13 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
 
 3. **`App/Sources/LmuxUI/LocalDigestModel.swift`（本機模型抽象與實作）**
    - 定義 `protocol LocalDigestModel: Sendable`（`availability` / `isAvailable`、`summarizeChunk(turns:)`、`summarizeOverview(chunks:)`）。
-   - `#if canImport(FoundationModels)` + `@available(macOS 26, *)` 實作 `AppleIntelligenceDigestModel`，內建 `maximumResponseTokens: 150`、12 秒 `TaskGroup` 逾時與輸出清洗。
+   - `#if canImport(FoundationModels)` + `@available(macOS 26, *)` 實作 `AppleIntelligenceDigestModel`，上限 150 個輸出 token，並清洗回傳文字。12 秒到期即回報逾時並要求取消。若模型尚未結束，保留唯一推論名額並丟棄遲到結果。
    - 提供 `UnavailableDigestModel` 供舊版 macOS 與測試環境使用。
 
 4. **`App/Sources/LmuxUI/WorkspaceDigestCoordinator.swift`（背景增量排程器）**
    - 單一串行 `actor`，在 `HistoryModel.refreshNow()` 完成後或低頻計時器（每 2 分鐘）被喚醒。
    - 透過 `HistoryModel` 非同步取出未整理批次 → 在 `HistoryModel.queue` 之外呼叫 `LocalDigestModel` → 透過 `HistoryModel` 寫回 `session_digest_chunks` 與 `workspace_digest_cache` → 通知 `Controller` 重新載入目前 **workspace** 的 `AppModel.workspaceDigest`。
-   - App 進入背景／休眠或模型暫時不可用時直接略過，待下次喚醒再續跑。
+   - App 進入背景／休眠或模型暫時不可用時直接略過，待下次喚醒再續跑。即使沒有新回合，也從資料庫找出仍有近期小塊、但總結缺少、過期或版本落後的工作區。停止排程時先拒絕新工作，再等待已送出的寫入結束。
 
 5. **`App/Sources/LmuxUI/InspectorDigestView.swift` & `RightInspectorView.swift` & `Model.swift` & `Controller.swift` & `WindowFooterView.swift`**
    - `AppModel` 新增 `workspaceDigest: WorkspaceDigestSnapshot?`；`Controller` 在切換 **workspace**、背景整理寫入完成、或對話隱藏／刪除／清除時自動從 `HistoryModel` 非同步重載目前 `cwd` 快取。
@@ -102,5 +103,5 @@ AppModel.workspaceDigest                       AskContextBuilder ──▶ AskCo
 
 6. **`App/Sources/LmuxUI/AskContextBuilder.swift` & `AskSessionStore.swift` & `InspectorAskCards.swift`**
    - `AskSessionContext` 新增選填欄位：`workspaceOverview: String?` 與 `recentDigestChunks: [WorkspaceDigestChunk]`（含時間範圍與摘要文字）。
-   - `AskContextBuilder` 將有效快取獨立合併至上下文，不等待原本的 transcript、Git 或引用讀取。待確認工作階段按來源 pane 的 canonical cwd 讀取快取，並在來源失效或過期時清除既有摘要及拒絕過時回寫。
+   - `AskContextBuilder` 將有效快取獨立合併至上下文，不等待原本的 transcript、Git 或引用讀取。建立 Ask 時固定來源對話身分、路徑與 pane 的 canonical cwd。來源失效時清除已開啟或排隊 Ask 的摘要和受影響的原始對話欄位。每次發布非同步結果或啟用排隊的 Ask 時重新檢查來源與有效期。
    - `AskContextCardView` 優先在 **Session 上下文補充** 頂部顯示 **工作區脈絡總結**，並提供預設收合（可點擊展開）的「最近 3 小時時間軸」區塊；無快取時完全維持既有顯示。
