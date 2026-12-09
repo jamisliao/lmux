@@ -1588,7 +1588,11 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         if pane.runsCodex, let pending = codexPermissionWork.removeValue(forKey: pane.id) { pending.work.cancel() }
         guard pane.needsInput || pane.unread > 0 else { return }
         // (A codex reporting its own state says when its dialog is answered: arrows in it aren't.)
-        if case .needsInput = pane.agent.state, pane.codexReport == nil, pane.programApp == nil { pane.agent.userTyped() }
+        if case .needsInput = pane.agent.state, pane.codexReport == nil, pane.programApp == nil {
+            let permission = pane.agent.state == .needsInput(.permission)
+            pane.agent.userTyped()
+            if permission { checkClaudeWorkingAfterInput(pane) }
+        }
         if !pane.hasPendingAsk { pane.unread = 0 }
         refreshPaneChrome()
     }
@@ -1884,6 +1888,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
         if text.hasSuffix("\n") || text.hasSuffix("\r") {
             p.lastSentAt = Date()
             if p.needsInput, p.programApp != nil { p.programAnswered = true }  // (an answer: its next blocked is a new ask)
+            checkClaudeWorkingAfterInput(p)
         }
         return .sent
     }

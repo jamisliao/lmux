@@ -1291,20 +1291,24 @@ open class SurfaceView: NSView, NSTextInputClient {
         return String(cString: text.text)
     }
 
-    /// lmux: a hash of the active screen's text (the bottom rows, wherever the user scrolled):
-    /// changes with output, not with a cursor blink, focus, selection or scrolling. libghostty keeps
-    /// the terminal up to date while the pane is hidden, so this sees output no frame shows.
-    public func activeTextHash() -> Int {
-        guard let surface else { return 0 }
+    /// lmux: the active screen's text (the bottom rows, wherever the user scrolled).
+    public func activeText() -> String? {
+        guard let surface else { return nil }
         var text = ghostty_text_s()
         let sel = ghostty_selection_s(
             top_left: ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
             bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
             rectangle: false)
-        guard ghostty_surface_read_text(surface, sel, &text) else { return 0 }
+        guard ghostty_surface_read_text(surface, sel, &text) else { return nil }
         defer { ghostty_surface_free_text(surface, &text) }
+        return String(cString: text.text)
+    }
+
+    /// Changes with output, not with the cursor, focus, selection or scrolling, even when hidden.
+    public func activeTextHash() -> Int {
+        guard let text = activeText() else { return 0 }
         var h = Hasher()
-        h.combine(String(cString: text.text))
+        h.combine(text)
         return h.finalize()
     }
 

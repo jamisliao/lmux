@@ -89,6 +89,32 @@ func runE2ERunning() async -> Int32 {
             !sent.isEmpty && sent.contains { $0.contains("PINEAPPLE") } && !sent.contains { $0.contains("ASKTOOL") || $0.contains("STREAM") },
             sent.joined(separator: " | "))
 
+    // Shell mode does not send UserPromptSubmit or PreToolUse before starting its command.
+    let beforeShell = p.lastReplyAt
+    p.surface!.sendText("!sleep 4")
+    await sleepMs(900)
+    await type("\r", window: c.window)
+    let shellRunning = await waitFor(8) { rows(p).contains { $0.contains("Running…") } }
+    let shellState = await waitFor(1) { p.agent.state == .running }
+    r.check("a direct shell command shows running before it finishes",
+            shellRunning && shellState, "\(p.agent.state)")
+    r.check("a direct shell command shows done when its turn ends",
+            await waitFor(12) { p.agent.state == .done && p.lastReplyAt != beforeShell && inputText(p) != nil })
+
+    await submit(c, p, "APPROVETOOL")
+    let approve = await waitFor(12) {
+        p.agent.state == .needsInput(.permission) && rows(p).contains { $0.contains("Do you want to proceed?") }
+    }
+    r.check("Bash shows needs input while its permission dialog is open", approve, "\(p.agent.state)")
+    if approve {
+        await sleepMs(900)
+        await type("\r", window: c.window)
+        r.check("an approved Bash command goes back to running before PostToolUse",
+                await waitFor(2) { p.agent.state == .running }, "\(p.agent.state)")
+        r.check("an approved Bash command shows done when its turn ends",
+                await waitFor(12) { p.agent.state == .done && inputText(p) != nil })
+    }
+
     for _ in 0..<3 { p.surface!.sendKey(keyCode: 0x08, codepoint: 0x63, control: true); await sleepMs(400) }
     _ = await waitFor(5) { p.claudeSessionID == nil }
     return finish(r, c)
