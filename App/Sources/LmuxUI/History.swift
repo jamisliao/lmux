@@ -11,9 +11,9 @@ private let historyDigestLog = Logger(subsystem: "com.lmux.app", category: "hist
 
 // History (R12): closed Claude Code sessions at the bottom of the sidebar, full-text
 // search (Korean too), click / Enter = resume in a new workspace at the session's cwd.
-// The index (SQLite FTS) lives in lmux's state dir and is only ever touched on one
-// background queue; ~/.claude/projects is read, never written (except an explicit
-// restore of an archived transcript, or Move to Trash). Only sessions at risk are
+// The index (SQLite FTS) lives in lmux's state dir. One background queue owns the writer,
+// and digest snapshots can use a separate WAL reader. ~/.claude/projects is read, except
+// for explicit transcript restores and Move to Trash. Only sessions at risk are
 // archived: older than Claude's cleanupPeriodDays - 5, hidden, or being trashed. Refreshes happen at launch and
 // after Stop / SessionEnd hooks (debounced) — no polling.
 
@@ -22,6 +22,14 @@ private final class IndexBox: @unchecked Sendable {
     var index: SessionIndex?
     var archiving = false
     var digestInvalidationCursor: Int64 = 0
+    private let digestReadLock = NSLock()
+    private var digestReadReady = false
+
+    var hasDigestReadBaseline: Bool { digestReadLock.withLock { digestReadReady } }
+
+    func setDigestReadReady(_ ready: Bool) {
+        digestReadLock.withLock { digestReadReady = ready }
+    }
 
     func readPendingTrashSessionIDs() -> [String]? {
         do {
@@ -73,6 +81,7 @@ public final class HistoryModel: WorkspaceDigestPersistence {
     public private(set) var refreshCount = 0
 
     @ObservationIgnored let queue = DispatchQueue(label: "lmux.history", qos: .utility)
+    @ObservationIgnored let digestReadQueue = DispatchQueue(label: "lmux.history.digest-read", qos: .userInitiated)
     @ObservationIgnored private let box = IndexBox()
     @ObservationIgnored weak var controller: LmuxController?
     @ObservationIgnored let databaseURL: URL
@@ -238,6 +247,7 @@ public final class HistoryModel: WorkspaceDigestPersistence {
         // Keep invalidations that commit after this point, including during initial refresh.
         box.digestInvalidationCursor = try index.latestDigestInvalidationID()
         box.index = index
+        box.setDigestReadReady(true)
         return index
     }
 
@@ -326,8 +336,25 @@ public final class HistoryModel: WorkspaceDigestPersistence {
 
     func workspaceDigestSnapshot(canonicalCwd: String, windowSeconds: TimeInterval = 10_800,
                                  now: Date = Date()) async -> WorkspaceDigestSnapshot? {
-        try? await digestOperation("Read workspace digest") {
-            try $0.recentWorkspaceDigest(canonicalCwd: canonicalCwd, windowSeconds: windowSeconds, now: now)
+        // The writer performs migrations and establishes the invalidation baseline before the first publication.
+        if !box.hasDigestReadBaseline {
+            return try? await digestOperation("Read workspace digest", withoutDatabase: { nil }) {
+                index -> WorkspaceDigestSnapshot? in
+                try index.recentWorkspaceDigest(canonicalCwd: canonicalCwd, windowSeconds: windowSeconds, now: now)
+            }
+        }
+        let db = databaseURL
+        return await withCheckedContinuation { continuation in
+            digestReadQueue.async {
+                do {
+                    let snapshot = try SessionIndex.recentWorkspaceDigest(databaseURL: db, canonicalCwd: canonicalCwd,
+                                                                          windowSeconds: windowSeconds, now: now)
+                    continuation.resume(returning: snapshot)
+                } catch {
+                    historyDigestLog.error("Read workspace digest: \(String(describing: error), privacy: .private)")
+                    continuation.resume(returning: nil)
+                }
+            }
         }
     }
 
@@ -339,7 +366,7 @@ public final class HistoryModel: WorkspaceDigestPersistence {
     }
 
     public func cancelDigestRewind(sessionID: String, generation: Int64) async throws {
-        try await digestOperation("Cancel digest rewind") {
+        try await digestOperation("Cancel digest rewind", publishInvalidations: true) {
             try $0.cancelDigestRewind(sessionID: sessionID, generation: generation)
         }
     }
@@ -349,7 +376,10 @@ public final class HistoryModel: WorkspaceDigestPersistence {
         let box = box
         return await withCheckedContinuation { (c: CheckedContinuation<URL?, Never>) in
             queue.async {
-                if drop { box.index = nil }
+                if drop {
+                    box.setDigestReadReady(false)
+                    box.index = nil
+                }
                 c.resume(returning: box.index?.codexHome)
             }
         }

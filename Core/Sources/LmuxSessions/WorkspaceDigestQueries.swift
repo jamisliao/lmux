@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 extension SessionIndex {
@@ -262,7 +263,7 @@ extension SessionIndex {
                 guard let cwd = query.string(0), canonicalDigestCwd(cwd) == cwd else { continue }
                 let key = DigestOverviewKey(cwd: cwd, sourceRevision: Int64(query.int(1)))
                 if !excluding.contains(key) {
-                    inputs.append(try workspaceDigestSnapshot(cwd: cwd, windowSeconds: Self.digestWindow, now: now))
+                    inputs.append(try Self.workspaceDigestSnapshot(db: db, cwd: cwd, windowSeconds: Self.digestWindow, now: now))
                 }
             }
             return inputs
@@ -305,21 +306,51 @@ extension SessionIndex {
                                       now: Date = Date()) throws -> WorkspaceDigestSnapshot {
         guard !cwd.isEmpty, windowSeconds > 0 else { return WorkspaceDigestSnapshot(cwd: cwd) }
         return try db.readTransaction {
-            try workspaceDigestSnapshot(cwd: cwd, windowSeconds: windowSeconds, now: now)
+            try Self.workspaceDigestSnapshot(db: db, cwd: cwd, windowSeconds: windowSeconds, now: now)
         }
     }
 
-    private func workspaceDigestSnapshot(cwd: String, windowSeconds: TimeInterval, now: Date) throws -> WorkspaceDigestSnapshot {
+    /// Reads an already initialized index using its WAL, independently of the writer connection.
+    public static func recentWorkspaceDigest(databaseURL: URL, canonicalCwd cwd: String, windowSeconds: TimeInterval = 10_800,
+                                             now: Date = Date()) throws -> WorkspaceDigestSnapshot {
+        guard !cwd.isEmpty, windowSeconds > 0 else { return WorkspaceDigestSnapshot(cwd: cwd) }
+        let db = try SQLiteDB(path: databaseURL.path, readOnly: true)
+        return try db.readTransaction {
+            try workspaceDigestSnapshot(db: db, cwd: cwd, windowSeconds: windowSeconds, now: now)
+        }
+    }
+
+    private static func workspaceDigestSnapshot(db: SQLiteDB, cwd: String, windowSeconds: TimeInterval,
+                                                now: Date) throws -> WorkspaceDigestSnapshot {
         let cutoff = now.addingTimeInterval(-windowSeconds).timeIntervalSince1970
         let query = try db.prepare("""
-            SELECT id, session_id, start_turn, end_turn, start_ts, end_ts, summary, created_at
-            FROM session_digest_chunks WHERE cwd=? AND end_ts>?
-            ORDER BY end_ts, start_ts, session_id, start_turn
+            SELECT c.id, c.session_id, c.start_turn, c.end_turn, c.start_ts, c.end_ts, c.summary, c.created_at,
+                   s.path, s.file_inode, s.missing, s.hidden, s.file_size
+            FROM session_digest_chunks c LEFT JOIN sessions s ON s.id=c.session_id
+            WHERE c.cwd=? AND c.end_ts>?
+            ORDER BY c.end_ts, c.start_ts, c.session_id, c.start_turn
             """)
         try query.bind([cwd, cutoff])
         var chunks: [WorkspaceDigestChunk] = []
+        var availableSources: [String: Bool] = [:]
+        var suppressedSource = false
         while try query.step() {
-            chunks.append(WorkspaceDigestChunk(id: Int64(query.int(0)), sessionID: query.string(1) ?? "", cwd: cwd,
+            guard let sessionID = query.string(1) else { continue }
+            if availableSources[sessionID] == nil {
+                // A prior Trash may have moved the file before its index transaction committed.
+                // Validate each distinct source before publishing already-persisted text.
+                var source = stat()
+                availableSources[sessionID] = query.string(8).map { path in
+                    query.int(10) == 0 && query.int(11) == 0 && query.int(12) >= 0
+                        && lstat(path, &source) == 0 && source.st_mode & S_IFMT == S_IFREG
+                        && Int(source.st_ino) == query.int(9)
+                } ?? false
+            }
+            guard availableSources[sessionID] == true else {
+                suppressedSource = true
+                continue
+            }
+            chunks.append(WorkspaceDigestChunk(id: Int64(query.int(0)), sessionID: sessionID, cwd: cwd,
                                                startTurn: query.int(2), endTurn: query.int(3),
                                                startTimestamp: Date(timeIntervalSince1970: query.double(4)),
                                                endTimestamp: Date(timeIntervalSince1970: query.double(5)),
@@ -334,11 +365,12 @@ extension SessionIndex {
         let overviewWindow = min(Self.digestWindow, windowSeconds)
         try meta.bind([now.addingTimeInterval(-overviewWindow).timeIntervalSince1970, cwd])
         let hasMeta = try meta.step()
-        let overviewExpiry = meta.optDouble(3).map { Date(timeIntervalSince1970: $0 + overviewWindow) }
+        let overviewExpiry = suppressedSource ? nil : meta.optDouble(3).map { Date(timeIntervalSince1970: $0 + overviewWindow) }
         let chunkExpiry = chunks.first?.endTimestamp.addingTimeInterval(windowSeconds)
         let nextExpiry = [overviewExpiry, chunkExpiry].compactMap { $0 }.min()
-        return WorkspaceDigestSnapshot(cwd: cwd, overview: meta.string(1), latestChunkTimestamp: chunks.last?.endTimestamp,
-                                       updatedAt: meta.optDouble(2).map(Date.init(timeIntervalSince1970:)),
+        return WorkspaceDigestSnapshot(cwd: cwd, overview: suppressedSource ? nil : meta.string(1),
+                                       latestChunkTimestamp: chunks.last?.endTimestamp,
+                                       updatedAt: suppressedSource ? nil : meta.optDouble(2).map(Date.init(timeIntervalSince1970:)),
                                        chunks: chunks, sourceRevision: hasMeta ? Int64(meta.int(0)) : 0, nextExpiry: nextExpiry)
     }
 

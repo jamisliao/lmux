@@ -378,12 +378,14 @@ public final class AskSessionStore {
         var transcriptSessions: [AskSession] = []
         for session in sessionsByID.values {
             guard let source = session.contextSource else { continue }
-            let transcriptChanged = invalidations.contains(where: source.matches)
-            if transcriptChanged || (source.cwd.map(cwds.contains) ?? false) {
+            let matching = invalidations.filter(source.matches)
+            if matching.contains(where: { $0.kind != .rewindCanceled }) || (source.cwd.map(cwds.contains) ?? false) {
                 clearWorkspaceDigest(for: session)
             }
-            if transcriptChanged {
-                session.capturedToolEntries = []
+            if !matching.isEmpty {
+                if matching.contains(where: { $0.kind == .sourceChanged }) {
+                    session.capturedToolEntries = []
+                }
                 clearLegacyTranscript(for: session)
                 transcriptSessions.append(session)
             }

@@ -18,6 +18,7 @@ func runWorkspaceDigestRuntimeChecks(_ report: Report) async {
     await runColdDigestStartupCheck(report)
     await runDigestReadRecoveryCheck(report, runtime: runtime)
     await runAskDigestReadRecoveryCheck(report, runtime: runtime)
+    await runDigestReadWhileHistoryBusyCheck(report, runtime: runtime)
     await runDigestSelectionSymlinkCheck(report, runtime: runtime)
     await runPublishedDigestExpiryCheck(report, runtime: runtime)
 }
@@ -106,6 +107,71 @@ private func runAskDigestReadRecoveryCheck(_ report: Report, runtime: GhosttyRun
                         && canonicalDigestCwd(controller.selectedDigestDirectory ?? "") == selectedKey)
     } onError: {
         report.check("Ask digest read recovery fixture completes", false, String(describing: $0))
+    }
+}
+
+@MainActor
+private func runDigestReadWhileHistoryBusyCheck(_ report: Report, runtime: GhosttyRuntime) async {
+    let model = DelayedAvailabilityModel()
+    model.makeAvailable()
+    await withDigestReadFixture(runtime: runtime, digestModel: model) { controller, _, cwd, project in
+        let fm = FileManager.default
+        let askCwd = cwd.deletingLastPathComponent().appendingPathComponent("asking")
+        let startingCwd = cwd.deletingLastPathComponent().appendingPathComponent("starting")
+        let askProject = project.deletingLastPathComponent()
+            .appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: askCwd.path))
+        try fm.createDirectory(at: askCwd, withIntermediateDirectories: false)
+        try fm.createDirectory(at: startingCwd, withIntermediateDirectories: false)
+        try fm.createDirectory(at: askProject, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: askProject) }
+
+        let inspectorOverview = "The selected workspace has a persisted overview."
+        let askOverview = "The background workspace has a persisted overview."
+        let inspectorSummary = try seedDigestReadFixture(history: controller.history, cwd: cwd, project: project,
+                                                        overview: inspectorOverview)
+        let askSummary = try seedDigestReadFixture(history: controller.history, cwd: askCwd, project: askProject,
+                                                  overview: askOverview)
+        controller.start(openingDirectories: [cwd.path, askCwd.path, startingCwd.path])
+        let startup = await waitFor(2) { controller.history.refreshCount > 0 }
+        await controller.history.drain()
+        let inspectorKey = canonicalDigestCwd(cwd.path)
+        let askKey = canonicalDigestCwd(askCwd.path)
+        guard startup, controller.history.lastError == nil,
+              let inspectorWorkspace = controller.model.workspaces.first(where: {
+                  $0.focusedPane?.cwd.map(canonicalDigestCwd) == inspectorKey
+              }), let askPane = controller.model.workspaces.flatMap(\.panes).first(where: {
+                  $0.cwd.map(canonicalDigestCwd) == askKey
+              }), let token = controller.token(for: askPane) else {
+            report.check("Busy History fixture opens an index and two workspaces with persisted digests", false)
+            return
+        }
+
+        let releaseHistory = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { entered in
+            controller.history.queue.async {
+                entered.resume()
+                releaseHistory.wait()
+            }
+        }
+        defer { releaseHistory.signal() }
+        report.check("Workspace switch and background Ask start with cold digests",
+                     controller.warmWorkspaceDigest(for: cwd.path) == nil && controller.warmWorkspaceDigest(for: askCwd.path) == nil)
+        controller.select(inspectorWorkspace)
+        let spec: [String: Any] = ["title": "Review progress", "intro": "Review the workspace changes.",
+                                  "questions": [["id": "q", "question": "Continue?", "allowFreeText": true]]]
+        let response = controller.handleAskCreate(["token": token, "spec": spec])
+        let ask = (response["sessionId"] as? String).flatMap { controller.askStore.session(id: $0) }
+        _ = await waitFor(2) {
+            controller.model.workspaceDigest?.overview == inspectorOverview && ask?.context?.workspaceOverview == askOverview
+        }
+        report.check("A workspace switch reads its persisted overview and chunk while History is busy",
+                     controller.model.workspaceDigest?.overview == inspectorOverview
+                        && controller.model.workspaceDigest?.chunks.map(\.summary) == [inspectorSummary])
+        report.check("Background Ask reads its persisted overview and chunk while History is busy",
+                     ask?.context?.workspaceOverview == askOverview
+                        && ask?.context?.recentDigestChunks.map(\.summary) == [askSummary], "Ask creation: \(response)")
+    } onError: {
+        report.check("Busy History digest fixture completes", false, String(describing: $0))
     }
 }
 
@@ -301,7 +367,7 @@ private func runPublishedDigestExpiryCheck(_ report: Report, runtime: GhosttyRun
         let published = await waitFor(2) { controller.model.workspaceDigest?.chunks.first?.summary == summary }
         if published, let expiry = controller.model.workspaceDigest?.nextExpiry,
            try index.saveDigestChunk(batch: replacement, summary: replacementSummary, now: now) {
-            controller.history.queue.suspend()
+            controller.history.digestReadQueue.suspend()
             digestRuntime.digestDidChange(canonicalDigestCwd(cwd.path))
             digestRuntime.pruneSnapshots()
             let stillVisible = controller.model.workspaceDigest?.chunks.first?.summary == summary
@@ -309,14 +375,14 @@ private func runPublishedDigestExpiryCheck(_ report: Report, runtime: GhosttyRun
             let cleared = await waitFor(max(expiry.timeIntervalSinceNow, 0) + 1) {
                 Date() >= expiry && controller.model.workspaceDigest == nil
             }
-            controller.history.queue.resume()
-            report.check("Inspector clears the published digest at expiry while its History replacement is blocked",
+            controller.history.digestReadQueue.resume()
+            report.check("Inspector clears the published digest at expiry while its replacement read is blocked",
                          stillVisible && cacheEvicted && cleared,
                          "publishedBeforeExpiry=\(stillVisible) cacheEvicted=\(cacheEvicted) clearedAtExpiry=\(cleared)")
             let recovered = await waitFor(2) {
                 controller.model.workspaceDigest?.chunks.map(\.summary) == [replacementSummary]
             }
-            report.check("Inspector publishes only the remaining current digest after History resumes", recovered)
+            report.check("Inspector publishes only the remaining current digest after the digest read resumes", recovered)
         } else {
             report.check("Inspector expiry fixture publishes the soon-expiring chunk", false)
         }

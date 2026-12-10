@@ -286,7 +286,7 @@ extension LmuxController {
         holdInput(pane)
         var drive = RewindDrive(pane: pane)
         let outcome = await driveRewind(pane, turnUuid: turnUuid, mode: mode, restoreCode: restoreCode, &drive)
-        await cancelUnsentDigestRewinds(drive)
+        await cancelIntactDigestRewinds(drive)
         await finishRewind(pane, outcome, note: drive.note, mayHaveRemoved: drive.mayHaveRemoved)
         return outcome
     }
@@ -429,6 +429,7 @@ extension LmuxController {
     struct RewindDrive {
         struct DigestAttempt {
             var generation: Int64
+            let repliedBoundary: String?
             var mayHaveRemoved = false
         }
 
@@ -475,10 +476,11 @@ extension LmuxController {
         let baseline = DigestTranscriptBaseline(path: path, turnUUIDs: turns.map(\.uuid))
         let generation = try await history.prepareDigestRewind(sessionID: sessionID, fromTurnUUID: boundary,
                                                                transcriptBaseline: baseline)
-        return RewindDrive.DigestAttempt(generation: generation)
+        let repliedBoundary = turns.last.flatMap { $0.uuid == boundary && $0.hasReply ? $0.uuid : nil }
+        return RewindDrive.DigestAttempt(generation: generation, repliedBoundary: repliedBoundary)
     }
 
-    private func cancelUnsentDigestRewinds(_ drive: RewindDrive) async {
+    private func cancelIntactDigestRewinds(_ drive: RewindDrive) async {
         guard let sessionID = drive.sessionID else { return }
         for case let attempt? in [drive.interruptDigest, drive.restoreDigest] where !attempt.mayHaveRemoved {
             do { try await history.cancelDigestRewind(sessionID: sessionID, generation: attempt.generation) }
@@ -554,7 +556,7 @@ extension LmuxController {
                 if d.sentInterrupt { pressEsc(pane, &d) } else { pressRewindInterrupt(pane, &d) }
             }
         }
-        guard await waitIdle(pane, 8, afterEsc: d.lastEsc.map { Date().timeIntervalSince($0) < Self.doubleEscWindow + 0.1 } ?? false) != nil else {
+        guard let idle = await waitIdle(pane, 8, afterEsc: d.lastEsc.map { Date().timeIntervalSince($0) < Self.doubleEscWindow + 0.1 } ?? false) else {
             // At most a lone Esc was pressed here: no late menu to wait for.
             return await backOut(pane, "Claude is not at its prompt", waitLate: false)
         }
@@ -562,6 +564,16 @@ extension LmuxController {
         // so the pane would go on saying it works or waits for an answer.
         if d.sentInterrupt {
             confirmClaudeInterruption(pane, activity: d.interruptedActivity)
+        }
+        // A settled empty prompt and the same replied turn on the effective branch prove Esc
+        // stopped Claude without taking the turn back. Any later restore has its own marker.
+        if d.sentInterrupt, Self.idleInput(idle) == "", let boundary = d.interruptDigest?.repliedBoundary,
+           let path = d.transcriptPath, rewindSourceIsCurrent(pane, d),
+           let snapshot = await transcripts.snapshot(pane: pane.id, path: path, verifiedForAsk: true),
+           let stamp = snapshot.stamp, snapshot.turns.last?.uuid == boundary, snapshot.turns.last?.hasReply == true,
+           rewindSourceIsCurrent(pane, d), FileStamp.of(path) == stamp,
+           Self.idleInput(screenRows(pane)) == "" {
+            d.interruptDigest?.mayHaveRemoved = false
         }
 
         // 3) Esc right after an answerless turn makes Claude take that turn back by itself, its text in
@@ -1044,7 +1056,7 @@ extension LmuxController {
                     if pane.agent.state == .running { pressRewindInterrupt(pane, &d) }
                     else { d.interrupted = true }
                 } else {
-                    await cancelUnsentDigestRewinds(d)
+                    await cancelIntactDigestRewinds(d)
                     let outcome = RewindOutcome.failed("Claude’s input has unsent text or queued messages")
                     await finishRewind(pane, outcome)
                     return outcome
@@ -1070,7 +1082,7 @@ extension LmuxController {
             await sleepMs(150)
         }
         guard let t = found else {
-            await cancelUnsentDigestRewinds(d)
+            await cancelIntactDigestRewinds(d)
             let note = d.interrupted ? "Stopped Claude, but couldn’t find that message to undo it."
                                      : "Couldn’t find that message in the session to undo it."
             await finishRewind(pane, .failed("prompt not found"), note: note)
@@ -1079,7 +1091,7 @@ extension LmuxController {
         hideHoverActions(pane)
         dismissCard(pane)
         let outcome = await driveRewind(pane, turnUuid: t.uuid, mode: .edit, restoreCode: restoreCode, &d)
-        await cancelUnsentDigestRewinds(d)
+        await cancelIntactDigestRewinds(d)
         await finishRewind(pane, outcome, note: d.note, mayHaveRemoved: d.mayHaveRemoved)
         return outcome
     }

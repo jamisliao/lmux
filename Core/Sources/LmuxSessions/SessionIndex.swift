@@ -142,6 +142,7 @@ public final class SessionIndex {
         try db.exec(Self.schema)
         try migrate(db)
         try migrateDigestWorkspaceKeys(db)
+        try migrateDigestInvalidationKind(db)
         try migrateDigestTurnLookup(db)
         try migrateLegacyDigestInvalidation(db)
         return db

@@ -440,6 +440,39 @@ import Testing
         }
     }
 
+    @Test func lastRewindCancellationPublishesDurableTranscriptEligibility() throws {
+        let env = try Env()
+        let transcript = fixture()
+        let path = env.url(transcript).path
+        try FileManager.default.createDirectory(at: env.dbURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let legacy = try SQLiteDB(path: env.dbURL.path)
+        try legacy.exec("""
+            CREATE TABLE digest_invalidations(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL,path TEXT,cwds BLOB NOT NULL)
+            """)
+        try legacy.run("INSERT INTO digest_invalidations(session_id,path,cwds) VALUES(?,?,?)", [sid1, path, Data("[]".utf8)])
+        let index = try indexed(env, transcript)
+        #expect(try index.digestInvalidations(after: 0).first?.kind == .sourceChanged)
+        let first = try index.prepareDigestRewind(sessionID: sid1, fromTurnUUID: "first")
+        let last = try index.prepareDigestRewind(sessionID: sid1, fromTurnUUID: "last")
+        let cursor = try index.latestDigestInvalidationID()
+        #expect(try index.digestInvalidations(after: cursor - 1).first?.kind == .rewindPrepared)
+        let writer = try env.index(archiving: false)
+
+        try writer.cancelDigestRewind(sessionID: sid1, generation: first)
+        #expect(try index.askTranscriptAccess(sessionID: sid1, path: path) == .blocked)
+        #expect(try index.digestInvalidations(after: cursor).isEmpty)
+
+        try writer.cancelDigestRewind(sessionID: sid1, generation: last)
+        try writer.cancelDigestRewind(sessionID: sid1, generation: last)
+        #expect(try index.askTranscriptAccess(sessionID: sid1, path: path) == .unrestricted)
+        let events = try index.digestInvalidations(after: cursor)
+        #expect(events.count == 1)
+        #expect(events.first?.sessionID == sid1)
+        #expect(events.first?.path == canonicalDigestCwd(path))
+        #expect(events.first?.cwds == [])
+        #expect(events.first?.kind == .rewindCanceled)
+    }
+
     @Test func unknownRewindTargetStaysSuppressedUntilCurrentBranchExcludesIt() throws {
         let env = try Env()
         var f = fixture()
@@ -467,8 +500,19 @@ import Testing
         try env.write(newBranch)
         try bumpMtime(path)
         try reopened.refresh()
-        #expect(try reopened.canReadAskTranscript(sessionID: sid1, path: path.path))
+        #expect(try reopened.askTranscriptAccess(sessionID: sid1, path: path.path) == .effectiveTurnsOnly)
         #expect(!(try reopened.saveDigestChunk(batch: first, summary: "Stale rewind result", now: now)))
+
+        let unrelated = fixture(sid2, cwd: "/tmp/relocated-project")
+        let unrelatedPath = try env.write(unrelated)
+        let moved = unrelatedPath.deletingLastPathComponent().appendingPathComponent(path.lastPathComponent)
+        try FileManager.default.moveItem(at: path, to: moved)
+        #expect(try reopened.refresh().reindexed == 2)
+
+        let afterMove = try env.index(archiving: false)
+        #expect(try afterMove.askTranscriptAccess(sessionID: sid1, path: moved.path) == .effectiveTurnsOnly)
+        #expect(try afterMove.askTranscriptAccess(sessionID: sid1, path: path.path) == .blocked)
+        #expect(try afterMove.askTranscriptAccess(sessionID: sid2, path: unrelatedPath.path) == .unrestricted)
     }
 
     @Test func emptyTurnQueueStillFindsMissingExpiredAndLaggingOverviews() throws {

@@ -4,7 +4,8 @@ import LmuxTranscript
 extension SessionIndex {
     /// Called inside the same write transaction that mutates an indexed source.
     @discardableResult
-    func invalidateDigest(forSessionID id: String, fromTurn: Int? = nil, path capturedPath: String? = nil) throws -> Int64 {
+    func invalidateDigest(forSessionID id: String, fromTurn: Int? = nil, path capturedPath: String? = nil,
+                          kind: DigestInvalidation.Kind = .sourceChanged) throws -> Int64 {
         let source = try digestSource(id)
         let chunkCwds = try db.prepare("""
             SELECT DISTINCT cwd FROM session_digest_chunks WHERE session_id=? AND end_turn>=?
@@ -28,10 +29,14 @@ extension SessionIndex {
             INSERT INTO digest_session_generations(session_id,generation) VALUES(?,1)
             ON CONFLICT(session_id) DO UPDATE SET generation=generation+1
             """, [id])
-        let path = capturedPath ?? source?.path
-        try db.run("INSERT INTO digest_invalidations(session_id,path,cwds) VALUES(?,?,?)",
-                   [id, path, try JSONEncoder().encode(cwds.sorted())])
+        try publishDigestInvalidation(sessionID: id, path: capturedPath ?? source?.path, cwds: cwds, kind: kind)
         return try digestGeneration(id)
+    }
+
+    private func publishDigestInvalidation(sessionID: String, path: String?, cwds: Set<String>,
+                                           kind: DigestInvalidation.Kind) throws {
+        try db.run("INSERT INTO digest_invalidations(session_id,path,cwds,kind) VALUES(?,?,?,?)",
+                   [sessionID, path, try JSONEncoder().encode(cwds.sorted()), kind.rawValue])
     }
 
     func digestGeneration(_ id: String) throws -> Int64 {
@@ -46,13 +51,14 @@ extension SessionIndex {
     }
 
     public func digestInvalidations(after cursor: Int64) throws -> [DigestInvalidation] {
-        let query = try db.prepare("SELECT id, session_id, path, cwds FROM digest_invalidations WHERE id>? ORDER BY id")
+        let query = try db.prepare("SELECT id, session_id, path, cwds, kind FROM digest_invalidations WHERE id>? ORDER BY id")
         try query.bind([cursor])
         var events: [DigestInvalidation] = []
         while try query.step() {
             let cwds = try JSONDecoder().decode([String].self, from: query.data(3) ?? Data())
+            let kind = query.string(4).flatMap(DigestInvalidation.Kind.init(rawValue:)) ?? .sourceChanged
             events.append(DigestInvalidation(id: Int64(query.int(0)), sessionID: query.string(1) ?? "",
-                                             path: query.string(2), cwds: Set(cwds)))
+                                             path: query.string(2), cwds: Set(cwds), kind: kind))
         }
         return events
     }
@@ -84,8 +90,9 @@ extension SessionIndex {
                     }
                 }
             }
-            let restricted = try db.prepare("SELECT 1 FROM digest_ask_branch_restrictions WHERE session_id=? AND path=?")
-            try restricted.bind([sessionID, canonicalPath])
+            // Keep the restriction across relocations. Titles and pane tools lack branch provenance.
+            let restricted = try db.prepare("SELECT 1 FROM digest_ask_branch_restrictions WHERE session_id=? LIMIT 1")
+            try restricted.bind([sessionID])
             return try restricted.step() ? .effectiveTurnsOnly : .unrestricted
         }
     }
@@ -105,7 +112,7 @@ extension SessionIndex {
                 forbidden.formUnion(baseline.turnUUIDs[boundary...])
             }
             let generation = try invalidateDigest(forSessionID: sessionID, fromTurn: indexedBoundary.map { $0 + 1 },
-                                                  path: path)
+                                                  path: path, kind: .rewindPrepared)
             let oldSuffix = forbidden.isEmpty ? nil : try JSONEncoder().encode(forbidden.sorted())
             try db.run("""
                 INSERT INTO digest_rewinds(session_id,generation,path,target_uuid,forbidden_turns) VALUES(?,?,?,?,?)
@@ -115,7 +122,15 @@ extension SessionIndex {
     }
 
     public func cancelDigestRewind(sessionID: String, generation: Int64) throws {
-        try db.run("DELETE FROM digest_rewinds WHERE session_id=? AND generation=?", [sessionID, generation])
+        try db.transaction {
+            let query = try db.prepare("SELECT path FROM digest_rewinds WHERE session_id=? AND generation=?")
+            try query.bind([sessionID, generation])
+            guard try query.step() else { return }
+            let path = query.string(0)
+            try db.run("DELETE FROM digest_rewinds WHERE session_id=? AND generation=?", [sessionID, generation])
+            guard try !hasDigestRewind(sessionID) else { return }
+            try publishDigestInvalidation(sessionID: sessionID, path: path, cwds: [], kind: .rewindCanceled)
+        }
     }
 
     func hasDigestRewind(_ id: String) throws -> Bool {

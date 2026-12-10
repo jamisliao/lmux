@@ -128,16 +128,24 @@ public struct DigestOverviewKey: Sendable, Hashable {
 }
 
 public struct DigestInvalidation: Sendable, Equatable, Identifiable {
+    public enum Kind: String, Sendable {
+        case sourceChanged
+        case rewindPrepared
+        case rewindCanceled
+    }
+
     public let id: Int64
     public let sessionID: String
     public let path: String?
     public let cwds: Set<String>
+    public let kind: Kind
 
-    public init(id: Int64, sessionID: String, path: String?, cwds: Set<String>) {
+    public init(id: Int64, sessionID: String, path: String?, cwds: Set<String>, kind: Kind = .sourceChanged) {
         self.id = id
         self.sessionID = sessionID
         self.path = path
         self.cwds = cwds
+        self.kind = kind
     }
 }
 
@@ -194,6 +202,17 @@ extension SessionIndex {
         }
     }
 
+    static func migrateDigestInvalidationKind(_ db: SQLiteDB) throws {
+        func hasKindColumn() throws -> Bool {
+            try db.prepare("SELECT 1 FROM pragma_table_info('digest_invalidations') WHERE name='kind'").step()
+        }
+        guard try !hasKindColumn() else { return }
+        try db.transaction {
+            guard try !hasKindColumn() else { return }
+            try db.exec("ALTER TABLE digest_invalidations ADD COLUMN kind TEXT NOT NULL DEFAULT 'sourceChanged'")
+        }
+    }
+
     static let digestSchema = """
     CREATE TABLE IF NOT EXISTS session_digest_chunks(
       id INTEGER PRIMARY KEY,
@@ -229,7 +248,8 @@ extension SessionIndex {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id TEXT NOT NULL,
       path TEXT,
-      cwds BLOB NOT NULL
+      cwds BLOB NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'sourceChanged'
     );
     CREATE TABLE IF NOT EXISTS digest_transcript_tombstones(
       session_id TEXT NOT NULL,

@@ -3,6 +3,26 @@ import Testing
 @testable import LmuxSessions
 
 extension WorkspaceDigestTests {
+    @Test func coldDigestReadHidesContentWhenTrashMovedSourceBeforeCommit() throws {
+        let env = try Env()
+        let source = fixture()
+        let index = try indexed(env, source, fixture(sid2))
+        let batches = try index.pendingDigestBatches(limit: 2, now: now)
+        try #require(batches.count == 2)
+        for batch in batches {
+            try #require(try index.saveDigestChunk(batch: batch, summary: batch.sessionID, now: now))
+        }
+        try #require(try saveOverview(index, for: index.recentWorkspaceDigest(cwd: cwd, now: now)))
+
+        // Simulate an interrupted Trash between moving the transcript and committing its deletion.
+        try FileManager.default.moveItem(at: env.url(source), to: env.root.appendingPathComponent("moved-transcript"))
+        let restarted = try env.index(archiving: false)
+        let beforeRefresh = try restarted.recentWorkspaceDigest(cwd: cwd, now: now)
+        #expect(try restarted.session(sid1)?.isMissing == false)
+        #expect(beforeRefresh.chunks.map(\.sessionID) == [sid2])
+        #expect(beforeRefresh.overview == nil)
+    }
+
     @Test func legacyWorkspaceChangeDoesNotKeepAnUnrelatedPinnedKey() throws {
         let env = try Env()
         let firstCwd = env.root.appendingPathComponent("first-workspace")

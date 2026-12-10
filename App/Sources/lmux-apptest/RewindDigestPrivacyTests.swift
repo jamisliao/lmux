@@ -1,4 +1,5 @@
 import Foundation
+import LmuxHooks
 import LmuxSessions
 import LmuxTerminal
 import LmuxTranscript
@@ -31,7 +32,9 @@ func rewindDigestPrivacyChecks(
         let fallback = isolated.model.selected
 
         func checkDigestRewind(_ name: String, spec: [String: Any], interrupt: Bool = false,
-                               noSend: Bool = false, ambiguous: Bool = false) async {
+                               noSend: Bool = false, restoreCode: Bool = false, ambiguous: Bool = false) async {
+            let backsOutWithoutCheckpoint = restoreCode && spec["direct"] as? Bool != true
+            let firstMutationKey = spec["working"] != nil ? "esc" : "enter"
             let cwd = state.appendingPathComponent(name, isDirectory: true)
             let project = isolated.history.projectsRoot.appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: cwd.path))
             let fm = FileManager.default
@@ -73,6 +76,10 @@ func rewindDigestPrivacyChecks(
                 let source = AskContextSource(paneID: fixture.pane.id, sessionID: id, transcriptPath: fixture.path, cwd: cwd.path)
                 let open = try isolated.askStore.create(spec: askSpec, paneID: fixture.pane.id, createdInsidePane: true, source: source)
                 let queued = try isolated.askStore.create(spec: askSpec, paneID: fixture.pane.id, createdInsidePane: true, source: source)
+                let toolEntry = ToolCallEntry(id: "fixture-tool", name: "Read", category: .read,
+                                              argument: "private.swift", status: .succeeded, startedAtNanos: 0)
+                open.capturedToolEntries = [toolEntry]
+                queued.capturedToolEntries = [toolEntry]
                 // Give the fake's terminal room to render its full menu while the asks remain pending.
                 if isolated.model.inspectorVisible { isolated.toggleInspector() }
                 let original = AskSessionContext(sessionTitle: "Private raw title", initialGoal: "Private prompt",
@@ -98,20 +105,26 @@ func rewindDigestPrivacyChecks(
                     checkedFirstMutation = true
                     r.check("\(name): clears Inspector and both Asks before the first mutation-capable key",
                             isolated.model.workspaceDigest == nil && contextWasCleared(open) && contextWasCleared(queued)
-                                && !keys(fixture.log).contains(interrupt ? "esc" : "enter"))
+                                && !keys(fixture.log).contains(firstMutationKey))
                     if noSend, let fallback { isolated.select(fallback) }
                 }
-                let target = interrupt ? 2 : ambiguous ? 4 : 3
-                let outcome = await isolated.rewind(fixture.pane, turnUuid: "\(id)-u\(target)", mode: .remove)
+                let target = interrupt || backsOutWithoutCheckpoint ? 2 : ambiguous ? 4 : 3
+                let outcome = await isolated.rewind(fixture.pane, turnUuid: "\(id)-u\(target)", mode: .remove,
+                                                    restoreCode: restoreCode)
                 let allowed = await history.canReadAskTranscript(sessionID: id, path: fixture.path)
                 let activity = acts(fixture.log)
                 r.check("\(name): committed invalidation was observed", checkedFirstMutation)
                 if noSend {
                     r.check("focus loss after prepare sends no Return and cancels that attempt",
                             outcome != .done && !keys(fixture.log).contains("enter") && allowed, "\(outcome) \(activity)")
+                } else if backsOutWithoutCheckpoint {
+                    r.check("an interrupt of a replied turn remains readable after the checkpoint menu backs out",
+                            outcome == .failed("no code checkpoint") && activity == ["interrupt", "open", "pick 2", "close"]
+                                && allowed, "\(outcome) \(activity)")
                 } else {
+                    let restoreOutcome: RewindOutcome = restoreCode ? .failed("no code checkpoint") : .done
                     let expected = ambiguous ? outcome != .done && keys(fixture.log).contains("enter")
-                        : outcome == .done && activity.contains("restore conversation \(target)")
+                        : outcome == restoreOutcome && activity.contains("restore conversation \(target)")
                     r.check("\(name): old transcript stays suppressed after the fake processes the key",
                             expected && !allowed && fm.fileExists(atPath: fixture.path)
                                 && (!interrupt || activity.contains("take back 5")), "\(outcome) \(activity)")
@@ -125,16 +138,25 @@ func rewindDigestPrivacyChecks(
                         r.check("\(name): opens a fresh Ask after rewind", false, "\(response)")
                     }
                 }
+                if noSend || backsOutWithoutCheckpoint {
+                    func contextReloaded(_ ask: AskSession) -> Bool {
+                        !ask.isLoadingContext && ask.context?.initialGoal == prompts.first
+                            && ask.context?.recentTools == ["Read: private.swift"]
+                    }
+                    r.check("\(name): pending Asks reload their transcript and captured tools",
+                            await waitFor(4) { contextReloaded(open) && contextReloaded(queued) })
+                }
             } catch {
                 r.check("\(name): prepares the isolated rewind fixture", false, "\(error)")
             }
         }
 
         await checkDigestRewind("digest-checkpoint", spec: ["files": true])
-        await checkDigestRewind("digest-direct", spec: ["direct": true])
+        await checkDigestRewind("digest-direct", spec: ["direct": true], restoreCode: true)
         await checkDigestRewind("digest-interrupt", spec: ["working": "footer", "takeback": true], interrupt: true)
+        await checkDigestRewind("digest-interrupt-no-code", spec: ["working": "spinner"], restoreCode: true)
         await checkDigestRewind("digest-no-send", spec: ["files": true], noSend: true)
-        await checkDigestRewind("digest-ambiguous", spec: ["close_on_pick": true], ambiguous: true)
+        await checkDigestRewind("digest-ambiguous", spec: ["working": "spinner", "close_on_pick": true], ambiguous: true)
         isolated.shutdown()
         await isolated.waitForWorkspaceDigestShutdown()
         await isolated.history.drain()
