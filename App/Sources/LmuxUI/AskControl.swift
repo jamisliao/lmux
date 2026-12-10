@@ -279,7 +279,7 @@ extension LmuxController {
         }
     }
 
-    private func refreshAskWorkspaceDigest(for session: AskSession) {
+    func refreshAskWorkspaceDigest(for session: AskSession) {
         session.digestContextGeneration = UUID()
         let generation = session.digestContextGeneration
         if askContextLoader.publishWarmDigest(for: session, in: askStore) { return }

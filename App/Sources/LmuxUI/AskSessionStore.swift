@@ -193,7 +193,7 @@ public final class AskSession: Identifiable {
     private(set) var contextSource: AskContextSource?
     var legacyContextGeneration = UUID()
     var digestContextGeneration = UUID()
-    var digestExpiresAt: Date?
+    fileprivate var publishedWorkspaceDigest: WorkspaceDigestSnapshot?
     var capturedToolEntries: [ToolCallEntry] = []
 
     public init(
@@ -283,7 +283,7 @@ public final class AskSessionStore {
     private let now: () -> Date
 
     public var onChange: (() -> Void)?
-    var onContextPromotion: ((AskSession) -> Void)?
+    var onContextPromotion: ((AskSession, _ refreshDigest: Bool) -> Void)?
 
     public init(now: @escaping () -> Date = Date.init) {
         self.now = now
@@ -361,7 +361,7 @@ public final class AskSessionStore {
     }
 
     var nextWorkspaceDigestExpiry: Date? {
-        sessionsByID.values.compactMap(\.digestExpiresAt).min()
+        sessionsByID.values.compactMap { $0.publishedWorkspaceDigest?.nextExpiry }.min()
     }
 
     func pendingContextSessions(cwds: Set<String>? = nil) -> [AskSession] {
@@ -419,20 +419,28 @@ public final class AskSessionStore {
         let updated = AskContextBuilder.applyingWorkspaceDigest(
             snapshot, availability: availability, to: session.context ?? AskSessionContext(), now: now()
         )
-        session.digestExpiresAt = updated.workspaceOverview == nil ? nil : snapshot?.nextExpiry
+        session.publishedWorkspaceDigest = updated.workspaceOverview == nil ? nil : snapshot
         if session.context != updated, session.context != nil || !updated.isEmpty {
             session.context = updated
         }
     }
 
     private func expireWorkspaceDigest(for session: AskSession) {
-        guard let expiry = session.digestExpiresAt, expiry <= now() else { return }
+        guard let expiry = session.publishedWorkspaceDigest?.nextExpiry, expiry <= now() else { return }
         clearWorkspaceDigest(for: session)
+    }
+
+    private func discardInvalidWorkspaceDigest(for session: AskSession) -> Bool {
+        guard let snapshot = session.publishedWorkspaceDigest else { return false }
+        let isExpired = snapshot.nextExpiry.map { $0 <= now() } ?? false
+        guard isExpired || !snapshot.hasCurrentSources else { return false }
+        clearWorkspaceDigest(for: session)
+        return true
     }
 
     private func clearWorkspaceDigest(for session: AskSession) {
         session.digestContextGeneration = UUID()
-        session.digestExpiresAt = nil
+        session.publishedWorkspaceDigest = nil
         if var context = session.context {
             context.workspaceOverview = nil
             context.recentDigestChunks = []
@@ -525,13 +533,14 @@ public final class AskSessionStore {
             if queue.isEmpty {
                 paneQueues.removeValue(forKey: session.paneID)
             } else {
+                let next = wasActive ? queue.first.flatMap { sessionsByID[$0] } : nil
+                let refreshDigest = next.map(discardInvalidWorkspaceDigest) ?? false
                 paneQueues[session.paneID] = queue
-                if wasActive, let nextID = queue.first, let next = sessionsByID[nextID] {
-                    expireWorkspaceDigest(for: next)
-                    if next.contextSource?.transcriptPath != nil, let onContextPromotion {
+                if let next, let onContextPromotion {
+                    if next.contextSource?.transcriptPath != nil {
                         clearLegacyTranscript(for: next)
-                        onContextPromotion(next)
                     }
+                    onContextPromotion(next, refreshDigest)
                 }
             }
         }

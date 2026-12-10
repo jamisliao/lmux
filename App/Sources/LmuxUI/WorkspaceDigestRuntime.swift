@@ -15,7 +15,10 @@ extension LmuxController {
     }
 
     func configureAskContextLoader() {
-        askStore.onContextPromotion = { [weak self] session in self?.populateLegacyAskContext(session) }
+        askStore.onContextPromotion = { [weak self] session, refreshDigest in
+            if session.contextSource?.transcriptPath != nil { self?.populateLegacyAskContext(session) }
+            if refreshDigest { self?.refreshAskWorkspaceDigest(for: session) }
+        }
         askContextLoader = AskSessionContextLoader(
             warmSnapshot: { [weak self] key in self?.workspaceDigestRuntime?.warmSnapshot(key) },
             loadSnapshot: { [weak self] key in await self?.workspaceDigestRuntime?.snapshot(forKey: key) },

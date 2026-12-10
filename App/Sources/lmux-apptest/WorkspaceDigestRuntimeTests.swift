@@ -158,8 +158,8 @@ private func runWarmAskDigestAfterSourceMoveCheck(_ report: Report, runtime: Gho
     await withDigestReadFixture(runtime: runtime, digestModel: model) { controller, _, cwd, project in
         let sessionID = UUID().uuidString.lowercased()
         let overview = "The indexed source is still in its original location."
-        _ = try seedDigestReadFixture(history: controller.history, cwd: cwd, project: project,
-                                      overview: overview, sessionID: sessionID)
+        let summary = try seedDigestReadFixture(history: controller.history, cwd: cwd, project: project,
+                                                overview: overview, sessionID: sessionID)
         controller.start(openingDirectories: [cwd.path])
         let warmed = await waitFor(2) {
             controller.history.refreshCount > 0 && controller.warmWorkspaceDigest(for: cwd.path)?.overview == overview
@@ -172,23 +172,47 @@ private func runWarmAskDigestAfterSourceMoveCheck(_ report: Report, runtime: Gho
         controller.history.queue.suspend()
         defer { controller.history.queue.resume() }
         let refreshCount = controller.history.refreshCount
+        let spec: [String: Any] = ["title": "Review progress", "intro": "Review the workspace changes.",
+                                  "questions": [["id": "q", "question": "Continue?", "allowFreeText": true]]]
+        let asks = (0..<2).compactMap { _ -> AskSession? in
+            let response = controller.handleAskCreate(["token": token, "spec": spec])
+            return (response["sessionId"] as? String).flatMap { controller.askStore.session(id: $0) }
+        }
+        guard asks.count == 2, controller.askStore.activeSession(for: pane.id) === asks[0],
+              asks[1].context?.workspaceOverview == overview,
+              asks[1].context?.recentDigestChunks.map(\.summary) == [summary] else {
+            report.check("Moved source Ask fixture preloads a digest for the queued Ask", false)
+            return
+        }
+
         let source = project.appendingPathComponent(sessionID + ".jsonl")
         try FileManager.default.moveItem(at: source, to: source.appendingPathExtension("moved"))
         let warmIsUnavailable = controller.warmWorkspaceDigest(for: cwd.path) == nil
 
         let load = controller.askContextLoader.loadSnapshot
-        var completedColdRead = false
+        var completedColdReads = 0
         controller.askContextLoader.loadSnapshot = { key in
             let snapshot = await load(key)
-            completedColdRead = true
+            completedColdReads += 1
             return snapshot
         }
-        let spec: [String: Any] = ["title": "Review progress", "intro": "Review the workspace changes.",
-                                  "questions": [["id": "q", "question": "Continue?", "allowFreeText": true]]]
+
+        controller.askStore.cancel(sessionID: asks[0].id)
+        let promoted = asks[1]
+        report.check("A promoted Ask clears its moved-source digest before the replacement read",
+                     controller.askStore.activeSession(for: pane.id) === promoted
+                        && promoted.context?.workspaceOverview == nil && promoted.context?.recentDigestChunks.isEmpty == true
+                        && completedColdReads == 0 && controller.history.refreshCount == refreshCount)
+        let promotionReadCompleted = await waitFor(2) { completedColdReads == 1 }
+        report.check("A promoted Ask retries the digest without restoring moved-source content",
+                     promotionReadCompleted && promoted.context?.workspaceOverview == nil
+                        && promoted.context?.recentDigestChunks.isEmpty == true)
+
+        let expectedColdReads = completedColdReads + 1
         let response = controller.handleAskCreate(["token": token, "spec": spec])
         let ask = (response["sessionId"] as? String).flatMap { controller.askStore.session(id: $0) }
         let hiddenAtCreation = ask != nil && ask?.context?.workspaceOverview == nil
-        let readCompleted = await waitFor(2) { completedColdRead }
+        let readCompleted = await waitFor(2) { completedColdReads == expectedColdReads }
         report.check("A new Ask refuses a warm digest from a moved source while History still has the old index",
                      warmIsUnavailable && hiddenAtCreation && readCompleted
                         && ask?.context?.workspaceOverview == nil && ask?.context?.recentDigestChunks.isEmpty != false
