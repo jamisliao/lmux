@@ -1,7 +1,32 @@
+import Foundation
 import Testing
 @testable import LmuxSessions
 
 extension WorkspaceDigestTests {
+    @Test func legacyWorkspaceChangeDoesNotKeepAnUnrelatedPinnedKey() throws {
+        let env = try Env()
+        let firstCwd = env.root.appendingPathComponent("first-workspace")
+        let currentCwd = env.root.appendingPathComponent("current-workspace")
+        let fm = FileManager.default
+        try fm.createDirectory(at: firstCwd, withIntermediateDirectories: true)
+        try fm.createDirectory(at: currentCwd, withIntermediateDirectories: true)
+        let original = fixture(cwd: firstCwd.path)
+        let index = try indexed(env, original)
+        let originalBatch = try #require(try index.pendingDigestBatches(now: now).first)
+        try #require(try index.saveDigestChunk(batch: originalBatch, summary: "Old workspace", now: now))
+
+        let replacement = fixture(cwd: currentCwd.path)
+        try replacement.data.write(to: env.url(original), options: .atomic)
+        let legacy = try SQLiteDB(path: index.databaseURL.path)
+        try legacy.run("UPDATE sessions SET cwd=? WHERE id=?", [currentCwd.path, sid1])
+        try index.refresh()
+
+        let current = try #require(try index.pendingDigestBatches(now: now).first)
+        #expect(current.cwd == canonicalDigestCwd(currentCwd.path))
+        #expect(try index.recentWorkspaceDigest(cwd: firstCwd.path, now: now).chunks.isEmpty)
+        #expect(try !index.saveDigestChunk(batch: originalBatch, summary: "Stale workspace", now: now))
+    }
+
     @Test(arguments: ["hide", "purge", "delete", "missing", "rewrite"])
     func legacyWriterInvalidatesStoredAndInFlightDigests(_ mutation: String) throws {
         let env = try Env()

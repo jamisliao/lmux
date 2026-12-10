@@ -551,6 +551,17 @@ func koreanFixture() -> Fixture {
         _ = fresh
     }
 
+    @Test func fractionalModificationTimeDoesNotTriggerRearchiving() throws {
+        let env = try Env()
+        let source = try env.write(koreanFixture())
+        let timestamp = timespec(tv_sec: 1_700_000_000, tv_nsec: 123_456_789)
+        try #require(utimensat(AT_FDCWD, source.path, [timestamp, timestamp], 0) == 0)
+        let idx = try env.index()
+        try idx.refresh()
+        #expect(try idx.archiveAll() == 1)
+        #expect(try idx.archiveAll() == 0)
+    }
+
     @Test func trashingArchivesFirst() throws {
         let env = try Env()
         try env.write(koreanFixture())

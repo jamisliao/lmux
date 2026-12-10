@@ -80,10 +80,14 @@ final class WorkspaceDigestRuntime {
         started = true
         history.onDidInvalidateDigest = { [weak self] events in self?.invalidate(events) }
         history.onDidRefresh = { [weak self] in
-            guard let self, !self.stopped else { return }
+            guard let self, !self.stopped, let controller = self.controller else { return }
             self.refreshAvailability()
             if let key = self.selectedKey, self.warmSnapshot(key) == nil {
                 self.reloadSelected(key)
+            }
+            if controller.digestAvailability == .available {
+                let uncached = controller.askStore.pendingContextCwds.filter { self.warmSnapshot($0) == nil }
+                if !uncached.isEmpty { controller.refreshAskWorkspaceDigests(cwds: uncached) }
             }
             Task { await self.coordinator.triggerNow() }
         }

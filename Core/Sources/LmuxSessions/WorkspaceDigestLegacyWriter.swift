@@ -4,8 +4,11 @@ extension SessionIndex {
     static func migrateLegacyDigestInvalidation(_ db: SQLiteDB) throws {
         // A current writer sets this marker for its transaction. SQLite serializes writers,
         // so an older connection never observes the marker when it can modify a session.
-        let installed = try db.prepare("SELECT 1 FROM sqlite_master WHERE name='digest_legacy_source_delete'")
-        guard try !installed.step() else { return }
+        let installed = try db.prepare("""
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE name IN ('digest_legacy_source_delete', 'digest_legacy_source_cwd')
+            """)
+        if try installed.step(), installed.int(0) == 2 { return }
         try db.transaction {
             try db.exec("""
                 CREATE TABLE IF NOT EXISTS digest_source_write_guard(id INTEGER PRIMARY KEY CHECK(id=1));
@@ -18,6 +21,10 @@ extension SessionIndex {
                 WHEN NOT EXISTS(SELECT 1 FROM digest_source_write_guard) BEGIN
                     \(legacyDigestInvalidation)
                     INSERT OR IGNORE INTO digest_transcript_tombstones(session_id,path) VALUES(OLD.id,OLD.path);
+                END;
+                CREATE TRIGGER IF NOT EXISTS digest_legacy_source_cwd AFTER UPDATE OF cwd ON sessions
+                WHEN NEW.cwd IS NOT OLD.cwd AND NOT EXISTS(SELECT 1 FROM digest_source_write_guard) BEGIN
+                    UPDATE sessions SET digest_cwd=NULL WHERE id=NEW.id;
                 END;
                 """)
         }
