@@ -385,6 +385,19 @@ public struct PaneAgent: Sendable, Equatable {
         return AgentTransition(from: from, to: state, alert: nil, notify: nil)
     }
 
+    /// Claude is visibly working. Shell mode can start without a hook, and an approved
+    /// tool may only send a hook once it finishes.
+    public mutating func claudeStartedWorking() -> Bool {
+        switch state {
+        case .idle, .done: break
+        case .needsInput(.permission) where blockingAgent == "": break
+        default: return false
+        }
+        state = .running
+        blockingAgent = nil
+        return true
+    }
+
     /// Claude Code's turn was stopped with Esc / Ctrl+C: it sends no hook then, the app sees the
     /// interrupt marker in the transcript instead. Same as Codex's Interrupt: idle, no alert.
     @discardableResult

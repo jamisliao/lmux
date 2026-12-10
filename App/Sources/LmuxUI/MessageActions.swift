@@ -872,6 +872,8 @@ extension LmuxController {
         // Undo like any other Enter.
         if pane.surface?.hasMarkedText() == true, !inputSourceLanguages().contains(where: { $0.hasPrefix("ko") }) { return }
         noteReturn(pane)
+        // Permission answers are checked after userTyped clears the dialog's badge.
+        if !pane.needsInput { checkClaudeWorkingAfterInput(pane) }
         // The prompt leaves the input box and Claude redraws below it: the label goes with
         // the old box and comes back over the new one.
         pane.view.overlay.inputLabel.isHidden = true

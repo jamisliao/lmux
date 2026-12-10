@@ -39,7 +39,7 @@ jobs:
     # release/RELEASING.md), not as repository secrets, so no other workflow or branch can read them.
     environment: release
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       HAS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
@@ -63,6 +63,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-lmux
         with:
+          xcode-path: /Applications/Xcode_27.1.app # ships the macOS 27.0 SDK
           use-cache: 'false'   # release: GhosttyKit from source, never from the shared cache
 
       - name: Bundle lmux.app

@@ -564,6 +564,49 @@ extension LmuxController {
         scheduleSave()
     }
 
+    /// Look briefly after input for work that did not send a start hook. Reads the active
+    /// screen so it still works with Claude's terminal title disabled.
+    func checkClaudeWorkingAfterInput(_ pane: Pane) {
+        guard let session = pane.claudeSessionID, !pane.runsCodex, let pid = pane.claudePID else { return }
+        switch pane.agent.state {
+        case .idle, .done, .needsInput(.permission): break
+        default: return
+        }
+        let check = UUID()
+        let stateChanged = pane.stateChangedAt
+        pane.claudeWorkCheck = check
+        Task { [weak self, weak pane] in
+            for delay in [100, 200, 400] {
+                await sleepMs(delay)
+                guard let self, let pane, pane.claudeWorkCheck == check,
+                      self.pane(id: pane.id) === pane, pane.claudeSessionID == session,
+                      pane.stateChangedAt == stateChanged else { return }
+                let foreground = pane.foregroundPID
+                guard foreground > 0, getpgid(pid) == foreground else { return }
+                guard let screen = pane.surface?.activeText(),
+                      Self.screenWorking(screen.components(separatedBy: "\n")) else { continue }
+                self.claudeStartedWorking(pane)
+                return
+            }
+        }
+    }
+
+    private func claudeStartedWorking(_ pane: Pane) {
+        var agent = pane.agent
+        guard agent.claudeStartedWorking() else { return }
+
+        if pane.agent.state == .done {
+            pane.promptAt = ProcessInfo.processInfo.systemUptime
+            if pane.lastTool != nil { pane.lastTool = nil }
+            if pane.failed { pane.failed = false }
+            scheduleSave()
+        }
+        if pane.alertDetail != nil { pane.alertDetail = nil }
+        noteAgentActivity(pane)
+        pane.agent = agent
+        schedulePaneChrome(pane)
+    }
+
     /// Esc / Ctrl+C in a pane where Claude Code is working. Claude sends no hook when the turn
     /// stops that way; it ends the turn in the transcript with `[Request interrupted by user…]`.
     /// So look there once shortly after the key (and once more if it isn't written yet), reading

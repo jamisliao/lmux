@@ -1,0 +1,1138 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>lmux · Sidebar Workspace & Tab Grouping (Apple Design Mockup)</title>
+  <style>
+    /* ==========================================================================
+       Apple Design System Tokens & Base Theme
+       ========================================================================== */
+    :root {
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro", sans-serif;
+      --font-text: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", sans-serif;
+      --font-mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+      /* Dark Obsidian Theme (lmux macOS Native) */
+      --bg-page: #0D1017;
+      --bg-window: rgba(22, 27, 36, 0.85);
+      --bg-sidebar: rgba(18, 22, 30, 0.75);
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-specular: rgba(255, 255, 255, 0.15);
+      --border-active: rgba(10, 132, 255, 0.4);
+
+      /* Glass & Surface Tokens */
+      --glass-card: rgba(255, 255, 255, 0.04);
+      --glass-card-hover: rgba(255, 255, 255, 0.08);
+      --glass-card-active: rgba(255, 255, 255, 0.12);
+      --glass-blur: blur(28px) saturate(190%);
+
+      /* Text Hierarchy */
+      --text-primary: #F3F5F9;
+      --text-secondary: rgba(243, 245, 249, 0.70);
+      --text-tertiary: rgba(243, 245, 249, 0.42);
+      --text-muted: rgba(243, 245, 249, 0.25);
+
+      /* Accents */
+      --accent-blue: #0A84FF;
+      --accent-blue-subtle: rgba(10, 132, 255, 0.18);
+      --accent-green: #30D158;
+      --accent-green-subtle: rgba(48, 209, 88, 0.16);
+      --accent-amber: #FFD60A;
+      --accent-amber-subtle: rgba(255, 214, 10, 0.16);
+      --accent-purple: #BF5AF2;
+
+      /* Motion */
+      --spring-smooth: cubic-bezier(0.16, 1, 0.3, 1);
+      --spring-bouncy: cubic-bezier(0.34, 1.56, 0.64, 1);
+      --duration-snappy: 180ms;
+      --duration-normal: 260ms;
+    }
+
+    [data-theme="light"] {
+      --bg-page: #ECEFF4;
+      --bg-window: rgba(255, 255, 255, 0.88);
+      --bg-sidebar: rgba(242, 245, 249, 0.82);
+      --border-subtle: rgba(0, 0, 0, 0.08);
+      --border-specular: rgba(255, 255, 255, 0.8);
+      --border-active: rgba(0, 122, 255, 0.5);
+
+      --glass-card: rgba(0, 0, 0, 0.03);
+      --glass-card-hover: rgba(0, 0, 0, 0.06);
+      --glass-card-active: rgba(0, 0, 0, 0.10);
+
+      --text-primary: #1D2330;
+      --text-secondary: rgba(29, 35, 48, 0.72);
+      --text-tertiary: rgba(29, 35, 48, 0.46);
+      --text-muted: rgba(29, 35, 48, 0.28);
+
+      --accent-blue: #007AFF;
+      --accent-blue-subtle: rgba(0, 122, 255, 0.12);
+      --accent-green: #28CD41;
+      --accent-green-subtle: rgba(40, 205, 65, 0.12);
+      --accent-amber: #FF9500;
+      --accent-amber-subtle: rgba(255, 149, 0, 0.12);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-text);
+      background-color: var(--bg-page);
+      color: var(--text-primary);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 36px 20px 80px;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    /* ==========================================================================
+       Header & Segmented Control Switcher
+       ========================================================================== */
+    .header-bar {
+      width: 100%;
+      max-width: 1200px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 32px;
+      text-align: center;
+    }
+
+    .app-title {
+      font-family: var(--font-display);
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .app-badge {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--accent-blue-subtle);
+      color: var(--accent-blue);
+      border: 1px solid var(--border-active);
+    }
+
+    .app-subtitle {
+      font-size: 14px;
+      color: var(--text-secondary);
+      max-width: 600px;
+      line-height: 1.45;
+    }
+
+    /* Apple-style Segmented Control */
+    .segmented-control {
+      display: inline-flex;
+      background: var(--glass-card);
+      backdrop-filter: var(--glass-blur);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+    }
+
+    .segment-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-text);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 18px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all var(--duration-snappy) var(--spring-smooth);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .segment-btn:hover {
+      color: var(--text-primary);
+    }
+
+    .segment-btn.active {
+      background: rgba(255, 255, 255, 0.12);
+      color: var(--text-primary);
+      font-weight: 600;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 1px 0 var(--border-specular);
+    }
+
+    [data-theme="light"] .segment-btn.active {
+      background: #FFFFFF;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), 0 0 1px rgba(0, 0, 0, 0.15);
+    }
+
+    .theme-toggle-btn {
+      position: absolute;
+      top: 24px;
+      right: 24px;
+      padding: 8px 14px;
+      font-size: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: var(--glass-card);
+      color: var(--text-secondary);
+      cursor: pointer;
+      backdrop-filter: var(--glass-blur);
+    }
+
+    /* ==========================================================================
+       Container Layout (Side-by-side or Single View)
+       ========================================================================== */
+    .mockup-grid {
+      width: 100%;
+      max-width: 1240px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+      transition: all var(--duration-normal) var(--spring-smooth);
+    }
+
+    .mockup-grid.single-view {
+      grid-template-columns: 1fr;
+      max-width: 480px;
+    }
+
+    .mockup-card {
+      background: var(--bg-window);
+      backdrop-filter: var(--glass-blur);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35), inset 0 1px 0 var(--border-specular);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .mockup-card-header {
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .scheme-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent-blue);
+    }
+
+    .scheme-title {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .scheme-desc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+      margin-top: 2px;
+    }
+
+    /* Window Header / Traffic Lights */
+    .window-header {
+      padding: 12px 16px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .traffic-lights {
+      display: flex;
+      gap: 6px;
+    }
+
+    .light {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+    .light.close { background: #FF5F56; }
+    .light.min { background: #FFBD2E; }
+    .light.max { background: #27C93F; }
+
+    .window-title {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-tertiary);
+      margin-left: 6px;
+    }
+
+    /* Sidebar Simulated Body */
+    .sidebar-container {
+      background: var(--bg-sidebar);
+      padding: 10px 8px 18px;
+      min-height: 480px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* ==========================================================================
+       Shared Workspace Row Styling (Apple Fluid Standard)
+       ========================================================================== */
+    .ws-row {
+      display: flex;
+      flex-direction: column;
+      border-radius: 8px;
+      position: relative;
+      transition: background var(--duration-snappy) ease-out, transform var(--duration-snappy) var(--spring-smooth);
+      user-select: none;
+    }
+
+    .ws-row-header {
+      display: flex;
+      align-items: center;
+      padding: 7px 8px;
+      min-height: 34px;
+      border-radius: 8px;
+      cursor: pointer;
+      gap: 6px;
+      transition: background var(--duration-snappy) ease;
+    }
+
+    .ws-row-header:hover {
+      background: var(--glass-card-hover);
+    }
+
+    .ws-row-header:active {
+      transform: scale(0.985);
+    }
+
+    .ws-row.selected > .ws-row-header {
+      background: rgba(255, 255, 255, 0.08);
+      box-shadow: inset 0 0 0 1px var(--border-specular);
+    }
+
+    [data-theme="light"] .ws-row.selected > .ws-row-header {
+      background: rgba(0, 122, 255, 0.12);
+      box-shadow: inset 0 0 0 1px var(--border-active);
+    }
+
+    /* Disclosure Chevron Button (Approach 1 & 3) */
+    .chevron-btn {
+      width: 18px;
+      height: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 4px;
+      border: none;
+      background: transparent;
+      color: var(--text-tertiary);
+      cursor: pointer;
+      transition: transform var(--duration-normal) var(--spring-smooth), color var(--duration-snappy) ease;
+    }
+
+    .chevron-btn:hover {
+      color: var(--text-primary);
+      background: var(--glass-card);
+    }
+
+    .chevron-btn svg {
+      width: 11px;
+      height: 11px;
+      transition: transform var(--duration-normal) var(--spring-smooth);
+    }
+
+    .chevron-btn.open svg {
+      transform: rotate(90deg);
+    }
+
+    .chevron-placeholder {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+    }
+
+    /* Accent Squircle Chip */
+    .accent-chip {
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+    .accent-chip.blue { background: #0A84FF; box-shadow: 0 0 8px rgba(10, 132, 255, 0.5); }
+    .accent-chip.purple { background: #BF5AF2; box-shadow: 0 0 8px rgba(191, 90, 242, 0.5); }
+    .accent-chip.teal { background: #64D2FF; box-shadow: 0 0 8px rgba(100, 210, 255, 0.5); }
+    .accent-chip.amber { background: #FFD60A; box-shadow: 0 0 8px rgba(255, 214, 10, 0.5); }
+
+    /* Title & Meta */
+    .ws-info {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .ws-title {
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      letter-spacing: -0.01em;
+    }
+
+    .ws-meta {
+      font-size: 11px;
+      color: var(--text-tertiary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Status Indicator Badge / Spinner */
+    .agent-status {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
+
+    .spinner {
+      width: 12px;
+      height: 12px;
+      border: 1.5px solid var(--text-tertiary);
+      border-top-color: var(--accent-blue);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      100% { transform: rotate(360deg); }
+    }
+
+    .check-icon {
+      color: var(--accent-green);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .badge-input {
+      background: var(--accent-amber);
+      color: #000;
+      font-size: 9px;
+      font-weight: 700;
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+
+    /* ==========================================================================
+       Approach 1 Specific: Accordion Tree Children
+       ========================================================================== */
+    .tree-children {
+      display: grid;
+      grid-template-rows: 0fr;
+      transition: grid-template-rows var(--duration-normal) var(--spring-smooth);
+      position: relative;
+      margin-left: 17px;
+      padding-left: 9px;
+      border-left: 1px solid var(--border-subtle);
+    }
+
+    .tree-children.expanded {
+      grid-template-rows: 1fr;
+    }
+
+    .tree-children-inner {
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-top: 3px;
+      padding-bottom: 5px;
+    }
+
+    .tab-child-row {
+      display: flex;
+      align-items: center;
+      padding: 5px 8px;
+      border-radius: 6px;
+      gap: 7px;
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--text-secondary);
+      transition: all var(--duration-snappy) ease;
+      position: relative;
+    }
+
+    .tab-child-row:hover {
+      background: var(--glass-card-hover);
+      color: var(--text-primary);
+    }
+
+    .tab-child-row:active {
+      transform: scale(0.98);
+    }
+
+    .tab-child-row.focused {
+      background: var(--accent-blue-subtle);
+      color: var(--accent-blue);
+      font-weight: 600;
+    }
+
+    .tab-type-icon {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      opacity: 0.8;
+      width: 14px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .tab-child-name {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 12px;
+    }
+
+    .tab-close-btn {
+      opacity: 0;
+      width: 14px;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      border: none;
+      background: rgba(255, 255, 255, 0.12);
+      color: var(--text-tertiary);
+      font-size: 9px;
+      cursor: pointer;
+      transition: opacity var(--duration-snappy) ease, background var(--duration-snappy) ease;
+    }
+
+    .tab-child-row:hover .tab-close-btn {
+      opacity: 1;
+    }
+
+    .tab-close-btn:hover {
+      background: rgba(255, 255, 255, 0.24);
+      color: var(--text-primary);
+    }
+
+    /* ==========================================================================
+       Approach 2 Specific: Inline Tab Pills / Chips
+       ========================================================================== */
+    .pills-container {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 3px 8px 6px 24px;
+    }
+
+    .tab-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--glass-card);
+      border: 1px solid var(--border-subtle);
+      padding: 2.5px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all var(--duration-snappy) var(--spring-smooth);
+    }
+
+    .tab-pill:hover {
+      background: var(--glass-card-hover);
+      color: var(--text-primary);
+      border-color: var(--border-specular);
+    }
+
+    .tab-pill.focused {
+      background: var(--accent-blue-subtle);
+      border-color: var(--border-active);
+      color: var(--accent-blue);
+      font-weight: 600;
+      box-shadow: 0 0 10px rgba(10, 132, 255, 0.2);
+    }
+
+    .tab-pill-icon {
+      font-size: 10px;
+      font-family: var(--font-mono);
+    }
+
+    /* ==========================================================================
+       Approach 3 Specific: Focus-Only Accordion Drawer
+       ========================================================================== */
+    .drawer-card {
+      border: 1px solid transparent;
+      border-radius: 10px;
+      transition: all var(--duration-normal) var(--spring-smooth);
+    }
+
+    .drawer-card.active-drawer {
+      background: var(--glass-card);
+      border-color: var(--border-subtle);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18), inset 0 1px 0 var(--border-specular);
+    }
+
+    .drawer-content {
+      display: grid;
+      grid-template-rows: 0fr;
+      transition: grid-template-rows var(--duration-normal) var(--spring-smooth);
+    }
+
+    .drawer-card.active-drawer .drawer-content {
+      grid-template-rows: 1fr;
+    }
+
+    .drawer-content-inner {
+      overflow: hidden;
+      padding: 4px 8px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .drawer-tab-item {
+      display: flex;
+      align-items: center;
+      padding: 6px 10px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.04);
+      font-size: 12px;
+      gap: 8px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all var(--duration-snappy) ease;
+    }
+
+    .drawer-tab-item:hover {
+      background: var(--glass-card-hover);
+      color: var(--text-primary);
+    }
+
+    .drawer-tab-item.focused {
+      background: var(--accent-blue-subtle);
+      border-color: var(--border-active);
+      color: var(--accent-blue);
+      font-weight: 600;
+    }
+
+    /* Bottom Evaluation Note */
+    .comparison-summary {
+      width: 100%;
+      max-width: 1240px;
+      margin-top: 36px;
+      background: var(--bg-window);
+      backdrop-filter: var(--glass-blur);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 24px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+
+    .summary-col h4 {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .summary-col p {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    .highlight-tag {
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.08);
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Theme Toggle -->
+  <button class="theme-toggle-btn" onclick="toggleTheme()">切換 深色 / 淺色模式</button>
+
+  <div class="header-bar">
+    <div class="app-title">
+      <span>lmux · Apple Design 側邊欄 Tab 群組視覺方案</span>
+      <span class="app-badge">UI Spec Mockup</span>
+    </div>
+    <p class="app-subtitle">
+      針對「在左側 Sidebar 根據 Tab 做出分組效果」的三種不同互動架構設計。您可以直接點擊下方的箭頭、分頁或切換視圖來感受操作手感。
+    </p>
+
+    <!-- View Switcher -->
+    <div class="segmented-control">
+      <button class="segment-btn active" onclick="switchView('grid')">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3A1.5 1.5 0 0 1 7 2.5v3A1.5 1.5 0 0 1 5.5 7h-3A1.5 1.5 0 0 1 1 5.5v-3zm8 0A1.5 1.5 0 0 1 10.5 1h3A1.5 1.5 0 0 1 15 2.5v3A1.5 1.5 0 0 1 13.5 7h-3A1.5 1.5 0 0 1 9 5.5v-3zm-8 8A1.5 1.5 0 0 1 2.5 9h3A1.5 1.5 0 0 1 7 10.5v3A1.5 1.5 0 0 1 5.5 15h-3A1.5 1.5 0 0 1 1 13.5v-3zm8 0A1.5 1.5 0 0 1 10.5 9h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 13.5v-3z"/></svg>
+        三方案並排對比
+      </button>
+      <button class="segment-btn" onclick="switchView('1')">方案 1：折疊樹狀</button>
+      <button class="segment-btn" onclick="switchView('2')">方案 2：行內膠囊</button>
+      <button class="segment-btn" onclick="switchView('3')">方案 3：聚焦抽屜</button>
+    </div>
+  </div>
+
+  <!-- Mockup Grid Container -->
+  <div class="mockup-grid" id="mockupGrid">
+
+    <!-- ====================================================================
+         SCHEME 1: Accordion Disclosure Tree (漸進式折疊樹狀)
+         ==================================================================== -->
+    <div class="mockup-card" id="card-1">
+      <div class="mockup-card-header">
+        <span class="scheme-badge">方案 1 · 推薦 ★★★</span>
+        <h3 class="scheme-title">折疊樹狀分頁 (Tree Disclosure)</h3>
+        <p class="scheme-desc">多分頁時出現微型旋轉箭頭。展開後以子項目縮排獨立顯示每個 Tab 的圖示、檔名與專屬 Agent 狀態。</p>
+      </div>
+
+      <div class="window-header">
+        <div class="traffic-lights">
+          <div class="light close"></div>
+          <div class="light min"></div>
+          <div class="light max"></div>
+        </div>
+        <span class="window-title">lmux — Sidebar (Tree)</span>
+      </div>
+
+      <div class="sidebar-container">
+
+        <!-- Workspace 1 (Expanded with 3 tabs) -->
+        <div class="ws-row selected" id="s1-ws1">
+          <div class="ws-row-header" onclick="selectWS('s1', 'ws1')">
+            <button class="chevron-btn open" onclick="toggleTree(event, 's1-ws1')" title="展開/收合 Tabs">
+              <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2l4 3-4 3"/></svg>
+            </button>
+            <div class="accent-chip blue"></div>
+            <div class="ws-info">
+              <span class="ws-title">jkopay-gitops</span>
+              <span class="ws-meta">cronworkflow-dual-schedule · gitops</span>
+            </div>
+            <div class="agent-status">
+              <div class="spinner" title="有分頁正在執行任務"></div>
+            </div>
+          </div>
+
+          <!-- Tree Children -->
+          <div class="tree-children expanded" id="s1-ws1-children">
+            <div class="tree-children-inner">
+              <div class="tab-child-row focused" onclick="selectTab(event, this)">
+                <span class="tab-type-icon">&gt;_</span>
+                <span class="tab-child-name">claude: scrape-job</span>
+                <div class="agent-status"><div class="spinner"></div></div>
+                <button class="tab-close-btn" title="關閉 Tab">✕</button>
+              </div>
+              <div class="tab-child-row" onclick="selectTab(event, this)">
+                <span class="tab-type-icon">&gt;_</span>
+                <span class="tab-child-name">zsh: kubectl logs</span>
+                <div class="agent-status"><span class="check-icon">✓</span></div>
+                <button class="tab-close-btn" title="關閉 Tab">✕</button>
+              </div>
+              <div class="tab-child-row" onclick="selectTab(event, this)">
+                <span class="tab-type-icon">📄</span>
+                <span class="tab-child-name">patch.yaml</span>
+                <span class="highlight-tag" style="font-size: 9.5px; opacity: 0.7;">預覽</span>
+                <button class="tab-close-btn" title="關閉 Tab">✕</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Workspace 2 (Collapsed, 2 tabs) -->
+        <div class="ws-row" id="s1-ws2">
+          <div class="ws-row-header" onclick="selectWS('s1', 'ws2')">
+            <button class="chevron-btn" onclick="toggleTree(event, 's1-ws2')" title="展開/收合 Tabs">
+              <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2l4 3-4 3"/></svg>
+            </button>
+            <div class="accent-chip purple"></div>
+            <div class="ws-info">
+              <span class="ws-title">backend-auth</span>
+              <span class="ws-meta">feature/oauth-v2 · auth-srv</span>
+            </div>
+            <div class="agent-status">
+              <span class="badge-input" title="待確認授權">待輸入</span>
+            </div>
+          </div>
+
+          <div class="tree-children" id="s1-ws2-children">
+            <div class="tree-children-inner">
+              <div class="tab-child-row" onclick="selectTab(event, this)">
+                <span class="tab-type-icon">&gt;_</span>
+                <span class="tab-child-name">codex: auth-review</span>
+                <div class="agent-status"><span class="badge-input">1</span></div>
+                <button class="tab-close-btn">✕</button>
+              </div>
+              <div class="tab-child-row" onclick="selectTab(event, this)">
+                <span class="tab-type-icon">&gt;_</span>
+                <span class="tab-child-name">go test ./...</span>
+                <button class="tab-close-btn">✕</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Workspace 3 (Single Tab: Chevron hidden cleanly) -->
+        <div class="ws-row" id="s1-ws3">
+          <div class="ws-row-header" onclick="selectWS('s1', 'ws3')">
+            <div class="chevron-placeholder"></div>
+            <div class="accent-chip teal"></div>
+            <div class="ws-info">
+              <span class="ws-title">docs-site</span>
+              <span class="ws-meta">main · documentation</span>
+            </div>
+            <div class="agent-status">
+              <span class="check-icon">✓</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+
+    <!-- ====================================================================
+         SCHEME 2: Inline Tab Chips / Pills (行內膠囊標籤)
+         ==================================================================== -->
+    <div class="mockup-card" id="card-2">
+      <div class="mockup-card-header">
+        <span class="scheme-badge">方案 2</span>
+        <h3 class="scheme-title">行內標籤膠囊 (Inline Pills)</h3>
+        <p class="scheme-desc">不展開縱向列表，在 Workspace 列下方水平排列緊湊的標籤膠囊。垂直空間最為節省。</p>
+      </div>
+
+      <div class="window-header">
+        <div class="traffic-lights">
+          <div class="light close"></div>
+          <div class="light min"></div>
+          <div class="light max"></div>
+        </div>
+        <span class="window-title">lmux — Sidebar (Pills)</span>
+      </div>
+
+      <div class="sidebar-container">
+
+        <!-- Workspace 1 -->
+        <div class="ws-row selected" id="s2-ws1">
+          <div class="ws-row-header" onclick="selectWS('s2', 'ws1')">
+            <div class="accent-chip blue"></div>
+            <div class="ws-info">
+              <span class="ws-title">jkopay-gitops</span>
+              <span class="ws-meta">cronworkflow-dual-schedule</span>
+            </div>
+            <div class="agent-status">
+              <div class="spinner"></div>
+            </div>
+          </div>
+
+          <!-- Horizontal Pills -->
+          <div class="pills-container">
+            <div class="tab-pill focused" onclick="selectPill(this)">
+              <span class="tab-pill-icon">&gt;_</span>
+              <span>claude</span>
+            </div>
+            <div class="tab-pill" onclick="selectPill(this)">
+              <span class="tab-pill-icon">&gt;_</span>
+              <span>k8s-logs</span>
+            </div>
+            <div class="tab-pill" onclick="selectPill(this)">
+              <span class="tab-pill-icon">📄</span>
+              <span>patch.yaml</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Workspace 2 -->
+        <div class="ws-row" id="s2-ws2">
+          <div class="ws-row-header" onclick="selectWS('s2', 'ws2')">
+            <div class="accent-chip purple"></div>
+            <div class="ws-info">
+              <span class="ws-title">backend-auth</span>
+              <span class="ws-meta">feature/oauth-v2</span>
+            </div>
+            <div class="agent-status">
+              <span class="badge-input">待輸入</span>
+            </div>
+          </div>
+
+          <div class="pills-container">
+            <div class="tab-pill" onclick="selectPill(this)">
+              <span class="tab-pill-icon">&gt;_</span>
+              <span>codex</span>
+            </div>
+            <div class="tab-pill" onclick="selectPill(this)">
+              <span class="tab-pill-icon">&gt;_</span>
+              <span>go test</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Workspace 3 -->
+        <div class="ws-row" id="s2-ws3">
+          <div class="ws-row-header" onclick="selectWS('s2', 'ws3')">
+            <div class="accent-chip teal"></div>
+            <div class="ws-info">
+              <span class="ws-title">docs-site</span>
+              <span class="ws-meta">main</span>
+            </div>
+            <div class="agent-status">
+              <span class="check-icon">✓</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+
+    <!-- ====================================================================
+         SCHEME 3: Focus-Only Drawer (聚焦展開抽屜)
+         ==================================================================== -->
+    <div class="mockup-card" id="card-3">
+      <div class="mockup-card-header">
+        <span class="scheme-badge">方案 3</span>
+        <h3 class="scheme-title">聚焦抽屜 (Focus Drawer)</h3>
+        <p class="scheme-desc">平時全部收合。切換選取至哪個 Workspace 時，該列自動轉化為玻璃卡片抽屜並滑出其 Tab 列表。</p>
+      </div>
+
+      <div class="window-header">
+        <div class="traffic-lights">
+          <div class="light close"></div>
+          <div class="light min"></div>
+          <div class="light max"></div>
+        </div>
+        <span class="window-title">lmux — Sidebar (Drawer)</span>
+      </div>
+
+      <div class="sidebar-container">
+
+        <!-- Workspace 1 (Selected & Active Drawer) -->
+        <div class="drawer-card active-drawer" id="s3-ws1">
+          <div class="ws-row-header" onclick="switchDrawer('s3-ws1')">
+            <div class="accent-chip blue"></div>
+            <div class="ws-info">
+              <span class="ws-title">jkopay-gitops</span>
+              <span class="ws-meta">cronworkflow-dual-schedule</span>
+            </div>
+            <div class="agent-status">
+              <div class="spinner"></div>
+            </div>
+          </div>
+
+          <div class="drawer-content">
+            <div class="drawer-content-inner">
+              <div class="drawer-tab-item focused" onclick="selectDrawerTab(this)">
+                <span>&gt;_</span>
+                <span style="flex:1;">1. claude: scrape-job</span>
+                <div class="spinner" style="width:10px;height:10px;"></div>
+              </div>
+              <div class="drawer-tab-item" onclick="selectDrawerTab(this)">
+                <span>&gt;_</span>
+                <span style="flex:1;">2. zsh: kubectl logs</span>
+                <span class="check-icon">✓</span>
+              </div>
+              <div class="drawer-tab-item" onclick="selectDrawerTab(this)">
+                <span>📄</span>
+                <span style="flex:1;">3. preview: patch.yaml</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Workspace 2 (Inactive) -->
+        <div class="drawer-card" id="s3-ws2">
+          <div class="ws-row-header" onclick="switchDrawer('s3-ws2')">
+            <div class="accent-chip purple"></div>
+            <div class="ws-info">
+              <span class="ws-title">backend-auth</span>
+              <span class="ws-meta">feature/oauth-v2</span>
+            </div>
+            <div class="agent-status">
+              <span class="badge-input">待輸入</span>
+            </div>
+          </div>
+
+          <div class="drawer-content">
+            <div class="drawer-content-inner">
+              <div class="drawer-tab-item" onclick="selectDrawerTab(this)">
+                <span>&gt;_</span>
+                <span style="flex:1;">1. codex: review</span>
+              </div>
+              <div class="drawer-tab-item" onclick="selectDrawerTab(this)">
+                <span>&gt;_</span>
+                <span style="flex:1;">2. go test</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Workspace 3 (Inactive) -->
+        <div class="drawer-card" id="s3-ws3">
+          <div class="ws-row-header" onclick="switchDrawer('s3-ws3')">
+            <div class="accent-chip teal"></div>
+            <div class="ws-info">
+              <span class="ws-title">docs-site</span>
+              <span class="ws-meta">main</span>
+            </div>
+            <div class="agent-status">
+              <span class="check-icon">✓</span>
+            </div>
+          </div>
+
+          <div class="drawer-content">
+            <div class="drawer-content-inner">
+              <div class="drawer-tab-item focused" onclick="selectDrawerTab(this)">
+                <span>&gt;_</span>
+                <span style="flex:1;">1. mkdocs serve</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Bottom Evaluation Table -->
+  <div class="comparison-summary">
+    <div class="summary-col">
+      <h4>方案 1 · 折疊樹狀 (Apple 推薦)</h4>
+      <p>
+        <strong>優點：</strong>遵循 macOS 經典階層設計（Finder / Xcode）。箭頭可手動收放，既能一覽多個 Workspace 底下的工作項目，單一 Tab 的專案又保持清爽。
+        <br><strong>互動亮點：</strong>展開時採用自然彈簧曲線（Spring），子分頁擁有自己的狀態燈號與懸停關閉按鈕。
+      </p>
+    </div>
+    <div class="summary-col">
+      <h4>方案 2 · 行內標籤膠囊</h4>
+      <p>
+        <strong>優點：</strong>不增加縱向層級，高度最受控，直接以橫向 Pill 標籤列出 Tab。
+        <br><strong>缺點：</strong>Sidebar 寬度（約 190~220pt）有限，分頁標題稍長就會被截斷，只適合分頁數少且名稱極簡短的場景。
+      </p>
+    </div>
+    <div class="summary-col">
+      <h4>方案 3 · 聚焦抽屜</h4>
+      <p>
+        <strong>優點：</strong>聚焦感強烈，永遠只突顯當前操作的 Workspace，整體高度不會被多個展開的項目佔滿。
+        <br><strong>缺點：</strong>切換 Workspace 時版面會有顯著的推擠與位移動畫，且無法同時檢視多個專案的 Tab 分佈。
+      </p>
+    </div>
+  </div>
+
+  <script>
+    // Theme toggle
+    function toggleTheme() {
+      const current = document.documentElement.getAttribute('data-theme');
+      const next = current === 'light' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', next);
+    }
+
+    // View switcher (all vs single)
+    function switchView(mode) {
+      const grid = document.getElementById('mockupGrid');
+      const buttons = document.querySelectorAll('.segment-btn');
+      buttons.forEach(b => b.classList.remove('active'));
+
+      if (mode === 'grid') {
+        grid.classList.remove('single-view');
+        document.querySelectorAll('.mockup-card').forEach(c => c.style.display = 'flex');
+        buttons[0].classList.add('active');
+      } else {
+        grid.classList.add('single-view');
+        document.querySelectorAll('.mockup-card').forEach((c, idx) => {
+          c.style.display = (idx + 1).toString() === mode ? 'flex' : 'none';
+        });
+        const targetBtn = Array.from(buttons).find(b => b.textContent.includes(mode));
+        if (targetBtn) targetBtn.classList.add('active');
+      }
+    }
+
+    // Approach 1: Tree toggle
+    function toggleTree(event, rowId) {
+      event.stopPropagation();
+      const row = document.getElementById(rowId);
+      const chevron = row.querySelector('.chevron-btn');
+      const children = row.querySelector('.tree-children');
+
+      chevron.classList.toggle('open');
+      children.classList.toggle('expanded');
+    }
+
+    // Select Workspace Row
+    function selectWS(scheme, wsId) {
+      const container = document.getElementById(scheme + '-' + wsId).closest('.sidebar-container');
+      container.querySelectorAll('.ws-row').forEach(r => r.classList.remove('selected'));
+      document.getElementById(scheme + '-' + wsId).classList.add('selected');
+    }
+
+    // Approach 1: Select child tab
+    function selectTab(event, el) {
+      event.stopPropagation();
+      const parent = el.closest('.sidebar-container');
+      parent.querySelectorAll('.tab-child-row').forEach(r => r.classList.remove('focused'));
+      el.classList.add('focused');
+
+      // Also ensure parent row is selected
+      const wsRow = el.closest('.ws-row');
+      parent.querySelectorAll('.ws-row').forEach(r => r.classList.remove('selected'));
+      wsRow.classList.add('selected');
+    }
+
+    // Approach 2: Select pill
+    function selectPill(el) {
+      const parent = el.closest('.sidebar-container');
+      parent.querySelectorAll('.tab-pill').forEach(p => p.classList.remove('focused'));
+      el.classList.add('focused');
+
+      const wsRow = el.closest('.ws-row');
+      parent.querySelectorAll('.ws-row').forEach(r => r.classList.remove('selected'));
+      wsRow.classList.add('selected');
+    }
+
+    // Approach 3: Switch active drawer
+    function switchDrawer(cardId) {
+      const container = document.getElementById(cardId).closest('.sidebar-container');
+      container.querySelectorAll('.drawer-card').forEach(c => c.classList.remove('active-drawer'));
+      document.getElementById(cardId).classList.add('active-drawer');
+    }
+
+    function selectDrawerTab(el) {
+      const container = el.closest('.sidebar-container');
+      container.querySelectorAll('.drawer-tab-item').forEach(i => i.classList.remove('focused'));
+      el.classList.add('focused');
+    }
+  </script>
+</body>
+</html>

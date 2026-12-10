@@ -81,7 +81,11 @@ commands = [{"type": "command", "command": personal}]
 if mode == "--session-hooks":
     commands.append({"type": "command", "command": legacy})
 with open(path, "w") as out:
-    json.dump({"hooks": {"SessionStart": [{"hooks": commands}]}}, out)
+    settings = {"hooks": {"SessionStart": [{"hooks": commands}]}}
+    if mode == "--running":
+        settings["permissions"] = {"ask": ["Bash(sleep 4)"]}
+        settings["env"] = {"CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}
+    json.dump(settings, out)
 PY
 env HOME="$T/home" ZDOTDIR="$T/home" SHELL=/bin/zsh LMUX_STATE_DIR="$T/state" \
   "$T/bin/lmux-hook" install --settings "$CFG/settings.json" >/dev/null

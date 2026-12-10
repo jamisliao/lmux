@@ -201,7 +201,7 @@ public final class HistoryModel: WorkspaceDigestPersistence {
                     // A big (first) index frees a lot; hand it back to the system right away.
                     if stats.reindexed > 20 { malloc_zone_pressure_relief(nil, 0) }
                 }
-                all = try index.sessions()
+                all = try index.sessions(previewFirstPrompt: true)
             } catch {
                 err = "\(error)"
             }
@@ -411,7 +411,7 @@ public final class HistoryModel: WorkspaceDigestPersistence {
     private func runSearch(_ q: String, completion: (@MainActor () -> Void)? = nil) {
         let box = box
         queue.async { [weak self] in
-            let found = (try? box.index?.search(q, limit: 300)) ?? []
+            let found = (try? box.index?.search(q, limit: 300, previewFirstPrompt: true)) ?? []
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }

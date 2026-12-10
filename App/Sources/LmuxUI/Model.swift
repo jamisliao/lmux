@@ -314,6 +314,7 @@ public final class Pane: Identifiable {
     /// working spinner), an accepted OSC 7501 report (`noteAgentActivity`), or its screen changed
     /// since the last look (`updateAttention`).
     @ObservationIgnored var lastActivityAt = Date()
+    @ObservationIgnored var claudeWorkCheck: UUID?
     /// That last look at the screen: its `activeTextHash` and when.
     @ObservationIgnored var screenHash: Int?
     @ObservationIgnored var screenSampledAt = Date.distantPast

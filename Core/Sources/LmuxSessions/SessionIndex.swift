@@ -221,10 +221,13 @@ public final class SessionIndex {
 
     // MARK: - Listing
 
-    static let recordColumns = """
-    id, project_dir, path, cwd, custom_title, ai_title, summary, first_prompt, created, updated,
-    turn_count, file_size, git_branch, missing, hidden, archived_at, agent
-    """
+    static func recordColumns(previewFirstPrompt: Bool = false) -> String {
+        let firstPrompt = previewFirstPrompt ? "substr(s.first_prompt, 1, 200)" : "s.first_prompt"
+        return """
+        s.id, s.project_dir, s.path, s.cwd, s.custom_title, s.ai_title, s.summary, \(firstPrompt), s.created, s.updated,
+        s.turn_count, s.file_size, s.git_branch, s.missing, s.hidden, s.archived_at, s.agent
+        """
+    }
 
     static func record(_ s: Statement, offset o: Int32 = 0) -> SessionRecord {
         SessionRecord(
@@ -249,15 +252,17 @@ public final class SessionIndex {
     }
 
     /// All sessions, most recently updated first, from every project directory.
-    public func sessions(includeHidden: Bool = false) throws -> [SessionRecord] {
-        let s = try db.prepare("SELECT \(Self.recordColumns) FROM sessions \(includeHidden ? "" : "WHERE hidden=0") ORDER BY updated DESC")
+    /// History uses previews so full prompts never enter the retained list.
+    public func sessions(includeHidden: Bool = false, previewFirstPrompt: Bool = false) throws -> [SessionRecord] {
+        let columns = Self.recordColumns(previewFirstPrompt: previewFirstPrompt)
+        let s = try db.prepare("SELECT \(columns) FROM sessions s \(includeHidden ? "" : "WHERE s.hidden=0") ORDER BY s.updated DESC")
         var out: [SessionRecord] = []
         while try s.step() { out.append(Self.record(s)) }
         return out
     }
 
     public func session(_ id: String) throws -> SessionRecord? {
-        let s = try db.prepare("SELECT \(Self.recordColumns) FROM sessions WHERE id=?")
+        let s = try db.prepare("SELECT \(Self.recordColumns()) FROM sessions s WHERE s.id=?")
         try s.bind([id])
         return try s.step() ? Self.record(s) : nil
     }
@@ -739,7 +744,8 @@ public final class SessionIndex {
     /// case-insensitive substring match, so Korean partial words work ("세션" finds
     /// "세션을"). Terms of 3+ characters use the FTS5 trigram index; shorter terms
     /// (common for Korean, e.g. 2-syllable words) fall back to LIKE on the same table.
-    public func search(_ query: String, limit: Int = 50, includeHidden: Bool = false) throws -> [SearchHit] {
+    public func search(_ query: String, limit: Int = 50, includeHidden: Bool = false,
+                       previewFirstPrompt: Bool = false) throws -> [SearchHit] {
         let terms = Self.norm(query).split(whereSeparator: \.isWhitespace).map(String.init)
         guard !terms.isEmpty else { return [] }
         let long = terms.filter { $0.count >= 3 }
@@ -759,8 +765,9 @@ public final class SessionIndex {
         }
         if !includeHidden { conds.append("s.hidden=0") }
         binds.append(limit)
+        let columns = Self.recordColumns(previewFirstPrompt: previewFirstPrompt)
         let sql = """
-            SELECT f.prompt, f.reply, f.turn, f.turn_uuid, f.ts, \(Self.recordColumns.split(separator: ",").map { "s." + $0.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: ", "))
+            SELECT f.prompt, f.reply, f.turn, f.turn_uuid, f.ts, \(columns)
             FROM turns_fts f JOIN sessions s ON s.id = f.session_id
             WHERE \(conds.joined(separator: " AND "))
             ORDER BY s.updated DESC, f.turn ASC LIMIT ?
