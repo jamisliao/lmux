@@ -391,6 +391,9 @@ public struct InspectorContainerView: View {
                             controller.focusCurrent()
                         }
                     )
+                    .task(id: session.id) {
+                        controller?.reloadStaleAskDigest(for: session)
+                    }
                     .id(session.id)
                 }
             }

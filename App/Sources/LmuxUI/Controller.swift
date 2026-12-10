@@ -1043,6 +1043,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
     }
 
     public func toggleInspector() {
+        if !model.inspectorVisible { reloadStaleInspectorDigest() }
         model.inspectorVisible.toggle()
         pendingInspectorTerminalFocus = nil
         if !model.inspectorVisible { model.selected?.inspectorTerminal?.setOcclusion(visible: false) }
@@ -1105,6 +1106,7 @@ public final class LmuxController: NSObject, NSWindowDelegate {
             model.inspectorAutoOpenedByAsk = false
         }
         model.inspectorTab = tab
+        reloadStaleInspectorDigest()
         if !model.inspectorVisible {
             model.inspectorVisible = true
         }

@@ -42,6 +42,24 @@ extension LmuxController {
     }
 
     public var hasWorkspaceDigestRuntime: Bool { workspaceDigestRuntime != nil }
+
+    func reloadStaleInspectorDigest() {
+        switch model.inspectorTab {
+        case .digest:
+            workspaceDigestRuntime?.reloadStaleSelection()
+        case .ask:
+            guard let paneID = model.selected?.focusedPane?.id,
+                  let session = askStore.activeSession(for: paneID) else { return }
+            reloadStaleAskDigest(for: session)
+        default:
+            break
+        }
+    }
+
+    func reloadStaleAskDigest(for session: AskSession) {
+        guard askStore.discardInvalidWorkspaceDigest(for: session) else { return }
+        refreshAskWorkspaceDigest(for: session)
+    }
 }
 
 @MainActor
@@ -148,7 +166,7 @@ final class WorkspaceDigestRuntime {
     }
 
     func warmSnapshot(_ cwd: String) -> WorkspaceDigestSnapshot? {
-        guard !stopped, let snapshot = snapshots[cwd], isCurrent(snapshot) else { return nil }
+        guard !stopped, let snapshot = snapshots[cwd], snapshot.isCurrent() else { return nil }
         return snapshot
     }
 
@@ -158,7 +176,7 @@ final class WorkspaceDigestRuntime {
         guard FileManager.default.fileExists(atPath: history.databaseURL.path) else { return nil }
         let revision = revisions[cwd, default: 0]
         guard let snapshot = await history.workspaceDigestSnapshot(canonicalCwd: cwd), snapshot.cwd == cwd,
-              !stopped, !Task.isCancelled, revision == revisions[cwd, default: 0], isCurrent(snapshot) else { return nil }
+              !stopped, !Task.isCancelled, revision == revisions[cwd, default: 0], snapshot.isCurrent() else { return nil }
         if interestedCwds.contains(cwd) {
             // An unindexed source may become verifiable without a digest invalidation.
             snapshots[cwd] = snapshot.hasUnverifiedSources ? nil : snapshot
@@ -175,9 +193,16 @@ final class WorkspaceDigestRuntime {
             guard let self else { return }
             let result = await self.snapshot(forKey: key)
             guard !self.stopped, generation == self.selectedReloadGeneration, key == self.selectedKey else { return }
-            self.controller?.model.workspaceDigest = result.flatMap { self.isCurrent($0) ? $0 : nil }
+            self.controller?.model.workspaceDigest = result.flatMap { $0.isCurrent() ? $0 : nil }
             self.scheduleExpiry()
         }
+    }
+
+    func reloadStaleSelection() {
+        guard !stopped, let controller, let selectedKey,
+              controller.model.workspaceDigest?.isCurrent() == false else { return }
+        controller.model.workspaceDigest = nil
+        reloadSelected(selectedKey)
     }
 
     func digestDidChange(_ cwd: String) {
@@ -231,12 +256,12 @@ final class WorkspaceDigestRuntime {
 
     private func expire() {
         guard !stopped, let controller else { return }
-        let expired = Set(snapshots.filter { !isCurrent($0.value) }.keys)
+        let expired = Set(snapshots.filter { !$0.value.isCurrent() }.keys)
         for cwd in expired {
             revisions[cwd, default: 0] += 1
             snapshots[cwd] = nil
         }
-        let publishedExpired = controller.model.workspaceDigest.map { !isCurrent($0) } ?? false
+        let publishedExpired = controller.model.workspaceDigest?.isCurrent() == false
         if publishedExpired {
             controller.model.workspaceDigest = nil
         }
@@ -246,9 +271,5 @@ final class WorkspaceDigestRuntime {
         controller.model.askStore.expireWorkspaceDigests()
         controller.refreshAskWorkspaceDigests(cwds: expired)
         scheduleExpiry()
-    }
-
-    private func isCurrent(_ snapshot: WorkspaceDigestSnapshot) -> Bool {
-        (snapshot.nextExpiry.map { $0 > Date() } ?? true) && snapshot.hasCurrentSources
     }
 }

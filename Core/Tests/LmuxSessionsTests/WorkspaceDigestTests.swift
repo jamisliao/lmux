@@ -515,6 +515,40 @@ import Testing
         #expect(try afterMove.askTranscriptAccess(sessionID: sid2, path: unrelatedPath.path) == .unrestricted)
     }
 
+    @Test func reconcilingUnindexedRewindTailPublishesTranscriptEligibilityOnce() throws {
+        let env = try Env()
+        let original = fixture()
+        let index = try indexed(env, original)
+        let path = env.url(original)
+        var withTail = original
+        let target = withTail.prompt("Remove this unindexed prompt")
+        withTail.reply("Unindexed reply")
+        try env.append(withTail.lines.dropFirst(original.lines.count).joined(separator: "\n") + "\n", to: original)
+        let baseline = DigestTranscriptBaseline(path: path.path, turnUUIDs: [target])
+        for _ in 0..<2 {
+            _ = try index.prepareDigestRewind(sessionID: sid1, fromTurnUUID: target, transcriptBaseline: baseline)
+        }
+        let cursor = try index.latestDigestInvalidationID()
+        #expect(try index.askTranscriptAccess(sessionID: sid1, path: path.path) == .blocked)
+
+        let writer = try env.index(archiving: false)
+        var replacement = original
+        replacement.prompt("Replacement prompt")
+        replacement.reply("Replacement branch reply")
+        try env.write(replacement)
+        try bumpMtime(path)
+        #expect(try writer.refresh().reindexed == 1)
+        #expect(try index.askTranscriptAccess(sessionID: sid1, path: path.path) == .effectiveTurnsOnly)
+        let events = try index.digestInvalidations(after: cursor)
+        #expect(events.count == 1)
+        #expect(events.first?.kind == .rewindReconciled)
+        #expect(events.first?.sessionID == sid1)
+        #expect(events.first?.path == canonicalDigestCwd(path.path))
+        #expect(events.first?.cwds == [])
+        try writer.refresh()
+        #expect(try index.digestInvalidations(after: cursor) == events)
+    }
+
     @Test func emptyTurnQueueStillFindsMissingExpiredAndLaggingOverviews() throws {
         let env = try Env()
         let missing = fixture(UUID().uuidString.lowercased(), cwd: "/tmp/digest-missing", clock: 40)

@@ -23,7 +23,7 @@ public struct InspectorDigestView: View {
         for snapshot: WorkspaceDigestSnapshot?,
         availability: LocalDigestAvailability
     ) -> DisplayState {
-        if let snapshot {
+        if let snapshot, snapshot.isCurrent() {
             let overview = snapshot.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
             let visibleOverview = overview.flatMap { $0.isEmpty ? nil : $0 }
             if visibleOverview != nil || !snapshot.chunks.isEmpty {

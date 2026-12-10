@@ -63,11 +63,13 @@ func runAskRewindMetadataChecks(_ report: Report) async {
     do {
         try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let start = Date().addingTimeInterval(-3600)
+        let survivingTurn = FixtureTurn(prompt: survivingPrompt, reply: "Surviving reply")
+        let indexedPrefix = fixtureJSONL(session: id, cwd: cwd.path, turns: [survivingTurn], start: start, aiTitle: oldTitle)
         let original = fixtureJSONL(session: id, cwd: cwd.path, turns: [
-            FixtureTurn(prompt: survivingPrompt, reply: "Surviving reply"),
-            FixtureTurn(prompt: discardedPrompt, reply: "Private abandoned reply"),
-        ], aiTitle: oldTitle)
-        try original.write(to: transcript, atomically: true, encoding: .utf8)
+            survivingTurn, FixtureTurn(prompt: discardedPrompt, reply: "Private abandoned reply"),
+        ], start: start, aiTitle: oldTitle)
+        try indexedPrefix.write(to: transcript, atomically: true, encoding: .utf8)
         pane.cwd = cwd.path
         pane.claudeSessionID = id
         pane.transcriptPath = transcript.path
@@ -76,12 +78,21 @@ func runAskRewindMetadataChecks(_ report: Report) async {
             "tool_use_id": "abandoned-tool", "tool_input": ["command": oldArgument],
         ]))
         await history.refresh()
-        let before = await ask()
+        let response = controller.handleAskCreate(["token": token, "spec": spec])
+        guard let askID = response["sessionId"] as? String, let existing = controller.askStore.session(id: askID) else {
+            throw CocoaError(.featureUnsupported)
+        }
+        defer { controller.askStore.cancel(sessionID: askID) }
+        let loaded = await waitFor(3) { !existing.isLoadingContext }
+        let before = existing.context
         report.check("Ask displays the stored title and pane tool argument before rewind",
-                     before?.sessionTitle == oldTitle && before?.recentTools == ["Bash: \(oldArgument)"])
+                     loaded && before?.sessionTitle == oldTitle && before?.recentTools == ["Bash: \(oldArgument)"])
 
-        _ = try await history.prepareDigestRewind(sessionID: id, fromTurnUUID: "\(id)-u2")
+        try original.write(to: transcript, atomically: false, encoding: .utf8)
+        let baseline = DigestTranscriptBaseline(path: transcript.path, turnUUIDs: ["\(id)-u1", "\(id)-u2"])
+        _ = try await history.prepareDigestRewind(sessionID: id, fromTurnUUID: "\(id)-u2", transcriptBaseline: baseline)
         let blocked = await history.canReadAskTranscript(sessionID: id, path: transcript.path)
+        let cleared = await waitFor(3) { existing.context?.initialGoal == nil && !existing.isLoadingContext }
         let activeBranch: [[String: Any]] = [
             ["type": "user", "uuid": "branch-user", "parentUuid": "\(id)-a1", "turnOrigin": "human",
              "message": ["role": "user", "content": activePrompt]],
@@ -96,6 +107,12 @@ func runAskRewindMetadataChecks(_ report: Report) async {
         }
         try writer.close()
         await history.refresh()
+        let restored = await waitFor(3) {
+            existing.context?.initialGoal == survivingPrompt && existing.context?.recentTurns.map(\.promptSummary) == [activePrompt]
+        }
+        report.check("An active Ask restores effective turns when rewind removes an unindexed suffix",
+                     cleared && restored && controller.askStore.activeSession(for: pane.id) === existing
+                        && existing.context?.sessionTitle == nil && existing.context?.recentTools.isEmpty == true)
         _ = await history.indexCodexHome(drop: true)
         let released = await history.canReadAskTranscript(sessionID: id, path: transcript.path)
         let after = await ask()

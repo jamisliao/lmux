@@ -196,6 +196,15 @@ public final class AskSession: Identifiable {
     fileprivate var publishedWorkspaceDigest: WorkspaceDigestSnapshot?
     var capturedToolEntries: [ToolCallEntry] = []
 
+    var hasInvalidWorkspaceDigest: Bool { publishedWorkspaceDigest?.isCurrent() == false }
+
+    var contextForPresentation: AskSessionContext? {
+        guard var context, hasInvalidWorkspaceDigest else { return context }
+        context.workspaceOverview = nil
+        context.recentDigestChunks = []
+        return context
+    }
+
     public init(
         id: String,
         paneID: String,
@@ -379,7 +388,8 @@ public final class AskSessionStore {
         for session in sessionsByID.values {
             guard let source = session.contextSource else { continue }
             let matching = invalidations.filter(source.matches)
-            if matching.contains(where: { $0.kind != .rewindCanceled }) || (source.cwd.map(cwds.contains) ?? false) {
+            if matching.contains(where: { $0.kind == .sourceChanged || $0.kind == .rewindPrepared })
+                || (source.cwd.map(cwds.contains) ?? false) {
                 clearWorkspaceDigest(for: session)
             }
             if !matching.isEmpty {
@@ -430,10 +440,9 @@ public final class AskSessionStore {
         clearWorkspaceDigest(for: session)
     }
 
-    private func discardInvalidWorkspaceDigest(for session: AskSession) -> Bool {
+    func discardInvalidWorkspaceDigest(for session: AskSession) -> Bool {
         guard let snapshot = session.publishedWorkspaceDigest else { return false }
-        let isExpired = snapshot.nextExpiry.map { $0 <= now() } ?? false
-        guard isExpired || !snapshot.hasCurrentSources else { return false }
+        guard !snapshot.isCurrent(at: now()) else { return false }
         clearWorkspaceDigest(for: session)
         return true
     }

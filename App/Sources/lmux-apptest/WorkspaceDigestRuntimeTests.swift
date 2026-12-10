@@ -164,10 +164,13 @@ private func runWarmAskDigestAfterSourceMoveCheck(_ report: Report, runtime: Gho
         let warmed = await waitFor(2) {
             controller.history.refreshCount > 0 && controller.warmWorkspaceDigest(for: cwd.path)?.overview == overview
         }
-        guard warmed, let pane = controller.model.selected?.focusedPane, let token = controller.token(for: pane) else {
+        guard warmed, let pane = controller.model.selected?.focusedPane, let token = controller.token(for: pane),
+              let window = controller.window else {
             report.check("Moved source Ask fixture opens a pane with a warm persisted digest", false)
             return
         }
+        window.setContentSize(NSSize(width: 1180, height: 800))
+        controller.model.inspectorWidth = 500
 
         controller.history.queue.suspend()
         defer { controller.history.queue.resume() }
@@ -185,10 +188,6 @@ private func runWarmAskDigestAfterSourceMoveCheck(_ report: Report, runtime: Gho
             return
         }
 
-        let source = project.appendingPathComponent(sessionID + ".jsonl")
-        try FileManager.default.moveItem(at: source, to: source.appendingPathExtension("moved"))
-        let warmIsUnavailable = controller.warmWorkspaceDigest(for: cwd.path) == nil
-
         let load = controller.askContextLoader.loadSnapshot
         var completedColdReads = 0
         controller.askContextLoader.loadSnapshot = { key in
@@ -196,14 +195,48 @@ private func runWarmAskDigestAfterSourceMoveCheck(_ report: Report, runtime: Gho
             completedColdReads += 1
             return snapshot
         }
+        let host = controller.root.rightInspectorHost
+        controller.showInspectorTab(.ask)
+        let askInitiallyMounted = await waitFor(2) { traceTexts(in: host).contains(overview) }
+        controller.showInspectorTab(.digest)
+        let digestInitiallyMounted = await waitFor(2) { traceTexts(in: host).contains(summary) }
+        controller.toggleInspector()
+        let digestHidden = await waitFor(2) { host.isHidden }
+
+        let source = project.appendingPathComponent(sessionID + ".jsonl")
+        try FileManager.default.moveItem(at: source, to: source.appendingPathExtension("moved"))
+        let warmIsUnavailable = controller.warmWorkspaceDigest(for: cwd.path) == nil
+        let staleDigestWasPublished = controller.model.workspaceDigest?.overview == overview
+        controller.toggleInspector()
+        let digestReopened = await waitFor(2) {
+            let labels = traceTexts(in: host)
+            return !host.isHidden && labels.contains("尚無近期脈絡摘要")
+                && !labels.contains(overview) && !labels.contains(summary)
+        }
+        report.check("Reopening Digest drops a published summary after its source moves",
+                     digestInitiallyMounted && digestHidden && staleDigestWasPublished && digestReopened)
+
+        let staleAskWasPublished = asks[0].context?.workspaceOverview == overview
+        controller.showInspectorTab(.ask)
+        let askReopened = await waitFor(2) {
+            let labels = traceTexts(in: host)
+            return labels.contains("Review progress") && !labels.contains(overview)
+                && !labels.contains("最近 3 小時時間軸（1）")
+        }
+        let askReloaded = await waitFor(2) { completedColdReads == 1 }
+        report.check("Returning to an active Ask drops its published digest and retries the read",
+                     askInitiallyMounted && staleAskWasPublished && askReopened && askReloaded
+                        && controller.askStore.activeSession(for: pane.id) === asks[0]
+                        && controller.history.refreshCount == refreshCount)
+        let readsBeforePromotion = completedColdReads
 
         controller.askStore.cancel(sessionID: asks[0].id)
         let promoted = asks[1]
         report.check("A promoted Ask clears its moved-source digest before the replacement read",
                      controller.askStore.activeSession(for: pane.id) === promoted
                         && promoted.context?.workspaceOverview == nil && promoted.context?.recentDigestChunks.isEmpty == true
-                        && completedColdReads == 0 && controller.history.refreshCount == refreshCount)
-        let promotionReadCompleted = await waitFor(2) { completedColdReads == 1 }
+                        && completedColdReads == readsBeforePromotion && controller.history.refreshCount == refreshCount)
+        let promotionReadCompleted = await waitFor(2) { completedColdReads == readsBeforePromotion + 1 }
         report.check("A promoted Ask retries the digest without restoring moved-source content",
                      promotionReadCompleted && promoted.context?.workspaceOverview == nil
                         && promoted.context?.recentDigestChunks.isEmpty == true)

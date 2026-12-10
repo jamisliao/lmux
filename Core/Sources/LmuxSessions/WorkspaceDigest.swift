@@ -68,6 +68,10 @@ public struct WorkspaceDigestSnapshot: Sendable, Equatable {
     /// Cached snapshots can be checked without waiting for History or opening SQLite.
     public var hasCurrentSources: Bool { sourceVersions.allSatisfy { $0.isCurrent } }
 
+    public func isCurrent(at date: Date = Date()) -> Bool {
+        (nextExpiry.map { $0 > date } ?? true) && hasCurrentSources
+    }
+
     public var overviewWorkKey: DigestOverviewKey { DigestOverviewKey(cwd: cwd, sourceRevision: sourceRevision) }
 }
 
@@ -155,6 +159,7 @@ public struct DigestInvalidation: Sendable, Equatable, Identifiable {
         case sourceChanged
         case rewindPrepared
         case rewindCanceled
+        case rewindReconciled
     }
 
     public let id: Int64

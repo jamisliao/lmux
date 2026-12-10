@@ -150,24 +150,35 @@ extension SessionIndex {
         guard try query.step() else { return }
         guard file.size == parsed.indexedBytes, file.stillMatchesSource() else { return }
         let turns = parsed.chunk.turns.map(\.uuid)
+        let currentTurns = Set(turns)
         let currentPath = canonicalDigestCwd(file.url.path)
+        var reconciled: [Int] = []
+        var observedSuffixes: [(generation: Int, turns: [String])] = []
         repeat {
             if let storedPath = query.string(1), storedPath != currentPath { continue }
             let generation = query.int(0)
             if let data = query.data(3) {
                 let oldSuffix = try JSONDecoder().decode([String].self, from: data)
-                if Set(turns).isDisjoint(with: oldSuffix) {
-                    // The effective turns exclude the removed suffix. Titles and pane tools may still describe it.
-                    try db.run("INSERT OR IGNORE INTO digest_ask_branch_restrictions(session_id,path) VALUES(?,?)",
-                               [file.id, currentPath])
-                    try db.run("DELETE FROM digest_rewinds WHERE session_id=? AND generation=?", [file.id, generation])
-                }
+                if currentTurns.isDisjoint(with: oldSuffix) { reconciled.append(generation) }
             } else if let uuid = query.string(2), let at = turns.firstIndex(of: uuid) {
-                try db.run("""
-                    UPDATE digest_rewinds SET path=?, forbidden_turns=? WHERE session_id=? AND generation=?
-                    """, [currentPath, try JSONEncoder().encode(Array(turns[at...])), file.id, generation])
+                observedSuffixes.append((generation, Array(turns[at...])))
             }
         } while try query.step()
+        for suffix in observedSuffixes {
+            try db.run("""
+                UPDATE digest_rewinds SET path=?, forbidden_turns=? WHERE session_id=? AND generation=?
+                """, [currentPath, try JSONEncoder().encode(suffix.turns), file.id, suffix.generation])
+        }
+        guard !reconciled.isEmpty else { return }
+        // Titles and pane tools can still describe a removed branch.
+        try db.run("INSERT OR IGNORE INTO digest_ask_branch_restrictions(session_id,path) VALUES(?,?)",
+                   [file.id, currentPath])
+        for generation in reconciled {
+            try db.run("DELETE FROM digest_rewinds WHERE session_id=? AND generation=?", [file.id, generation])
+        }
+        if try !hasDigestRewind(file.id) {
+            try publishDigestInvalidation(sessionID: file.id, path: currentPath, cwds: [], kind: .rewindReconciled)
+        }
     }
 
     func rememberRemovedDigestSource(_ id: String, path: String) throws {
