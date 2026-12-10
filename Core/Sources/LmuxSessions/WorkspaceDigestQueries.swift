@@ -263,7 +263,8 @@ extension SessionIndex {
                 guard let cwd = query.string(0), canonicalDigestCwd(cwd) == cwd else { continue }
                 let key = DigestOverviewKey(cwd: cwd, sourceRevision: Int64(query.int(1)))
                 if !excluding.contains(key) {
-                    inputs.append(try Self.workspaceDigestSnapshot(db: db, cwd: cwd, windowSeconds: Self.digestWindow, now: now))
+                    let input = try Self.workspaceDigestSnapshot(db: db, cwd: cwd, windowSeconds: Self.digestWindow, now: now)
+                    if !input.chunks.isEmpty { inputs.append(input) }
                 }
             }
             return inputs
@@ -312,12 +313,18 @@ extension SessionIndex {
 
     /// Reads an already initialized index using its WAL, independently of the writer connection.
     public static func recentWorkspaceDigest(databaseURL: URL, canonicalCwd cwd: String, windowSeconds: TimeInterval = 10_800,
-                                             now: Date = Date()) throws -> WorkspaceDigestSnapshot {
+                                             now: Date = Date()) throws -> WorkspaceDigestSnapshot? {
         guard !cwd.isEmpty, windowSeconds > 0 else { return WorkspaceDigestSnapshot(cwd: cwd) }
         let db = try SQLiteDB(path: databaseURL.path, readOnly: true)
-        return try db.readTransaction {
+        let snapshot = try db.readTransaction {
             try workspaceDigestSnapshot(db: db, cwd: cwd, windowSeconds: windowSeconds, now: now)
         }
+        // Read outside the pinned WAL snapshot so a committed source invalidation
+        // that arrived during the read can prevent an obsolete publication.
+        let current = try db.prepare("SELECT revision FROM digest_workspace_revisions WHERE cwd=?")
+        try current.bind([cwd])
+        let revision = try current.step() ? Int64(current.int(0)) : 0
+        return snapshot.sourceRevision == revision ? snapshot : nil
     }
 
     private static func workspaceDigestSnapshot(db: SQLiteDB, cwd: String, windowSeconds: TimeInterval,
@@ -325,8 +332,9 @@ extension SessionIndex {
         let cutoff = now.addingTimeInterval(-windowSeconds).timeIntervalSince1970
         let query = try db.prepare("""
             SELECT c.id, c.session_id, c.start_turn, c.end_turn, c.start_ts, c.end_ts, c.summary, c.created_at,
-                   s.path, s.file_inode, s.missing, s.hidden, s.file_size
+                   s.path, s.file_inode, s.missing, s.hidden, s.file_size, sig.change_time
             FROM session_digest_chunks c LEFT JOIN sessions s ON s.id=c.session_id
+            LEFT JOIN session_source_signatures sig ON sig.session_id=s.id
             WHERE c.cwd=? AND c.end_ts>?
             ORDER BY c.end_ts, c.start_ts, c.session_id, c.start_turn
             """)
@@ -337,13 +345,14 @@ extension SessionIndex {
         while try query.step() {
             guard let sessionID = query.string(1) else { continue }
             if availableSources[sessionID] == nil {
-                // A prior Trash may have moved the file before its index transaction committed.
-                // Validate each distinct source before publishing already-persisted text.
+                // History can still be reindexing a moved or rewritten transcript.
+                // Validate the indexed file version before publishing already-persisted text.
                 var source = stat()
                 availableSources[sessionID] = query.string(8).map { path in
                     query.int(10) == 0 && query.int(11) == 0 && query.int(12) >= 0
                         && lstat(path, &source) == 0 && source.st_mode & S_IFMT == S_IFREG
-                        && Int(source.st_ino) == query.int(9)
+                        && Int(source.st_ino) == query.int(9) && Int(source.st_size) == query.int(12)
+                        && FileInfo.changeTime(of: source) == query.string(13)
                 } ?? false
             }
             guard availableSources[sessionID] == true else {

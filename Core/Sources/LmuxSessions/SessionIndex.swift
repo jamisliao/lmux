@@ -308,7 +308,11 @@ public final class SessionIndex {
             let referenceSeconds = Double(info.st_mtimespec.tv_sec) - Date.timeIntervalBetween1970AndReferenceDate
             let fractionalSeconds = Double(info.st_mtimespec.tv_nsec) / 1_000_000_000
             mtime = Date(timeIntervalSinceReferenceDate: referenceSeconds + fractionalSeconds).timeIntervalSince1970
-            changeTime = "\(info.st_dev):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+            changeTime = Self.changeTime(of: info)
+        }
+
+        static func changeTime(of info: stat) -> String {
+            "\(info.st_dev):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
         }
 
         func stillMatchesSource() -> Bool {

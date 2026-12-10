@@ -23,6 +23,39 @@ extension WorkspaceDigestTests {
         #expect(beforeRefresh.overview == nil)
     }
 
+    @Test func independentDigestReadRejectsRewrittenSourceBeforeHistoryReindexesIt() throws {
+        let env = try Env()
+        let source = fixture()
+        let sourceURL = try env.write(source)
+        let stamp = timespec(tv_sec: 1_700_000_000, tv_nsec: 123_456_789)
+        try #require(utimensat(AT_FDCWD, sourceURL.path, [stamp, stamp], 0) == 0)
+        let index = try indexed(env, fixture(sid2))
+        let batches = try index.pendingDigestBatches(limit: 2, now: now)
+        try #require(batches.count == 2)
+        for batch in batches {
+            try #require(try index.saveDigestChunk(batch: batch, summary: batch.sessionID, now: now))
+        }
+        try #require(try saveOverview(index, for: index.recentWorkspaceDigest(cwd: cwd, now: now)))
+        let fm = FileManager.default
+        let before = try fm.attributesOfItem(atPath: sourceURL.path)
+        let originalMtime = try #require(before[.modificationDate] as? Date)
+        let replacement = Data(String(decoding: source.data, as: UTF8.self)
+            .replacingOccurrences(of: "Prompt 1", with: "Edited 1").utf8)
+        try #require(replacement.count == source.data.count)
+        let file = try FileHandle(forWritingTo: sourceURL)
+        try file.write(contentsOf: replacement)
+        try file.close()
+        try #require(utimensat(AT_FDCWD, sourceURL.path, [stamp, stamp], 0) == 0)
+        let after = try fm.attributesOfItem(atPath: sourceURL.path)
+        try #require(after[.systemFileNumber] as? NSNumber == before[.systemFileNumber] as? NSNumber)
+        try #require(after[.modificationDate] as? Date == originalMtime)
+
+        let beforeRefresh = try #require(try SessionIndex.recentWorkspaceDigest(databaseURL: index.databaseURL,
+            canonicalCwd: canonicalDigestCwd(cwd), now: now))
+        #expect(beforeRefresh.chunks.map(\.sessionID) == [sid2])
+        #expect(beforeRefresh.overview == nil)
+    }
+
     @Test func legacyWorkspaceChangeDoesNotKeepAnUnrelatedPinnedKey() throws {
         let env = try Env()
         let firstCwd = env.root.appendingPathComponent("first-workspace")
