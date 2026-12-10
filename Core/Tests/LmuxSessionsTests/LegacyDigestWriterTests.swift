@@ -13,14 +13,18 @@ extension WorkspaceDigestTests {
             try #require(try index.saveDigestChunk(batch: batch, summary: batch.sessionID, now: now))
         }
         try #require(try saveOverview(index, for: index.recentWorkspaceDigest(cwd: cwd, now: now)))
+        let warm = try index.recentWorkspaceDigest(cwd: cwd, now: now)
+        #expect(warm.hasCurrentSources)
 
         // Simulate an interrupted Trash between moving the transcript and committing its deletion.
         try FileManager.default.moveItem(at: env.url(source), to: env.root.appendingPathComponent("moved-transcript"))
         let restarted = try env.index(archiving: false)
         let beforeRefresh = try restarted.recentWorkspaceDigest(cwd: cwd, now: now)
         #expect(try restarted.session(sid1)?.isMissing == false)
+        #expect(!warm.hasCurrentSources)
         #expect(beforeRefresh.chunks.map(\.sessionID) == [sid2])
         #expect(beforeRefresh.overview == nil)
+        #expect(beforeRefresh.hasUnverifiedSources)
     }
 
     @Test func independentDigestReadRejectsRewrittenSourceBeforeHistoryReindexesIt() throws {

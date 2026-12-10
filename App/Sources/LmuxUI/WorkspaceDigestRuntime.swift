@@ -157,7 +157,8 @@ final class WorkspaceDigestRuntime {
         guard let snapshot = await history.workspaceDigestSnapshot(canonicalCwd: cwd), snapshot.cwd == cwd,
               !stopped, !Task.isCancelled, revision == revisions[cwd, default: 0], isCurrent(snapshot) else { return nil }
         if interestedCwds.contains(cwd) {
-            snapshots[cwd] = snapshot
+            // An unindexed source may become verifiable without a digest invalidation.
+            snapshots[cwd] = snapshot.hasUnverifiedSources ? nil : snapshot
             scheduleExpiry()
         }
         return snapshot
@@ -245,6 +246,6 @@ final class WorkspaceDigestRuntime {
     }
 
     private func isCurrent(_ snapshot: WorkspaceDigestSnapshot) -> Bool {
-        snapshot.nextExpiry.map { $0 > Date() } ?? true
+        (snapshot.nextExpiry.map { $0 > Date() } ?? true) && snapshot.hasCurrentSources
     }
 }

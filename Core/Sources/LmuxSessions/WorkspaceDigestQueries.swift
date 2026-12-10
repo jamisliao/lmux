@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 extension SessionIndex {
@@ -264,7 +263,7 @@ extension SessionIndex {
                 let key = DigestOverviewKey(cwd: cwd, sourceRevision: Int64(query.int(1)))
                 if !excluding.contains(key) {
                     let input = try Self.workspaceDigestSnapshot(db: db, cwd: cwd, windowSeconds: Self.digestWindow, now: now)
-                    if !input.chunks.isEmpty { inputs.append(input) }
+                    if !input.chunks.isEmpty, !input.hasUnverifiedSources { inputs.append(input) }
                 }
             }
             return inputs
@@ -340,25 +339,21 @@ extension SessionIndex {
             """)
         try query.bind([cwd, cutoff])
         var chunks: [WorkspaceDigestChunk] = []
-        var availableSources: [String: Bool] = [:]
-        var suppressedSource = false
+        var sourceVersions: [String: DigestSourceVersion] = [:]
+        var unverifiedSources = Set<String>()
         while try query.step() {
             guard let sessionID = query.string(1) else { continue }
-            if availableSources[sessionID] == nil {
+            if sourceVersions[sessionID] == nil && !unverifiedSources.contains(sessionID) {
                 // History can still be reindexing a moved or rewritten transcript.
                 // Validate the indexed file version before publishing already-persisted text.
-                var source = stat()
-                availableSources[sessionID] = query.string(8).map { path in
-                    query.int(10) == 0 && query.int(11) == 0 && query.int(12) >= 0
-                        && lstat(path, &source) == 0 && source.st_mode & S_IFMT == S_IFREG
-                        && Int(source.st_ino) == query.int(9) && Int(source.st_size) == query.int(12)
-                        && FileInfo.changeTime(of: source) == query.string(13)
-                } ?? false
+                if let path = query.string(8), let changeTime = query.string(13),
+                   query.int(10) == 0, query.int(11) == 0, query.int(12) >= 0 {
+                    let version = DigestSourceVersion(path: path, inode: query.int(9), size: query.int(12), changeTime: changeTime)
+                    if version.isCurrent { sourceVersions[sessionID] = version }
+                }
+                if sourceVersions[sessionID] == nil { unverifiedSources.insert(sessionID) }
             }
-            guard availableSources[sessionID] == true else {
-                suppressedSource = true
-                continue
-            }
+            guard sourceVersions[sessionID] != nil else { continue }
             chunks.append(WorkspaceDigestChunk(id: Int64(query.int(0)), sessionID: sessionID, cwd: cwd,
                                                startTurn: query.int(2), endTurn: query.int(3),
                                                startTimestamp: Date(timeIntervalSince1970: query.double(4)),
@@ -374,13 +369,18 @@ extension SessionIndex {
         let overviewWindow = min(Self.digestWindow, windowSeconds)
         try meta.bind([now.addingTimeInterval(-overviewWindow).timeIntervalSince1970, cwd])
         let hasMeta = try meta.step()
+        let suppressedSource = !unverifiedSources.isEmpty
         let overviewExpiry = suppressedSource ? nil : meta.optDouble(3).map { Date(timeIntervalSince1970: $0 + overviewWindow) }
         let chunkExpiry = chunks.first?.endTimestamp.addingTimeInterval(windowSeconds)
         let nextExpiry = [overviewExpiry, chunkExpiry].compactMap { $0 }.min()
-        return WorkspaceDigestSnapshot(cwd: cwd, overview: suppressedSource ? nil : meta.string(1),
-                                       latestChunkTimestamp: chunks.last?.endTimestamp,
-                                       updatedAt: suppressedSource ? nil : meta.optDouble(2).map(Date.init(timeIntervalSince1970:)),
-                                       chunks: chunks, sourceRevision: hasMeta ? Int64(meta.int(0)) : 0, nextExpiry: nextExpiry)
+        var snapshot = WorkspaceDigestSnapshot(
+            cwd: cwd, overview: suppressedSource ? nil : meta.string(1), latestChunkTimestamp: chunks.last?.endTimestamp,
+            updatedAt: suppressedSource ? nil : meta.optDouble(2).map(Date.init(timeIntervalSince1970:)),
+            chunks: chunks, sourceRevision: hasMeta ? Int64(meta.int(0)) : 0, nextExpiry: nextExpiry,
+            hasUnverifiedSources: suppressedSource
+        )
+        snapshot.sourceVersions = sourceVersions.sorted { $0.key < $1.key }.map(\.value)
+        return snapshot
     }
 
     func advanceDigestRevision(_ cwd: String) throws {

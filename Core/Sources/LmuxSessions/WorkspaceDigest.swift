@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A stable digest key, empty for a missing or relative working directory.
@@ -47,9 +48,13 @@ public struct WorkspaceDigestSnapshot: Sendable, Equatable {
     public let chunks: [WorkspaceDigestChunk]
     public let sourceRevision: Int64
     public let nextExpiry: Date?
+    /// At least one indexed source could not be verified at read time.
+    public let hasUnverifiedSources: Bool
+    var sourceVersions: [DigestSourceVersion] = []
 
     public init(cwd: String, overview: String? = nil, latestChunkTimestamp: Date? = nil, updatedAt: Date? = nil,
-                chunks: [WorkspaceDigestChunk] = [], sourceRevision: Int64 = 0, nextExpiry: Date? = nil) {
+                chunks: [WorkspaceDigestChunk] = [], sourceRevision: Int64 = 0, nextExpiry: Date? = nil,
+                hasUnverifiedSources: Bool = false) {
         self.cwd = cwd
         self.overview = overview
         self.latestChunkTimestamp = latestChunkTimestamp
@@ -57,9 +62,27 @@ public struct WorkspaceDigestSnapshot: Sendable, Equatable {
         self.chunks = chunks
         self.sourceRevision = sourceRevision
         self.nextExpiry = nextExpiry
+        self.hasUnverifiedSources = hasUnverifiedSources
     }
 
+    /// Cached snapshots can be checked without waiting for History or opening SQLite.
+    public var hasCurrentSources: Bool { sourceVersions.allSatisfy { $0.isCurrent } }
+
     public var overviewWorkKey: DigestOverviewKey { DigestOverviewKey(cwd: cwd, sourceRevision: sourceRevision) }
+}
+
+struct DigestSourceVersion: Sendable, Equatable {
+    let path: String
+    let inode: Int
+    let size: Int
+    let changeTime: String
+
+    var isCurrent: Bool {
+        var source = stat()
+        return lstat(path, &source) == 0 && source.st_mode & S_IFMT == S_IFREG
+            && Int(source.st_ino) == inode && Int(source.st_size) == size
+            && SessionIndex.FileInfo.changeTime(of: source) == changeTime
+    }
 }
 
 public struct DigestTurnInput: Sendable, Equatable {

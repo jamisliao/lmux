@@ -58,6 +58,7 @@ enum AskContextBuilder {
         result.recentDigestChunks = []
         guard availability == .available, let snapshot,
               snapshot.nextExpiry.map({ $0 > now }) ?? true,
+              snapshot.hasCurrentSources,
               let overview = snapshot.overview?.trimmingCharacters(in: .whitespacesAndNewlines),
               !overview.isEmpty else { return result }
         result.workspaceOverview = overview

@@ -18,6 +18,8 @@ func runWorkspaceDigestRuntimeChecks(_ report: Report) async {
     await runColdDigestStartupCheck(report)
     await runDigestReadRecoveryCheck(report, runtime: runtime)
     await runAskDigestReadRecoveryCheck(report, runtime: runtime)
+    await runProvisionalDigestRecoveryCheck(report, runtime: runtime)
+    await runWarmAskDigestAfterSourceMoveCheck(report, runtime: runtime)
     await runDigestReadWhileHistoryBusyCheck(report, runtime: runtime)
     await runDigestSelectionSymlinkCheck(report, runtime: runtime)
     await runPublishedDigestExpiryCheck(report, runtime: runtime)
@@ -107,6 +109,92 @@ private func runAskDigestReadRecoveryCheck(_ report: Report, runtime: GhosttyRun
                         && canonicalDigestCwd(controller.selectedDigestDirectory ?? "") == selectedKey)
     } onError: {
         report.check("Ask digest read recovery fixture completes", false, String(describing: $0))
+    }
+}
+
+@MainActor
+private func runProvisionalDigestRecoveryCheck(_ report: Report, runtime: GhosttyRuntime) async {
+    await withDigestReadFixture(runtime: runtime) { controller, digestRuntime, cwd, project in
+        let changedID = UUID().uuidString.lowercased()
+        let overview = "The original persisted workspace overview."
+        let retained = try seedDigestReadFixture(history: controller.history, cwd: cwd, project: project,
+                                                 summary: "The unchanged transcript summary.")
+        let changed = try seedDigestReadFixture(history: controller.history, cwd: cwd, project: project,
+                                                overview: overview, sessionID: changedID)
+        await controller.history.refresh()
+        let source = project.appendingPathComponent(changedID + ".jsonl")
+        let file = try FileHandle(forWritingTo: source)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: Data("""
+            {"type":"ai-title","aiTitle":"Appended metadata","sessionId":"\(changedID)"}
+
+            """.utf8))
+
+        digestRuntime.start(cwd: nil)
+        await digestRuntime.setSelection(cwd.path)?.value
+        report.check("Inspector can show verified chunks while an unindexed append keeps the snapshot out of the warm cache",
+                     controller.model.workspaceDigest?.overview == nil
+                        && controller.model.workspaceDigest?.chunks.map(\.summary) == [retained]
+                        && controller.warmWorkspaceDigest(for: cwd.path) == nil)
+
+        await controller.history.refresh()
+        let recovered = await waitFor(2) {
+            controller.model.workspaceDigest?.overview == overview
+                && Set(controller.model.workspaceDigest?.chunks.map(\.summary) ?? []) == [retained, changed]
+                && controller.warmWorkspaceDigest(for: cwd.path)?.overview == overview
+        }
+        report.check("History refresh restores the original persisted overview and chunks after a metadata-only append",
+                     controller.history.lastError == nil && recovered)
+    } onError: {
+        report.check("Provisional digest recovery fixture completes", false, String(describing: $0))
+    }
+}
+
+@MainActor
+private func runWarmAskDigestAfterSourceMoveCheck(_ report: Report, runtime: GhosttyRuntime) async {
+    let model = DelayedAvailabilityModel()
+    model.makeAvailable()
+    await withDigestReadFixture(runtime: runtime, digestModel: model) { controller, _, cwd, project in
+        let sessionID = UUID().uuidString.lowercased()
+        let overview = "The indexed source is still in its original location."
+        _ = try seedDigestReadFixture(history: controller.history, cwd: cwd, project: project,
+                                      overview: overview, sessionID: sessionID)
+        controller.start(openingDirectories: [cwd.path])
+        let warmed = await waitFor(2) {
+            controller.history.refreshCount > 0 && controller.warmWorkspaceDigest(for: cwd.path)?.overview == overview
+        }
+        guard warmed, let pane = controller.model.selected?.focusedPane, let token = controller.token(for: pane) else {
+            report.check("Moved source Ask fixture opens a pane with a warm persisted digest", false)
+            return
+        }
+
+        controller.history.queue.suspend()
+        defer { controller.history.queue.resume() }
+        let refreshCount = controller.history.refreshCount
+        let source = project.appendingPathComponent(sessionID + ".jsonl")
+        try FileManager.default.moveItem(at: source, to: source.appendingPathExtension("moved"))
+        let warmIsUnavailable = controller.warmWorkspaceDigest(for: cwd.path) == nil
+
+        let load = controller.askContextLoader.loadSnapshot
+        var completedColdRead = false
+        controller.askContextLoader.loadSnapshot = { key in
+            let snapshot = await load(key)
+            completedColdRead = true
+            return snapshot
+        }
+        let spec: [String: Any] = ["title": "Review progress", "intro": "Review the workspace changes.",
+                                  "questions": [["id": "q", "question": "Continue?", "allowFreeText": true]]]
+        let response = controller.handleAskCreate(["token": token, "spec": spec])
+        let ask = (response["sessionId"] as? String).flatMap { controller.askStore.session(id: $0) }
+        let hiddenAtCreation = ask != nil && ask?.context?.workspaceOverview == nil
+        let readCompleted = await waitFor(2) { completedColdRead }
+        report.check("A new Ask refuses a warm digest from a moved source while History still has the old index",
+                     warmIsUnavailable && hiddenAtCreation && readCompleted
+                        && ask?.context?.workspaceOverview == nil && ask?.context?.recentDigestChunks.isEmpty != false
+                        && controller.history.refreshCount == refreshCount, "Ask creation: \(response)")
+    } onError: {
+        report.check("Moved source Ask fixture completes", false, String(describing: $0))
     }
 }
 
@@ -233,15 +321,15 @@ private func withDigestReadFixture(runtime: GhosttyRuntime, digestModel: any Loc
 }
 
 @MainActor
-private func seedDigestReadFixture(history: HistoryModel, cwd: URL, project: URL, overview: String? = nil) throws -> String {
-    let sessionID = UUID().uuidString.lowercased()
+private func seedDigestReadFixture(history: HistoryModel, cwd: URL, project: URL, overview: String? = nil,
+                                   sessionID: String = UUID().uuidString.lowercased(),
+                                   summary: String = "The workspace digest was read from SQLite.") throws -> String {
     let now = Date()
     let turns = (1...4).map { FixtureTurn(prompt: "Read fixture prompt \($0)", reply: "Read fixture reply \($0)") }
     try fixtureJSONL(session: sessionID, cwd: cwd.path, turns: turns, start: now.addingTimeInterval(-120))
         .write(to: project.appendingPathComponent(sessionID + ".jsonl"), atomically: true, encoding: .utf8)
     let index = try SessionIndex(databaseURL: history.databaseURL, projectsRoot: history.projectsRoot, archiveDirectory: nil)
     try index.refresh()
-    let summary = "The workspace digest was read from SQLite."
     let batches = try index.pendingDigestBatches(limit: 100, now: now)
     guard let batch = batches.first(where: { $0.sessionID == sessionID }),
           try index.saveDigestChunk(batch: batch, summary: summary, now: now) else {

@@ -136,15 +136,16 @@ public actor WorkspaceDigestCoordinator {
     }
 
     private func updateOverview(_ input: WorkspaceDigestSnapshot?, run: Int) async -> String? {
-        guard canContinue(run), let input, overviewFailures[input.overviewWorkKey] == nil else { return nil }
+        guard canContinue(run), let input, !input.hasUnverifiedSources,
+              overviewFailures[input.overviewWorkKey] == nil else { return nil }
         let chunks = DigestTextProcessor.overviewInputChunks(input.chunks)
         guard let earliest = chunks.map(\.endTimestamp).min(), let latest = chunks.map(\.endTimestamp).max() else {
             return nil
         }
-        guard await isAppActive(), canContinue(run) else { return nil }
+        guard await isAppActive(), canContinue(run), input.hasCurrentSources else { return nil }
         do {
             let text = try await model.summarizeOverview(chunks: chunks)
-            guard canContinue(run) else { return nil }
+            guard canContinue(run), input.hasCurrentSources else { return nil }
             guard let summary = DigestTextProcessor.sanitize(text, maxSentences: 2) else {
                 throw DigestPassError.invalidOutput
             }
