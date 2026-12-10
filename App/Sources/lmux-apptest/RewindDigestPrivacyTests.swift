@@ -50,8 +50,11 @@ func rewindDigestPrivacyChecks(
                     r.check("\(name): seeds a real digest chunk", false)
                     return
                 }
-                let chunks = await history.recentWorkspaceDigest(cwd: cwd.path)
-                let savedOverview = await history.saveWorkspaceOverview(cwd: cwd.path, overview: "Private cached overview",
+                guard let chunks = await history.recentWorkspaceDigest(cwd: cwd.path) else {
+                    r.check("\(name): reads the seeded digest chunk", false)
+                    return
+                }
+                let savedOverview = await history.saveWorkspaceOverview(cwd: chunks.cwd, overview: "Private cached overview",
                     sourceRevision: chunks.sourceRevision, earliestInputEnd: batch.endTimestamp,
                     latestInputEnd: batch.endTimestamp, now: now)
                 r.check("\(name): seeds a real workspace overview", savedOverview)

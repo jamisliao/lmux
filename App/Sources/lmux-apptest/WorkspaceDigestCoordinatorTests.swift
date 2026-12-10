@@ -42,6 +42,10 @@ private actor CoordinatorFixture: WorkspaceDigestPersistence {
         WorkspaceDigestSnapshot(cwd: cwd, overview: overview, chunks: chunks, sourceRevision: revision)
     }
 
+    func workspaceDigestSnapshot(canonicalCwd: String, windowSeconds: TimeInterval, now: Date) -> WorkspaceDigestSnapshot? {
+        recentWorkspaceDigest(cwd: canonicalCwd, windowSeconds: windowSeconds, now: now)
+    }
+
     func saveDigestChunk(batch: PendingDigestBatch, summary: String, now: Date) async -> Bool {
         if holdWrite && !writeReleased { await withCheckedContinuation { writeGate = $0 } }
         guard let position = work.firstIndex(of: batch) else { return false }
@@ -133,6 +137,24 @@ private func waitForModel(_ model: CoordinatorModel) async -> Bool {
 @MainActor
 private final class CoordinatorForeground {
     var active = false
+}
+
+@MainActor
+private func checkChunkPublicationWhileOverviewRuns(_ report: Report, now: Date) async {
+    let storage = CoordinatorFixture(now: now)
+    let model = CoordinatorModel(holdOverview: true)
+    var notifications: [String] = []
+    let coordinator = WorkspaceDigestCoordinator(storage: storage, model: model) { notifications.append($0) }
+    let pass = Task { await coordinator.runOnePass(now: now) }
+    let overviewStarted = await waitForModel(model)
+    let chunk = await storage.recentWorkspaceDigest(cwd: "/digest", windowSeconds: 10_800, now: now)
+    report.check("a committed chunk publishes while overview inference is suspended",
+                 overviewStarted && chunk.chunks.count == 1 && chunk.overview == nil && notifications == ["/digest"])
+    await model.release()
+    let saved = await pass.value
+    let overview = await storage.recentWorkspaceDigest(cwd: "/digest", windowSeconds: 10_800, now: now)
+    report.check("the overview commit publishes a separate update",
+                 saved && overview.overview != nil && notifications == ["/digest", "/digest"])
 }
 
 @MainActor
@@ -248,6 +270,7 @@ private func checkInferenceFailuresKeepPersistedDigests(_ report: Report, now: D
 @MainActor
 func runWorkspaceDigestCoordinatorChecks(_ report: Report) async {
     let now = Date()
+    await checkChunkPublicationWhileOverviewRuns(report, now: now)
     await checkInferencesStayInForeground(report, now: now)
     do {
         try await checkInferenceFailuresKeepPersistedDigests(report, now: now)
@@ -272,7 +295,7 @@ func runWorkspaceDigestCoordinatorChecks(_ report: Report) async {
     let next = await scheduler.runOnePass(now: now)
     let result = await fixture.recentWorkspaceDigest(cwd: "/digest", windowSeconds: 10_800, now: now)
     report.check("cooldown does not starve the next usable batch", next && result.chunks.count == 1
-                 && result.overview != nil && notifications == ["/digest"])
+                 && result.overview != nil && notifications == ["/digest", "/digest"])
 
     let recovery = CoordinatorFixture(now: now)
     let initial = await recovery.pendingDigestBatches(limit: 1, excluding: [], now: now)

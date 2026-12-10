@@ -48,6 +48,8 @@ private func checkDigestHistoryInvalidations(_ report: Report, controller: LmuxC
         let index = try SessionIndex(databaseURL: history.databaseURL, projectsRoot: history.projectsRoot,
                                      archiveDirectory: history.archiveDirectory, codexHome: history.codexHome)
         try index.refresh()
+        try index.setHidden(ids[0])
+        try index.setHidden(ids[0], false)
         let batches = try index.pendingDigestBatches(limit: 1_000, now: now).filter { ids.contains($0.sessionID) }
         guard batches.count == files.count, let first = batches.first else {
             report.check("test workspace has all completed source batches", false)
@@ -56,12 +58,12 @@ private func checkDigestHistoryInvalidations(_ report: Report, controller: LmuxC
         try index.saveDigestChunk(batch: first, summary: "Persisted fixture digest", now: now)
         let initial = await history.recentWorkspaceDigest(cwd: cwd.path + "/", now: now)
         report.check("a digest read opens a fresh History connection and returns the persisted chunk",
-                     initial.chunks.map(\.summary) == ["Persisted fixture digest"] && !history.started)
+                     initial?.chunks.map(\.summary) == ["Persisted fixture digest"] && !history.started)
         for batch in batches.dropFirst() {
             let saved = await history.saveDigestChunk(batch: batch, summary: batch.sessionID, now: now)
             report.check("a fresh History saves a source batch before its first refresh", saved)
         }
-        let initialIDs = await history.recentWorkspaceDigest(cwd: cwd.path, now: now).chunks.map(\.sessionID)
+        let initialIDs = await history.recentWorkspaceDigest(cwd: cwd.path, now: now)?.chunks.map(\.sessionID) ?? []
         report.check("saved chunks are readable through History", Set(initialIDs) == Set(ids.dropLast()))
 
         var events: [DigestInvalidation] = []
@@ -80,7 +82,8 @@ private func checkDigestHistoryInvalidations(_ report: Report, controller: LmuxC
             history.onDidRefresh = nil
         }
         await history.refresh()
-        report.check("refresh completion follows the refresh callback", refreshEventCounts.count == 1)
+        report.check("refresh completion follows the refresh callback without replaying old digest invalidations",
+                     refreshEventCounts == [0])
 
         func delivered(_ id: String, path: URL) -> Bool {
             events.contains { $0.sessionID == id && $0.path.map(canonicalDigestCwd) == canonicalDigestCwd(path.path)
@@ -141,7 +144,7 @@ private func checkPendingHistoryTrash(_ report: Report, controller: LmuxControll
     let history = HistoryModel(paths: paths, controller: controller)
     let cwd = state.appendingPathComponent("workspace", isDirectory: true)
     let project = history.projectsRoot.appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: cwd.path))
-    let ids = (0..<2).map { _ in UUID().uuidString.lowercased() }
+    let ids = (0..<3).map { _ in UUID().uuidString.lowercased() }
     let privatePrompt = "Private prompt from the trashed transcript"
     defer {
         try? fm.removeItem(at: project)
@@ -181,7 +184,7 @@ private func checkPendingHistoryTrash(_ report: Report, controller: LmuxControll
         window.collectionBehavior = [.transient, .ignoresCycle]
         window.isReleasedWhenClosed = false
         window.setFrameOrigin(offscreen.origin)
-        let host = NSHostingView(rootView: HistorySection(history: history, reduceMotion: true))
+        let host = SidebarHostingView(rootView: HistorySection(history: history, reduceMotion: true))
         host.sizingOptions = []
         host.frame = bounds
         window.contentView = NSView(frame: bounds)
@@ -213,25 +216,55 @@ private func checkPendingHistoryTrash(_ report: Report, controller: LmuxControll
         report.check("Relaunched History exposes the retry without any old prompt or full session ID",
                      relaunched.totalCount == 0 && visibleAfterLaunch
                          && !visibleTexts.contains { text in text.contains(privatePrompt) || ids.contains(where: text.contains) })
-        let displayedIDs = relaunched.pendingTrashSessionIDs
+        report.check("Relaunched History loads all three pending requests",
+                     Set(relaunched.pendingTrashSessionIDs) == Set(ids))
 
-        // The first transcript was put back without telling History. The other
-        // sidecar path was reused while the control was showing both requests.
+        // Change two of the pending requests while the control is already mounted.
         try fm.moveItem(at: state.appendingPathComponent(files[0].lastPathComponent), to: files[0])
         report.check("Finder-style Put Back has yet to reindex the restored session", try index.session(ids[0]) == nil)
         let reusedSidecar = files[1].deletingPathExtension()
         try fm.moveItem(at: reusedSidecar, to: state.appendingPathComponent("original-sidecar"))
         try fm.createDirectory(at: reusedSidecar, withIntermediateDirectories: false)
-        relaunched.retryPendingTrash(displayedIDs)
+        let replacement = reusedSidecar.appendingPathComponent("replacement-fixture.txt")
+        let replacementText = "Replacement sidecar fixture"
+        try replacementText.write(to: replacement, atomically: true, encoding: .utf8)
+
+        let matchingSidecar = files[2].deletingPathExtension()
+        let marker = "pending-trash-fixture.txt"
+        let markerText = "Pending sidecar fixture \(ids[2])"
+        try markerText.write(to: matchingSidecar.appendingPathComponent(marker), atomically: true, encoding: .utf8)
+        let trash = try fm.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: matchingSidecar, create: true)
+        let trashedSidecar = trash.appendingPathComponent(matchingSidecar.lastPathComponent, isDirectory: true)
+        let trashedMarker = trashedSidecar.appendingPathComponent(marker)
+        defer {
+            if (try? String(contentsOf: trashedMarker, encoding: .utf8)) == markerText {
+                do {
+                    try fm.removeItem(at: trashedSidecar)
+                    report.check("the retry fixture leaves no sidecar in the Trash", !fm.fileExists(atPath: trashedSidecar.path))
+                } catch {
+                    report.check("the retry fixture leaves no sidecar in the Trash", false, String(describing: error))
+                }
+            }
+        }
+
+        guard let button = retryButton(), button.accessibilityPerformPress?() == true else {
+            report.check("activate the mounted History Retry Trash button through accessibility", false)
+            return
+        }
         let cleared = await waitFor(2) { retryButton() == nil }
-        let pendingCount = try index.pendingTrashSessionIDs().count
-        let restored = fm.fileExists(atPath: files[0].path)
-        let keptSidecars = fm.fileExists(atPath: files[0].deletingPathExtension().path) && fm.fileExists(atPath: reusedSidecar.path)
-        report.check("History retry clears stale requests and preserves restored and replacement files",
-                     cleared && pendingCount == 0 && restored && keptSidecars,
-                     "cleared=\(cleared) pending=\(pendingCount) restored=\(restored) keptSidecars=\(keptSidecars)")
         await history.drain()
         await relaunched.drain()
+        let pendingCount = try index.pendingTrashSessionIDs().count
+        let moved = !fm.fileExists(atPath: matchingSidecar.path)
+            && (try? String(contentsOf: trashedMarker, encoding: .utf8)) == markerText
+        report.check("Activating History Retry Trash moves the matching sidecar to the Trash", moved)
+        report.check("Activating History Retry Trash clears the queue and removes the button",
+                     cleared && pendingCount == 0, "cleared=\(cleared) pending=\(pendingCount)")
+        let restored = fm.fileExists(atPath: files[0].path)
+            && fm.fileExists(atPath: files[0].deletingPathExtension().path)
+        let keptReplacement = (try? String(contentsOf: replacement, encoding: .utf8)) == replacementText
+        report.check("Activating History Retry Trash preserves restored and replacement files",
+                     restored && keptReplacement, "restored=\(restored) keptReplacement=\(keptReplacement)")
     } catch {
         report.check("pending Trash test fixture completes", false, String(describing: error))
     }

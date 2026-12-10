@@ -12,7 +12,7 @@ extension SessionIndex {
         let boundary = fromTurn ?? 1
         try chunkCwds.bind([id, boundary])
         var cwds = Set<String>()
-        let sourceCwd = canonicalDigestCwd(source?.cwd ?? "")
+        let sourceCwd = Self.indexedDigestCwd(raw: source?.cwd, stored: source?.digestCwd)
         if !sourceCwd.isEmpty { cwds.insert(sourceCwd) }
         while try chunkCwds.step() {
             // These keys were canonicalized when written. Preserve the original key
@@ -37,6 +37,11 @@ extension SessionIndex {
     func digestGeneration(_ id: String) throws -> Int64 {
         let query = try db.prepare("SELECT generation FROM digest_session_generations WHERE session_id=?")
         try query.bind([id])
+        return try query.step() ? Int64(query.int(0)) : 0
+    }
+
+    public func latestDigestInvalidationID() throws -> Int64 {
+        let query = try db.prepare("SELECT COALESCE(MAX(id), 0) FROM digest_invalidations")
         return try query.step() ? Int64(query.int(0)) : 0
     }
 
@@ -70,9 +75,14 @@ extension SessionIndex {
                       let inode = (attributes[.systemFileNumber] as? NSNumber)?.intValue,
                       source.inode == 0 || inode == source.inode else { return .blocked }
             } else {
-                let removed = try db.prepare("SELECT 1 FROM digest_transcript_tombstones WHERE session_id=? AND path=?")
-                try removed.bind([sessionID, canonicalPath])
-                if try removed.step() { return .blocked }
+                let removed = try db.prepare("SELECT path FROM digest_transcript_tombstones WHERE session_id=?")
+                try removed.bind([sessionID])
+                while try removed.step() {
+                    // Older SQLite writers record the indexed path verbatim.
+                    if let path = removed.string(0), path == canonicalPath || canonicalDigestCwd(path) == canonicalPath {
+                        return .blocked
+                    }
+                }
             }
             let restricted = try db.prepare("SELECT 1 FROM digest_ask_branch_restrictions WHERE session_id=? AND path=?")
             try restricted.bind([sessionID, canonicalPath])
@@ -123,10 +133,7 @@ extension SessionIndex {
             """)
         try query.bind([file.id])
         guard try query.step() else { return }
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.url.path),
-              (attrs[.systemFileNumber] as? NSNumber)?.intValue == file.inode,
-              (attrs[.size] as? NSNumber)?.intValue == parsed.indexedBytes,
-              try Self.fingerprint(file.url, endingAt: parsed.indexedBytes) == parsed.fingerprint else { return }
+        guard file.size == parsed.indexedBytes, file.stillMatchesSource() else { return }
         let turns = parsed.chunk.turns.map(\.uuid)
         let currentPath = canonicalDigestCwd(file.url.path)
         repeat {
@@ -157,8 +164,10 @@ extension SessionIndex {
     /// Full reindexing can preserve digest chunks that end before the first changed turn.
     func firstChangedDigestTurn(sessionID: String, in turns: [Transcript.Turn], startingAt start: Int = 1) throws -> Int? {
         let query = try db.prepare("""
-            SELECT CAST(turn AS INTEGER), turn_uuid, prompt, reply, ts FROM turns_fts
-            WHERE session_id=? AND CAST(turn AS INTEGER)>=? ORDER BY CAST(turn AS INTEGER)
+            SELECT CAST(c.c3 AS INTEGER), t.turn_uuid, t.prompt, t.reply, t.ts
+            FROM turns_fts_content c INDEXED BY digest_turn_source_session CROSS JOIN turns_fts t
+            WHERE c.c2=? AND CAST(c.c3 AS INTEGER)>=? AND t.rowid=c.id
+            ORDER BY CAST(c.c3 AS INTEGER)
             """)
         try query.bind([sessionID, start])
         while try query.step() {
@@ -185,6 +194,7 @@ extension SessionIndex {
     struct DigestSource {
         let path: String
         let cwd: String?
+        let digestCwd: String?
         let inode: Int
         let size: Int
         let indexedBytes: Int
@@ -195,11 +205,11 @@ extension SessionIndex {
 
     func digestSource(_ id: String) throws -> DigestSource? {
         let query = try db.prepare("""
-            SELECT path,cwd,file_inode,file_size,indexed_bytes,tail_fp,hidden,missing FROM sessions WHERE id=?
+            SELECT path,cwd,file_inode,file_size,indexed_bytes,tail_fp,hidden,missing,digest_cwd FROM sessions WHERE id=?
             """)
         try query.bind([id])
         guard try query.step(), let path = query.string(0) else { return nil }
-        return DigestSource(path: path, cwd: query.string(1), inode: query.int(2), size: query.int(3),
+        return DigestSource(path: path, cwd: query.string(1), digestCwd: query.string(8), inode: query.int(2), size: query.int(3),
                             indexedBytes: query.int(4), fingerprint: query.data(5), hidden: query.int(6) != 0,
                             missing: query.int(7) != 0)
     }

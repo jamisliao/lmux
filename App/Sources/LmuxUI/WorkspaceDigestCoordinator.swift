@@ -5,7 +5,7 @@ import OSLog
 protocol WorkspaceDigestPersistence: Sendable {
     func pendingDigestBatches(limit: Int, excluding: Set<DigestBatchKey>, now: Date) async -> [PendingDigestBatch]
     func pendingWorkspaceOverviews(limit: Int, excluding: Set<DigestOverviewKey>, now: Date) async -> [WorkspaceDigestSnapshot]
-    func recentWorkspaceDigest(cwd: String, windowSeconds: TimeInterval, now: Date) async -> WorkspaceDigestSnapshot
+    func workspaceDigestSnapshot(canonicalCwd: String, windowSeconds: TimeInterval, now: Date) async -> WorkspaceDigestSnapshot?
     func saveDigestChunk(batch: PendingDigestBatch, summary: String, now: Date) async -> Bool
     func saveWorkspaceOverview(cwd: String, overview: String, sourceRevision: Int64,
                                earliestInputEnd: Date, latestInputEnd: Date, now: Date) async -> Bool
@@ -111,6 +111,8 @@ public actor WorkspaceDigestCoordinator {
                 finishWrite()
                 guard saved, canContinue(run) else { return saved }
                 changedCwd = batch.cwd
+                await onDigestUpdated(batch.cwd)
+                guard canContinue(run) else { return true }
             } catch {
                 guard canContinue(run) else { return false }
                 batchFailures[batch.key] = clock().addingTimeInterval(cooldown)
@@ -120,14 +122,14 @@ public actor WorkspaceDigestCoordinator {
 
         let overviewInput: WorkspaceDigestSnapshot?
         if let changedCwd {
-            overviewInput = await storage.recentWorkspaceDigest(cwd: changedCwd, windowSeconds: window, now: clock())
+            overviewInput = await storage.workspaceDigestSnapshot(canonicalCwd: changedCwd, windowSeconds: window, now: clock())
         } else {
             overviewInput = await storage.pendingWorkspaceOverviews(
                 limit: 1, excluding: Set(overviewFailures.keys), now: started
             ).first
         }
         let overviewCwd = await updateOverview(overviewInput, run: run)
-        if let cwd = changedCwd ?? overviewCwd, canContinue(run) {
+        if let cwd = overviewCwd, canContinue(run) {
             await onDigestUpdated(cwd)
         }
         return changedCwd != nil || overviewCwd != nil

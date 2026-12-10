@@ -7,9 +7,20 @@ extension SessionIndex {
         """
 
     static func migrateDigestTurnLookup(_ db: SQLiteDB) throws {
-        // The existing FTS5 schema stores session_id in its third content column (c2).
-        // SQLite maintains this index for writes through the virtual table, including legacy writers.
-        try db.exec("CREATE INDEX IF NOT EXISTS digest_turn_source_session ON turns_fts_content(c2)")
+        // The FTS5 content table stores session_id and turn in c2 and c3. SQLite
+        // maintains this index for writes through the virtual table from all versions.
+        func sourceIndexCoversTurn() throws -> Bool {
+            try db.prepare("SELECT 1 FROM pragma_index_xinfo('digest_turn_source_session') WHERE cid=-2").step()
+        }
+        if try !sourceIndexCoversTurn() {
+            try db.transaction {
+                guard try !sourceIndexCoversTurn() else { return }
+                try db.exec("""
+                    DROP INDEX IF EXISTS digest_turn_source_session;
+                    CREATE INDEX digest_turn_source_session ON turns_fts_content(c2, CAST(c3 AS INTEGER));
+                    """)
+            }
+        }
         func schemaIsCurrent() throws -> Bool {
             let query = try db.prepare("""
                 SELECT COUNT(*) FROM sqlite_master WHERE type='table'
@@ -87,10 +98,16 @@ extension SessionIndex {
     func deleteIndexedTurns(sessionID: String, fromTurn: Int? = nil) throws {
         // The FTS source remains authoritative for privacy cleanup.
         if let fromTurn {
-            try db.run("DELETE FROM turns_fts WHERE session_id=? AND CAST(turn AS INTEGER)>=?", [sessionID, fromTurn])
+            try db.run("""
+                DELETE FROM turns_fts WHERE rowid IN (
+                  SELECT id FROM turns_fts_content WHERE c2=? AND CAST(c3 AS INTEGER)>=?
+                )
+                """, [sessionID, fromTurn])
             try db.run("DELETE FROM digest_turn_lookup WHERE session_id=? AND turn>=?", [sessionID, fromTurn])
         } else {
-            try db.run("DELETE FROM turns_fts WHERE session_id=?", [sessionID])
+            try db.run("""
+                DELETE FROM turns_fts WHERE rowid IN (SELECT id FROM turns_fts_content WHERE c2=?)
+                """, [sessionID])
             try db.run("DELETE FROM digest_turn_lookup WHERE session_id=?", [sessionID])
         }
     }
@@ -132,7 +149,7 @@ extension SessionIndex {
               WHERE (source.updated>=?1 OR source.updated IS NULL) AND source.id=d.session_id AND d.ts IS NULL
             )
             SELECT s.id, s.cwd, s.updated, COALESCE(g.generation, 0),
-                   d.turn, t.prompt, t.reply, t.ts
+                   d.turn, t.prompt, t.reply, t.ts, s.digest_cwd
             FROM recent d CROSS JOIN sessions s CROSS JOIN turns_fts t
             LEFT JOIN digest_session_generations g ON g.session_id=s.id
             WHERE s.id=d.session_id AND t.rowid=d.fts_rowid AND t.session_id=d.session_id AND t.turn=d.turn
@@ -177,10 +194,11 @@ extension SessionIndex {
             if id != sessionID {
                 finishBatch()
                 sessionID = id
-                cwd = canonicalDigestCwd(query.string(1) ?? "")
+                cwd = Self.currentDigestCwd(raw: query.string(1), stored: query.string(8))
                 updated = query.optDouble(2).map(Date.init(timeIntervalSince1970:)) ?? now
                 generation = Int64(query.int(3))
             }
+            guard !cwd.isEmpty else { continue }
             let turn = query.int(4)
             let timestamp = Self.parseDate(query.string(7))
             guard (timestamp ?? updated) > cutoff else { continue }
@@ -195,20 +213,20 @@ extension SessionIndex {
 
     @discardableResult
     public func saveDigestChunk(batch: PendingDigestBatch, summary: String, now: Date) throws -> Bool {
-        let cwd = canonicalDigestCwd(batch.cwd)
-        guard !cwd.isEmpty, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard !batch.cwd.isEmpty, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               batch.startTurn > 0, batch.startTurn <= batch.endTurn, batch.endTurn - batch.startTurn < 4,
               batch.endTimestamp > now.addingTimeInterval(-Self.digestWindow) else { return false }
         return try db.transaction {
             let source = try db.prepare("""
-                SELECT s.cwd, COALESCE(g.generation, 0)
+                SELECT s.cwd, COALESCE(g.generation, 0), s.digest_cwd
                 FROM sessions s LEFT JOIN digest_session_generations g ON g.session_id=s.id
                 WHERE s.id=? AND s.hidden=0 AND s.missing=0 AND s.file_size>=0 AND s.turn_count>=?
                   AND NOT EXISTS(SELECT 1 FROM digest_rewinds r WHERE r.session_id=s.id)
                 """)
             try source.bind([batch.sessionID, batch.endTurn])
-            guard try source.step(), canonicalDigestCwd(source.string(0) ?? "") == cwd,
-                  Int64(source.int(1)) == batch.sourceGeneration else { return false }
+            guard try source.step(), Int64(source.int(1)) == batch.sourceGeneration else { return false }
+            let cwd = Self.currentDigestCwd(raw: source.string(0), stored: source.string(2))
+            guard cwd == batch.cwd else { return false }
             try db.run("""
                 INSERT INTO session_digest_chunks(session_id,cwd,start_turn,end_turn,start_ts,end_ts,summary,created_at)
                 SELECT ?,?,?,?,?,?,?,?
@@ -241,7 +259,7 @@ extension SessionIndex {
             try query.bind([cutoff, cutoff])
             var inputs: [WorkspaceDigestSnapshot] = []
             while inputs.count < limit, try query.step() {
-                guard let cwd = query.string(0) else { continue }
+                guard let cwd = query.string(0), canonicalDigestCwd(cwd) == cwd else { continue }
                 let key = DigestOverviewKey(cwd: cwd, sourceRevision: Int64(query.int(1)))
                 if !excluding.contains(key) {
                     inputs.append(try workspaceDigestSnapshot(cwd: cwd, windowSeconds: Self.digestWindow, now: now))
@@ -251,11 +269,12 @@ extension SessionIndex {
         }
     }
 
+    /// Stores an overview for the workspace key returned by `pendingWorkspaceOverviews`.
     @discardableResult
-    public func saveWorkspaceOverview(cwd raw: String, overview: String, sourceRevision: Int64, earliestInputEnd: Date,
+    public func saveWorkspaceOverview(cwd: String, overview: String, sourceRevision: Int64, earliestInputEnd: Date,
                                       latestInputEnd: Date, now: Date) throws -> Bool {
-        let cwd = canonicalDigestCwd(raw)
-        guard !cwd.isEmpty, !overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard !cwd.isEmpty, canonicalDigestCwd(cwd) == cwd,
+              !overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               earliestInputEnd <= latestInputEnd,
               earliestInputEnd > now.addingTimeInterval(-Self.digestWindow) else { return false }
         return try db.transaction {
@@ -278,7 +297,12 @@ extension SessionIndex {
 
     public func recentWorkspaceDigest(cwd raw: String, windowSeconds: TimeInterval = 10_800,
                                       now: Date = Date()) throws -> WorkspaceDigestSnapshot {
-        let cwd = canonicalDigestCwd(raw)
+        try recentWorkspaceDigest(canonicalCwd: canonicalDigestCwd(raw), windowSeconds: windowSeconds, now: now)
+    }
+
+    /// Reads the digest using a previously resolved workspace key.
+    public func recentWorkspaceDigest(canonicalCwd cwd: String, windowSeconds: TimeInterval = 10_800,
+                                      now: Date = Date()) throws -> WorkspaceDigestSnapshot {
         guard !cwd.isEmpty, windowSeconds > 0 else { return WorkspaceDigestSnapshot(cwd: cwd) }
         return try db.readTransaction {
             try workspaceDigestSnapshot(cwd: cwd, windowSeconds: windowSeconds, now: now)

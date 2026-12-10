@@ -208,7 +208,7 @@ public final class HistoryModel: WorkspaceDigestPersistence {
                     self.refreshCount += 1
                     if !self.query.isEmpty { self.scheduleSearch(delay: 0) }
                     self.deliverDigestInvalidations(invalidations)
-                    self.onDidRefresh?()
+                    if all != nil { self.onDidRefresh?() }
                     completion?()
                 }
             }
@@ -234,6 +234,9 @@ public final class HistoryModel: WorkspaceDigestPersistence {
                                                 codex: URL) throws -> SessionIndex {
         if let index = box.index { return index }
         let index = try SessionIndex(databaseURL: db, projectsRoot: root, archiveDirectory: archive, codexHome: codex)
+        // A new History connection has no published snapshots from previous runs.
+        // Keep invalidations that commit after this point, including during initial refresh.
+        box.digestInvalidationCursor = try index.latestDigestInvalidationID()
         box.index = index
         return index
     }
@@ -276,14 +279,14 @@ public final class HistoryModel: WorkspaceDigestPersistence {
 
     public func pendingDigestBatches(limit: Int = 1, excluding: Set<DigestBatchKey> = [],
                                      now: Date = Date()) async -> [PendingDigestBatch] {
-        (try? await digestOperation("Read pending digest batches") {
+        (try? await digestOperation("Read pending digest batches", publishInvalidations: true) {
             try $0.pendingDigestBatches(limit: limit, excluding: excluding, now: now)
         }) ?? []
     }
 
     public func pendingWorkspaceOverviews(limit: Int = 1, excluding: Set<DigestOverviewKey> = [],
                                           now: Date = Date()) async -> [WorkspaceDigestSnapshot] {
-        (try? await digestOperation("Read pending workspace overviews") {
+        (try? await digestOperation("Read pending workspace overviews", publishInvalidations: true) {
             try $0.pendingWorkspaceOverviews(limit: limit, excluding: excluding, now: now)
         }) ?? []
     }
@@ -317,10 +320,15 @@ public final class HistoryModel: WorkspaceDigestPersistence {
     }
 
     public func recentWorkspaceDigest(cwd: String, windowSeconds: TimeInterval = 10_800,
-                                      now: Date = Date()) async -> WorkspaceDigestSnapshot {
-        (try? await digestOperation("Read workspace digest") {
-            try $0.recentWorkspaceDigest(cwd: cwd, windowSeconds: windowSeconds, now: now)
-        }) ?? WorkspaceDigestSnapshot(cwd: canonicalDigestCwd(cwd))
+                                      now: Date = Date()) async -> WorkspaceDigestSnapshot? {
+        await workspaceDigestSnapshot(canonicalCwd: canonicalDigestCwd(cwd), windowSeconds: windowSeconds, now: now)
+    }
+
+    func workspaceDigestSnapshot(canonicalCwd: String, windowSeconds: TimeInterval = 10_800,
+                                 now: Date = Date()) async -> WorkspaceDigestSnapshot? {
+        try? await digestOperation("Read workspace digest") {
+            try $0.recentWorkspaceDigest(canonicalCwd: canonicalCwd, windowSeconds: windowSeconds, now: now)
+        }
     }
 
     public func prepareDigestRewind(sessionID: String, fromTurnUUID: String,
@@ -442,10 +450,14 @@ public final class HistoryModel: WorkspaceDigestPersistence {
         hits.removeAll { $0.session.id == id }
         let box = box
         queue.async { [weak self] in
-            do { try box.index?.setHidden(id) }
-            catch { historyDigestLog.error("Hide session: \(String(describing: error), privacy: .private)") }
-            let invalidations = box.drainDigestInvalidations()
-            DispatchQueue.main.async { self?.deliverDigestInvalidations(invalidations) }
+            do {
+                try box.index?.setHidden(id) {
+                    let invalidations = box.drainDigestInvalidations()
+                    DispatchQueue.main.async { self?.deliverDigestInvalidations(invalidations) }
+                }
+            } catch {
+                historyDigestLog.error("Hide session: \(String(describing: error), privacy: .private)")
+            }
         }
     }
 
@@ -468,13 +480,22 @@ public final class HistoryModel: WorkspaceDigestPersistence {
         guard let firstID = ids.first else { completion(.success([]), false); return }
         let box = box
         queue.async { [weak self] in
+            var committed = false
             let result = Result {
                 guard let index = box.index else { throw SessionIndexError.notFound(firstID) }
                 var moved: [URL] = []
                 var failure: Error?
                 for id in ids {
                     do {
-                        moved += try onlyPending ? index.retryPendingTrash(id) : index.moveToTrash(id)
+                        if onlyPending {
+                            moved += try index.retryPendingTrash(id)
+                        } else {
+                            moved += try index.moveToTrash(id) {
+                                committed = true
+                                let invalidations = box.drainDigestInvalidations()
+                                DispatchQueue.main.async { self?.deliverDigestInvalidations(invalidations) }
+                            }
+                        }
                     } catch {
                         historyDigestLog.error("Move transcript to Trash: \(String(describing: error), privacy: .private)")
                         failure = failure ?? error
@@ -485,15 +506,14 @@ public final class HistoryModel: WorkspaceDigestPersistence {
             }
             let pendingTrash = box.readPendingTrashSessionIDs()
             let invalidations = box.drainDigestInvalidations()
-            let wasInvalidated = invalidations.contains { $0.sessionID == firstID }
             let original: SessionRecord?
-            if !onlyPending, case .failure = result, !wasInvalidated, pendingTrash != nil,
+            if !onlyPending, case .failure = result, !committed, pendingTrash != nil,
                let record = try? box.index?.session(firstID), !record.isHidden {
                 original = record
             } else {
                 original = nil
             }
-            let removalCommitted = !onlyPending && ((try? result.get()) != nil || wasInvalidated
+            let removalCommitted = !onlyPending && ((try? result.get()) != nil || committed
                 || (original == nil && pendingTrash?.contains(firstID) == true))
             DispatchQueue.main.async {
                 if let self {

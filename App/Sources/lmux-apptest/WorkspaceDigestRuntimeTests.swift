@@ -16,7 +16,109 @@ func runWorkspaceDigestRuntimeChecks(_ report: Report) async {
     report.check("injected deterministic model is available to the digest runtime", injected.digestCoordinator != nil)
     report.check("no working directory yields no cached digest", injected.warmWorkspaceDigest(for: "") == nil)
     await runColdDigestStartupCheck(report)
+    await runDigestReadRecoveryCheck(report, runtime: runtime)
+    await runDigestSelectionSymlinkCheck(report, runtime: runtime)
     await runPublishedDigestExpiryCheck(report, runtime: runtime)
+}
+
+@MainActor
+private func runDigestReadRecoveryCheck(_ report: Report, runtime: GhosttyRuntime) async {
+    await withDigestReadFixture(runtime: runtime) { controller, digestRuntime, cwd, project in
+        let fm = FileManager.default
+        try fm.createDirectory(at: controller.history.databaseURL, withIntermediateDirectories: false)
+        digestRuntime.start(cwd: nil)
+        await digestRuntime.setSelection(cwd.path)?.value
+        await controller.history.refresh()
+        report.check("a failed SQLite digest read leaves the selected workspace uncached",
+                     controller.history.lastError != nil && controller.model.workspaceDigest == nil
+                        && controller.warmWorkspaceDigest(for: cwd.path) == nil)
+
+        // Opening the fixture as SQLite applies the database's private file permissions.
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: controller.history.databaseURL.path)
+        try fm.removeItem(at: controller.history.databaseURL)
+        let summary = try seedDigestReadFixture(history: controller.history, cwd: cwd, project: project)
+        await controller.history.refresh()
+        let recovered = await waitFor(2) { controller.model.workspaceDigest?.chunks.first?.summary == summary }
+        report.check("successful History refresh retries the selected workspace after a failed digest read",
+                     controller.history.lastError == nil && recovered)
+    } onError: {
+        report.check("digest read recovery fixture completes", false, String(describing: $0))
+    }
+}
+
+@MainActor
+private func runDigestSelectionSymlinkCheck(_ report: Report, runtime: GhosttyRuntime) async {
+    await withDigestReadFixture(runtime: runtime) { controller, digestRuntime, cwd, project in
+        let summary = try seedDigestReadFixture(history: controller.history, cwd: cwd, project: project)
+        let alias = cwd.deletingLastPathComponent().appendingPathComponent("alias")
+        let selectedKey = canonicalDigestCwd(alias.path)
+        digestRuntime.start(cwd: nil)
+        let load = digestRuntime.setSelection(alias.path)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: cwd)
+        await load?.value
+        let originalLoaded = await waitFor(2) {
+            controller.model.workspaceDigest?.cwd == selectedKey
+        }
+        report.check("an asynchronous digest load uses the workspace key captured at selection",
+                     originalLoaded && controller.model.workspaceDigest?.chunks.isEmpty == true,
+                     "captured=\(selectedKey) loaded=\(controller.model.workspaceDigest?.cwd ?? "none")")
+
+        await digestRuntime.setSelection(alias.path)?.value
+        report.check("a new selection resolves the symlink and loads the target workspace digest",
+                     controller.model.workspaceDigest?.cwd == canonicalDigestCwd(cwd.path)
+                        && controller.model.workspaceDigest?.chunks.first?.summary == summary)
+    } onError: {
+        report.check("digest selection symlink fixture completes", false, String(describing: $0))
+    }
+}
+
+@MainActor
+private func withDigestReadFixture(runtime: GhosttyRuntime,
+                                   body: (LmuxController, WorkspaceDigestRuntime, URL, URL) async throws -> Void,
+                                   onError: (Error) -> Void) async {
+    let fm = FileManager.default
+    var isolated = paths
+    isolated.stateDir = fm.temporaryDirectory.appendingPathComponent("digest-read-" + UUID().uuidString.prefix(8))
+    let cwd = isolated.stateDir.appendingPathComponent("workspace")
+    let project = isolated.claudeProjects.appendingPathComponent(SessionIndex.projectDirectoryName(forCwd: cwd.path))
+    let controller = LmuxController(runtime: runtime, paths: isolated, headless: true, digestModel: UnavailableDigestModel())
+    controller.history.helper = nil
+    defer {
+        controller.shutdown()
+        try? fm.removeItem(at: project)
+        try? fm.removeItem(at: isolated.stateDir)
+    }
+    guard let digestRuntime = controller.workspaceDigestRuntime else {
+        onError(CocoaError(.featureUnsupported))
+        return
+    }
+    do {
+        try fm.createDirectory(at: cwd, withIntermediateDirectories: true)
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        try await body(controller, digestRuntime, cwd, project)
+    } catch {
+        onError(error)
+    }
+    await controller.waitForWorkspaceDigestShutdown()
+    await controller.history.drain()
+}
+
+@MainActor
+private func seedDigestReadFixture(history: HistoryModel, cwd: URL, project: URL) throws -> String {
+    let sessionID = UUID().uuidString.lowercased()
+    let now = Date()
+    let turns = (1...4).map { FixtureTurn(prompt: "Read fixture prompt \($0)", reply: "Read fixture reply \($0)") }
+    try fixtureJSONL(session: sessionID, cwd: cwd.path, turns: turns, start: now.addingTimeInterval(-120))
+        .write(to: project.appendingPathComponent(sessionID + ".jsonl"), atomically: true, encoding: .utf8)
+    let index = try SessionIndex(databaseURL: history.databaseURL, projectsRoot: history.projectsRoot, archiveDirectory: nil)
+    try index.refresh()
+    let summary = "The workspace digest was read from SQLite."
+    let batches = try index.pendingDigestBatches(limit: 100, now: now)
+    guard let batch = batches.first(where: { $0.sessionID == sessionID }),
+          try index.saveDigestChunk(batch: batch, summary: summary, now: now) else {
+        throw CocoaError(.fileWriteUnknown)
+    }
+    return summary
 }
 
 private final class DelayedAvailabilityModel: LocalDigestModel, @unchecked Sendable {
@@ -236,7 +338,7 @@ private func runWorkspaceDigestCLICheck(_ report: Report, fixture: DigestCLIFixt
         if fixture != .chunksOnly {
             let snapshot = try index.recentWorkspaceDigest(cwd: cwd.path, now: now)
             guard let earliest = snapshot.chunks.first?.endTimestamp, let latest = snapshot.latestChunkTimestamp,
-                  try index.saveWorkspaceOverview(cwd: cwd.path, overview: cachedOverview,
+                  try index.saveWorkspaceOverview(cwd: snapshot.cwd, overview: cachedOverview,
                                                    sourceRevision: snapshot.sourceRevision,
                                                    earliestInputEnd: earliest, latestInputEnd: latest, now: now) else {
                 report.check("digest CLI fixture persists its initial overview", false, fixture.rawValue)

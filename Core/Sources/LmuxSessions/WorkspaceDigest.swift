@@ -122,7 +122,7 @@ public struct DigestOverviewKey: Sendable, Hashable {
     public let sourceRevision: Int64
 
     public init(cwd: String, sourceRevision: Int64) {
-        self.cwd = canonicalDigestCwd(cwd)
+        self.cwd = cwd
         self.sourceRevision = sourceRevision
     }
 }
@@ -161,6 +161,38 @@ public enum AskTranscriptAccess: Sendable, Equatable {
 
 extension SessionIndex {
     static let digestWindow: TimeInterval = 3 * 60 * 60
+
+    /// Older rows without a captured key can use their literal path. Resolving an
+    /// arbitrary alias here could attach previously indexed turns to a new target.
+    static func indexedDigestCwd(raw: String?, stored: String?) -> String {
+        if let stored { return stored }
+        guard let raw, raw.hasPrefix("/") else { return "" }
+        return URL(fileURLWithPath: raw).standardizedFileURL.path
+    }
+
+    static func currentDigestCwd(raw: String?, stored: String?) -> String {
+        let indexed = indexedDigestCwd(raw: raw, stored: stored)
+        guard !indexed.isEmpty, let raw, canonicalDigestCwd(raw) == indexed else { return "" }
+        return indexed
+    }
+
+    static func migrateDigestWorkspaceKeys(_ db: SQLiteDB) throws {
+        func hasKeyColumn() throws -> Bool {
+            let query = try db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='digest_cwd'")
+            return try query.step()
+        }
+        guard try !hasKeyColumn() else { return }
+        try db.transaction {
+            guard try !hasKeyColumn() else { return }
+            try db.exec("""
+                ALTER TABLE sessions ADD COLUMN digest_cwd TEXT;
+                UPDATE sessions SET digest_cwd=(
+                  SELECT CASE WHEN MIN(cwd)=MAX(cwd) THEN MIN(cwd) ELSE '' END
+                  FROM session_digest_chunks WHERE session_id=sessions.id
+                ) WHERE id IN (SELECT session_id FROM session_digest_chunks);
+                """)
+        }
+    }
 
     static let digestSchema = """
     CREATE TABLE IF NOT EXISTS session_digest_chunks(

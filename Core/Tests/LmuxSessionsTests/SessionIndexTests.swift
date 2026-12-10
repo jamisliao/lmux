@@ -824,6 +824,46 @@ func koreanFixture() -> Fixture {
         #expect(try idx.refresh().unchanged == 1)
         #expect(try idx.session(sid1)?.isHidden == true)
     }
+
+    @Test func publishesCommittedPrivacyChangesBeforeMovingResidualFiles() throws {
+        let env = try Env()
+        let index = try env.index()
+        let source = try env.write(koreanFixture())
+        let sidecar = source.deletingPathExtension()
+        let fm = FileManager.default
+        try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        try index.refresh()
+
+        let observer = try env.index()
+        var hideEvents: [DigestInvalidation] = []
+        try index.setHidden(sid1, onCommit: {
+            let record = try? observer.session(sid1)
+            #expect(record?.isHidden == true)
+            #expect(record?.isArchived == false)
+            hideEvents = (try? observer.digestInvalidations(after: 0)) ?? []
+        })
+        #expect(!hideEvents.isEmpty)
+        #expect(try observer.session(sid1)?.isArchived == true)
+
+        var trashPublished = false
+        let moved = env.root.appendingPathComponent("moved-transcript")
+        #expect(throws: CocoaError(.fileWriteNoPermission)) {
+            try index.moveToTrash(sid1, onCommit: {
+                #expect((try? observer.session(sid1)) == nil)
+                #expect((try? observer.pendingTrashSessionIDs()) == [sid1])
+                trashPublished = true
+            }) { item in
+                guard item.pathExtension == "jsonl" else {
+                    #expect(trashPublished)
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                #expect(!trashPublished)
+                try fm.moveItem(at: item, to: moved)
+                return moved
+            }
+        }
+        #expect(trashPublished)
+    }
 }
 
 /// Read-only measurement against the real corpus. Opt in with

@@ -50,6 +50,113 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func pendingBatchesKeepTheWorkspaceFromIndexingAcrossAReopen(rewrite: Bool) throws {
+        let env = try Env()
+        let workspace = env.root.appendingPathComponent("workspace")
+        let other = env.root.appendingPathComponent("other")
+        let alias = env.root.appendingPathComponent("alias")
+        let fm = FileManager.default
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: workspace)
+        var transcript = fixture(cwd: alias.path)
+        let index = try indexed(env, transcript)
+        let key = canonicalDigestCwd(workspace.path)
+        #expect(try index.pendingDigestBatches(now: now).first?.cwd == key)
+
+        try fm.removeItem(at: alias)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: other)
+        let reopened = try env.index(archiving: false)
+        #expect(try reopened.pendingDigestBatches(now: now).isEmpty)
+
+        let count = transcript.lines.count
+        transcript.prompt("Later prompt")
+        transcript.reply("Later reply")
+        if rewrite {
+            transcript.lines[0] = transcript.lines[0].replacingOccurrences(of: "Prompt 1", with: "Revised turn")
+            try env.write(transcript)
+        } else {
+            try env.append(transcript.lines.dropFirst(count).joined(separator: "\n") + "\n", to: transcript)
+        }
+        let refresh = try reopened.refresh()
+        #expect(rewrite ? refresh.reindexed == 1 : refresh.appended == 1)
+        #expect(try reopened.pendingDigestBatches(now: now).isEmpty)
+    }
+
+    @Test func migrationRetainsWorkspaceKeysRecordedByLegacyChunks() throws {
+        let env = try Env()
+        let workspace = env.root.appendingPathComponent("workspace")
+        let alias = env.root.appendingPathComponent("alias")
+        let fm = FileManager.default
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: workspace)
+        let key = canonicalDigestCwd(workspace.path)
+        let db = try SQLiteDB(path: env.root.appendingPathComponent("legacy.db").path)
+        try db.exec(SessionIndex.schema.replacingOccurrences(of: "  digest_cwd TEXT,\n", with: ""))
+        for id in [sid1, sid2] {
+            try db.run("""
+                INSERT INTO sessions(id,project_dir,path,cwd,turn_count,updated) VALUES(?,?,?,?,?,?)
+                """, [id, "legacy", "/tmp/\(id).jsonl", alias.path, 5, now.timeIntervalSince1970])
+            for turn in 1...5 {
+                try db.run("""
+                    INSERT INTO turns_fts(prompt,reply,session_id,turn,ts) VALUES(?,?,?,?,?)
+                    """, ["Earlier prompt", "Earlier reply", id, turn, "2026-10-01T10:00:10Z"])
+            }
+        }
+        try db.run("""
+            INSERT INTO session_digest_chunks(session_id,cwd,start_turn,end_turn,start_ts,end_ts,summary,created_at)
+            VALUES(?,?,1,1,?,?,?,?)
+            """, [sid1, key, now.timeIntervalSince1970 - 90, now.timeIntervalSince1970 - 90, "Earlier chunk",
+                   now.timeIntervalSince1970 - 80])
+
+        let index = try SessionIndex(databaseURL: env.root.appendingPathComponent("legacy.db"),
+                                     projectsRoot: env.projects, archiveDirectory: nil)
+        let batches = try index.pendingDigestBatches(limit: 10, now: now)
+        #expect(batches.map(\.sessionID) == [sid1])
+        #expect(batches.first?.cwd == key)
+        #expect(try index.session(sid2)?.cwd == alias.path)
+    }
+
+    @Test func chunkSaveRejectsAWorkspaceChangedDuringInference() throws {
+        let env = try Env()
+        let workspace = env.root.appendingPathComponent("workspace")
+        let other = env.root.appendingPathComponent("other")
+        let fm = FileManager.default
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        let index = try indexed(env, fixture(cwd: workspace.path))
+        let batch = try #require(index.pendingDigestBatches(now: now).first)
+
+        try fm.moveItem(at: workspace, to: env.root.appendingPathComponent("previous"))
+        try fm.createSymbolicLink(at: workspace, withDestinationURL: other)
+        #expect(!(try index.saveDigestChunk(batch: batch, summary: "Original workspace", now: now)))
+        #expect(try index.recentWorkspaceDigest(cwd: other.path, now: now).chunks.isEmpty)
+    }
+
+    @Test func overviewSaveKeepsRevisionsScopedToTheCapturedKey() throws {
+        let env = try Env()
+        let workspace = env.root.appendingPathComponent("workspace")
+        let other = env.root.appendingPathComponent("other")
+        let fm = FileManager.default
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        let index = try indexed(env, fixture(cwd: workspace.path), fixture(sid2, cwd: other.path))
+        for batch in try index.pendingDigestBatches(limit: 2, now: now) {
+            #expect(try index.saveDigestChunk(batch: batch, summary: batch.sessionID, now: now))
+        }
+        let key = canonicalDigestCwd(workspace.path)
+        let input = try #require(index.pendingWorkspaceOverviews(limit: 2, now: now).first { $0.cwd == key })
+        let originalWorkKey = input.overviewWorkKey
+
+        try fm.moveItem(at: workspace, to: env.root.appendingPathComponent("previous"))
+        try fm.createSymbolicLink(at: workspace, withDestinationURL: other)
+        #expect(input.overviewWorkKey == originalWorkKey)
+        #expect(!(try saveOverview(index, for: input)))
+        #expect(try index.recentWorkspaceDigest(cwd: other.path, now: now).overview == nil)
+        #expect(try index.pendingWorkspaceOverviews(now: now).first?.cwd == canonicalDigestCwd(other.path))
+    }
+
     // @feature: ask-context-ai-digest.feature
     // @scenario: 背景增量整理新對話回合並更新工作區脈絡總結
     @Test func offersFullAndIdleBatchesBeforeLimitingAndSkipsStoredRanges() throws {
@@ -151,8 +258,12 @@ import Testing
             }
             try legacy.run("UPDATE sessions SET indexed_bytes=128,turn_count=8 WHERE id=?", [sid2])
         }
-        let appended = try index.pendingDigestBatches(excluding: Set(batches.map(\.key)), now: now)
-        #expect(appended.first?.turns.map(\.prompt) == (5...8).map { "Appended prompt \($0)" })
+        // A pre-signature writer cannot prove it only appended. Re-offer the
+        // existing turns at a new generation, alongside the newly indexed tail.
+        let appended = try index.pendingDigestBatches(limit: 2, excluding: Set(batches.map(\.key)), now: now)
+        #expect(appended.count == 2)
+        #expect(appended.first?.key != batches.first?.key)
+        #expect(appended.last?.turns.map(\.prompt) == (5...8).map { "Appended prompt \($0)" })
     }
 
     @Test func pendingDigestRepairsOnlyTheSourcesChangedByALegacyWriter() throws {
@@ -201,13 +312,13 @@ import Testing
                 return 0
             }, counter)
             defer { sqlite3_progress_handler(index.db.handle, 0, nil, nil) }
-            return try index.pendingDigestBatches(excluding: [covered.key], now: now)
+            return try index.pendingDigestBatches(limit: 2, excluding: [covered.key], now: now)
         }
         #expect(calls <= 20)
-        #expect(batches.map(\.sessionID) == [sid2])
-        #expect(batches.first?.turns.map(\.prompt) == (5...8).map { "Appended prompt \($0)" })
-        #expect(batches.first?.turns.first?.timestamp == nil)
-        #expect(batches.first?.startTimestamp == now)
+        #expect(batches.map(\.sessionID) == [sid2, sid2])
+        #expect(batches.last?.turns.map(\.prompt) == (5...8).map { "Appended prompt \($0)" })
+        #expect(batches.last?.turns.first?.timestamp == nil)
+        #expect(batches.last?.startTimestamp == now)
         #expect(!(try index.digestTurnProjectionNeedsRepair(for: sid2)))
     }
 

@@ -17,8 +17,8 @@ extension LmuxController {
     func configureAskContextLoader() {
         askStore.onContextPromotion = { [weak self] session in self?.populateLegacyAskContext(session) }
         askContextLoader = AskSessionContextLoader(
-            warmSnapshot: { [weak self] cwd in self?.warmWorkspaceDigest(for: cwd) },
-            loadSnapshot: { [weak self] cwd in await self?.workspaceDigestRuntime?.snapshot(cwd) },
+            warmSnapshot: { [weak self] key in self?.workspaceDigestRuntime?.warmSnapshot(key) },
+            loadSnapshot: { [weak self] key in await self?.workspaceDigestRuntime?.snapshot(forKey: key) },
             availability: { [weak self] in self?.digestAvailability ?? .unsupportedOS },
             transcriptAccess: { [weak self] source in
                 guard let self else { return .blocked }
@@ -82,6 +82,9 @@ final class WorkspaceDigestRuntime {
         history.onDidRefresh = { [weak self] in
             guard let self, !self.stopped else { return }
             self.refreshAvailability()
+            if let key = self.selectedKey, self.warmSnapshot(key) == nil {
+                self.reloadSelected(key)
+            }
             Task { await self.coordinator.triggerNow() }
         }
         let initial = setSelection(cwd)
@@ -142,14 +145,13 @@ final class WorkspaceDigestRuntime {
         return snapshot
     }
 
-    func snapshot(_ raw: String) async -> WorkspaceDigestSnapshot? {
-        let cwd = canonicalDigestCwd(raw)
+    fileprivate func snapshot(forKey cwd: String) async -> WorkspaceDigestSnapshot? {
         guard !cwd.isEmpty, !stopped else { return nil }
         if let cached = warmSnapshot(cwd) { return cached }
         guard FileManager.default.fileExists(atPath: history.databaseURL.path) else { return nil }
         let revision = revisions[cwd, default: 0]
-        let snapshot = await history.recentWorkspaceDigest(cwd: cwd)
-        guard !stopped, !Task.isCancelled, revision == revisions[cwd, default: 0], isCurrent(snapshot) else { return nil }
+        guard let snapshot = await history.workspaceDigestSnapshot(canonicalCwd: cwd), snapshot.cwd == cwd,
+              !stopped, !Task.isCancelled, revision == revisions[cwd, default: 0], isCurrent(snapshot) else { return nil }
         if interestedCwds.contains(cwd) {
             snapshots[cwd] = snapshot
             scheduleExpiry()
@@ -163,7 +165,7 @@ final class WorkspaceDigestRuntime {
         let generation = selectedReloadGeneration
         return Task { [weak self] in
             guard let self else { return }
-            let result = await self.snapshot(key)
+            let result = await self.snapshot(forKey: key)
             guard !self.stopped, generation == self.selectedReloadGeneration, key == self.selectedKey else { return }
             self.controller?.model.workspaceDigest = result.flatMap { self.isCurrent($0) ? $0 : nil }
             self.scheduleExpiry()

@@ -1,0 +1,52 @@
+import Testing
+@testable import LmuxSessions
+
+extension WorkspaceDigestTests {
+    @Test(arguments: ["hide", "purge", "delete", "missing", "rewrite"])
+    func legacyWriterInvalidatesStoredAndInFlightDigests(_ mutation: String) throws {
+        let env = try Env()
+        let source = fixture(count: 8)
+        let index = try indexed(env, source, fixture(sid2, cwd: "/tmp/other-digest-project"))
+        let batches = try index.pendingDigestBatches(limit: 10, now: now)
+        let first = try #require(batches.first { $0.sessionID == sid1 })
+        let other = try #require(batches.first { $0.sessionID == sid2 })
+        try #require(try index.saveDigestChunk(batch: first, summary: "Old summary", now: now))
+        try #require(try index.saveDigestChunk(batch: other, summary: "Unrelated summary", now: now))
+        let pending = try index.pendingDigestBatches(limit: 10, now: now)
+        let outstanding = try #require(pending.first { $0.sessionID == sid1 })
+        let overview = try index.recentWorkspaceDigest(cwd: cwd, now: now)
+        try #require(try saveOverview(index, for: overview))
+        let cursor = try index.latestDigestInvalidationID()
+        let legacy = try SQLiteDB(path: index.databaseURL.path)
+        try legacy.transaction {
+            switch mutation {
+            case "hide":
+                try legacy.run("UPDATE sessions SET hidden=1 WHERE id=?", [sid1])
+            case "purge":
+                try legacy.run("DELETE FROM turns_fts WHERE session_id=?", [sid1])
+                try legacy.run("UPDATE sessions SET file_size=-1,indexed_bytes=0 WHERE id=?", [sid1])
+            case "delete":
+                try legacy.run("DELETE FROM turns_fts WHERE session_id=?", [sid1])
+                try legacy.run("DELETE FROM sessions WHERE id=?", [sid1])
+            case "missing":
+                try legacy.run("UPDATE sessions SET missing=1 WHERE id=?", [sid1])
+            default:
+                try legacy.run("UPDATE turns_fts SET prompt=? WHERE session_id=? AND turn=1", ["New prompt", sid1])
+                try legacy.run("UPDATE sessions SET indexed_bytes=indexed_bytes,turn_count=turn_count WHERE id=?", [sid1])
+            }
+        }
+
+        let current = try index.recentWorkspaceDigest(cwd: cwd, now: now)
+        #expect(current.chunks.isEmpty)
+        #expect(current.overview == nil)
+        #expect(try !index.saveDigestChunk(batch: outstanding, summary: "Stale inference", now: now))
+        #expect(try !saveOverview(index, for: overview))
+        #expect(try index.recentWorkspaceDigest(cwd: other.cwd, now: now).chunks.map(\.summary) == ["Unrelated summary"])
+        let event = try #require(index.digestInvalidations(after: cursor).last)
+        #expect(event.sessionID == sid1)
+        #expect(event.cwds == [canonicalDigestCwd(cwd)])
+        if mutation == "delete" {
+            #expect(try !index.canReadAskTranscript(sessionID: sid1, path: env.url(source).path))
+        }
+    }
+}

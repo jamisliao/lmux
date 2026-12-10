@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import LmuxTranscript
@@ -140,7 +141,9 @@ public final class SessionIndex {
         try db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;")
         try db.exec(Self.schema)
         try migrate(db)
+        try migrateDigestWorkspaceKeys(db)
         try migrateDigestTurnLookup(db)
+        try migrateLegacyDigestInvalidation(db)
         return db
     }
 
@@ -158,6 +161,7 @@ public final class SessionIndex {
       project_dir TEXT NOT NULL,
       path TEXT NOT NULL,
       cwd TEXT,
+      digest_cwd TEXT,
       first_prompt TEXT,
       custom_title TEXT,
       ai_title TEXT,
@@ -194,7 +198,25 @@ public final class SessionIndex {
       session_id UNINDEXED, turn UNINDEXED, turn_uuid UNINDEXED, ts UNINDEXED,
       tokenize='trigram'
     );
-    """ + digestSchema
+    """ + digestSchema + """
+
+    CREATE TABLE IF NOT EXISTS session_source_signatures(
+      session_id TEXT PRIMARY KEY,
+      change_time TEXT NOT NULL,
+      prefix_sha256 BLOB NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS session_source_signature_insert AFTER INSERT ON sessions BEGIN
+      DELETE FROM session_source_signatures WHERE session_id=NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS session_source_signature_update
+    AFTER UPDATE OF path,file_size,file_mtime,file_inode,indexed_bytes,tail_fp,last_turn_offset,last_turn_uuid,turn_count,agent
+    ON sessions BEGIN
+      DELETE FROM session_source_signatures WHERE session_id=NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS session_source_signature_delete AFTER DELETE ON sessions BEGIN
+      DELETE FROM session_source_signatures WHERE session_id=OLD.id;
+    END;
+    """
 
     // MARK: - Listing
 
@@ -252,12 +274,13 @@ public final class SessionIndex {
         let mtime: Double
         let inode: Int
         let indexedBytes: Int
-        let tailFP: Data?
+        let prefixHash: Data?
         let lastTurnOffset: Int?
         let lastTurnUuid: String?
         let turnCount: Int
         let missing: Bool
         let digestGeneration: Int64
+        let changeTime: String?
         var agent: SessionAgent = .claude
     }
 
@@ -268,18 +291,31 @@ public final class SessionIndex {
         let size: Int
         let mtime: Double
         let inode: Int
-        var agent: SessionAgent = .claude
+        let changeTime: String
+        let agent: SessionAgent
+
+        init?(id: String, projectDir: String, url: URL, agent: SessionAgent = .claude) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            self.id = id
+            self.projectDir = projectDir
+            self.url = url
+            self.agent = agent
+            size = Int(info.st_size)
+            inode = Int(info.st_ino)
+            mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000
+            changeTime = "\(info.st_dev):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+        }
 
         func stillMatchesSource() -> Bool {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return false }
-            return (attributes[.systemFileNumber] as? NSNumber)?.intValue == inode
-                && (attributes[.size] as? NSNumber)?.intValue == size
-                && (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 == mtime
+            guard let current = FileInfo(id: id, projectDir: projectDir, url: url, agent: agent) else { return false }
+            return current.inode == inode && current.size == size && current.mtime == mtime
+                && current.changeTime == changeTime
         }
     }
 
     /// Scans the projects root and brings the index up to date. Unchanged files
-    /// (same size and mtime) are skipped; files that only grew are parsed from their last
+    /// (same identity, size, mtime and ctime) are skipped; verified appends are parsed from their last
     /// turn onward; anything else is fully re-indexed. Sessions whose file vanished are
     /// marked missing, never dropped.
     @discardableResult
@@ -289,34 +325,36 @@ public final class SessionIndex {
         stats.scanned = files.count
         var stored: [String: Stored] = [:]
         let q = try db.prepare("""
-            SELECT s.id, path, file_size, file_mtime, file_inode, indexed_bytes, tail_fp,
-                   last_turn_offset, last_turn_uuid, turn_count, missing, agent, COALESCE(g.generation, 0)
+            SELECT s.id, path, file_size, file_mtime, file_inode, indexed_bytes, sig.prefix_sha256,
+                   last_turn_offset, last_turn_uuid, turn_count, missing, agent, COALESCE(g.generation, 0),
+                   sig.change_time
             FROM sessions s LEFT JOIN digest_session_generations g ON g.session_id=s.id
+                 LEFT JOIN session_source_signatures sig ON sig.session_id=s.id
             """)
         while try q.step() {
             stored[q.string(0) ?? ""] = Stored(
                 path: q.string(1) ?? "", size: q.int(2), mtime: q.double(3), inode: q.int(4),
-                indexedBytes: q.int(5), tailFP: q.data(6), lastTurnOffset: q.optInt(7),
+                indexedBytes: q.int(5), prefixHash: q.data(6), lastTurnOffset: q.optInt(7),
                 lastTurnUuid: q.string(8), turnCount: q.int(9), missing: q.int(10) != 0, digestGeneration: Int64(q.int(12)),
-                agent: SessionAgent(rawValue: q.string(11) ?? "") ?? .claude)
+                changeTime: q.string(13), agent: SessionAgent(rawValue: q.string(11) ?? "") ?? .claude)
         }
 
         var appendable: [(FileInfo, Stored)] = []
         var full: [(FileInfo, Int64)] = []
         for f in files {
             let old = stored[f.id]
-            if let old, !old.missing, old.path == f.url.path, old.inode == f.inode, old.size == f.size, old.mtime == f.mtime {
+            if let old, !old.missing, old.path == f.url.path, old.inode == f.inode,
+               old.size == f.size, old.mtime == f.mtime, old.changeTime == f.changeTime {
                 stats.unchanged += 1
             } else if let old, !old.missing, old.path == f.url.path, old.inode == f.inode,
-                      // >=: a previous refresh may have read lines written after its stat.
-                      f.size >= old.indexedBytes, old.indexedBytes > 0 {
+                      f.size >= old.indexedBytes, old.indexedBytes > 0, old.prefixHash != nil {
                 appendable.append((f, old))
             } else {
                 if let old, old.missing { stats.reappeared += 1 }
                 full.append((f, try old?.digestGeneration ?? digestGeneration(f.id)))
             }
         }
-        try db.transaction {
+        try withDigestSourceWrite {
             for (f, old) in appendable {
                 guard try digestGeneration(f.id) == old.digestGeneration, f.stillMatchesSource() else { continue }
                 if try appendIndex(f, old: old) {
@@ -334,7 +372,7 @@ public final class SessionIndex {
             let slice = Array(full[start..<min(start + batch, full.count)])
             try autoreleasepool {
                 let parsed = Self.parseInParallel(slice.map { $0.0 })
-                try db.transaction {
+                try withDigestSourceWrite {
                     for ((f, generation), result) in zip(slice, parsed) {
                         guard try digestGeneration(f.id) == generation, f.stillMatchesSource() else { continue }
                         if try fullIndex(f, parsed: result.get(), expectedGeneration: generation) {
@@ -345,7 +383,7 @@ public final class SessionIndex {
             }
         }
         try updateCodexTitles()
-        try db.transaction {
+        try withDigestSourceWrite {
             let seen = Set(files.map(\.id))
             // Only the agents scanned this time (no Codex home: its sessions are left alone).
             for (id, old) in stored where !old.missing && !seen.contains(id) && (old.agent == .claude || codexHome != nil) {
@@ -366,22 +404,17 @@ public final class SessionIndex {
                   let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
             for name in names where name.hasSuffix(".jsonl") {
                 let url = dir.appendingPathComponent(name)
-                guard let attrs = try? fm.attributesOfItem(atPath: url.path),
-                      attrs[.type] as? FileAttributeType == .typeRegular else { continue }
-                out.append(FileInfo(
+                guard let file = FileInfo(
                     id: String(name.dropLast(6)),
                     projectDir: dir.lastPathComponent,
-                    url: url,
-                    size: (attrs[.size] as? NSNumber)?.intValue ?? 0,
-                    mtime: (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0,
-                    inode: (attrs[.systemFileNumber] as? NSNumber)?.intValue ?? 0))
+                    url: url) else { continue }
+                out.append(file)
             }
         }
         return out
     }
 
-    /// Bytes before the indexed end that must be unchanged for the append fast path
-    /// (several lines, so it covers per-entry uuids, not just a common line suffix).
+    /// Tail bytes retained in the format understood by older indexers.
     static let fingerprintLength = 4096
 
     /// Reads `[from, EOF)` and trims to the last complete line (a line being written is
@@ -405,6 +438,19 @@ public final class SessionIndex {
     static func fingerprint(_ url: URL, endingAt end: Int) throws -> Data {
         let start = max(0, end - fingerprintLength)
         return try readRange(url, start, end - start)
+    }
+
+    static func prefixHasher(_ url: URL, endingAt end: Int) throws -> SHA256? {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        var remaining = end
+        while remaining > 0 {
+            guard let data = try file.read(upToCount: min(remaining, 1 << 20)), !data.isEmpty else { return nil }
+            hash.update(data: data)
+            remaining -= data.count
+        }
+        return hash
     }
 
     struct Chunk: Sendable {
@@ -480,6 +526,17 @@ public final class SessionIndex {
         let chunk: Chunk
         let indexedBytes: Int
         let fingerprint: Data
+        let prefixHash: Data
+
+        init(chunk: Chunk, indexedBytes: Int, url: URL) throws {
+            self.chunk = chunk
+            self.indexedBytes = indexedBytes
+            fingerprint = try SessionIndex.fingerprint(url, endingAt: indexedBytes)
+            guard let prefix = try SessionIndex.prefixHasher(url, endingAt: indexedBytes) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            prefixHash = Data(prefix.finalize())
+        }
     }
 
     /// A first index streams the file (`Transcript.outline`): a 60MB transcript of tool output
@@ -488,8 +545,7 @@ public final class SessionIndex {
         if agent == .codex { return try parseCodexFile(url) }
         return try autoreleasepool {
             let o = try Transcript.outline(url)
-            return Parsed(chunk: parse(o.transcript, lineLengths: o.lineLengths), indexedBytes: o.bytes,
-                          fingerprint: try fingerprint(url, endingAt: o.bytes))
+            return try Parsed(chunk: parse(o.transcript, lineLengths: o.lineLengths), indexedBytes: o.bytes, url: url)
         }
     }
 
@@ -510,13 +566,19 @@ public final class SessionIndex {
     }
 
     func fullIndex(_ f: FileInfo, parsed: Parsed? = nil, expectedGeneration: Int64) throws -> Bool {
-        let p = try parsed ?? Self.parseFile(f.url, agent: f.agent)
+        guard f.stillMatchesSource() else { return false }
+        let result = Result { try parsed ?? Self.parseFile(f.url, agent: f.agent) }
         guard try digestGeneration(f.id) == expectedGeneration, f.stillMatchesSource() else { return false }
+        let p = try result.get()
         let c = p.chunk
         let cwd = Self.pickCwd(c.cwds, projectDir: f.projectDir)
-        if let source = try digestSource(f.id) {
-            if canonicalDigestCwd(source.cwd ?? "") != canonicalDigestCwd(cwd ?? "") ||
-                source.path != f.url.path || source.inode != f.inode {
+        let source = try digestSource(f.id)
+        let previousDigestCwd = Self.indexedDigestCwd(raw: source?.cwd, stored: source?.digestCwd)
+        let digestCwd = source != nil && source?.cwd == cwd
+            ? previousDigestCwd
+            : canonicalDigestCwd(cwd ?? "")
+        if let source {
+            if previousDigestCwd != digestCwd || source.path != f.url.path || source.inode != f.inode {
                 try invalidateDigest(forSessionID: f.id)
             } else if let changed = try firstChangedDigestTurn(sessionID: f.id, in: c.turns) {
                 try invalidateDigest(forSessionID: f.id, fromTurn: changed)
@@ -526,12 +588,12 @@ public final class SessionIndex {
         try insertTurns(c.turns, sessionId: f.id, base: 0)
         let (fp, indexedBytes) = (p.fingerprint, p.indexedBytes)
         try db.run("""
-            INSERT INTO sessions(id, project_dir, path, cwd, first_prompt, custom_title, ai_title, summary,
+            INSERT INTO sessions(id, project_dir, path, cwd, digest_cwd, first_prompt, custom_title, ai_title, summary,
               created, updated, turn_count, git_branch, file_size, file_mtime, file_inode, indexed_bytes,
               tail_fp, last_turn_offset, last_turn_uuid, missing, agent, hidden)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
             ON CONFLICT(id) DO UPDATE SET project_dir=excluded.project_dir, path=excluded.path,
-              cwd=excluded.cwd, first_prompt=excluded.first_prompt, custom_title=excluded.custom_title,
+              cwd=excluded.cwd, digest_cwd=excluded.digest_cwd, first_prompt=excluded.first_prompt, custom_title=excluded.custom_title,
               ai_title=excluded.ai_title, summary=excluded.summary, created=excluded.created,
               updated=excluded.updated, turn_count=excluded.turn_count, git_branch=excluded.git_branch,
               file_size=excluded.file_size, file_mtime=excluded.file_mtime, file_inode=excluded.file_inode,
@@ -539,13 +601,14 @@ public final class SessionIndex {
               last_turn_offset=excluded.last_turn_offset, last_turn_uuid=excluded.last_turn_uuid, missing=0,
               agent=excluded.agent
             """, [
-                f.id, f.projectDir, f.url.path, cwd,
+                f.id, f.projectDir, f.url.path, cwd, digestCwd,
                 c.turns.first.map { Self.norm($0.prompt) }, c.customTitle, c.aiTitle, c.summary,
                 (c.firstTimestamp?.timeIntervalSince1970) ?? f.mtime,
                 (c.lastTimestamp?.timeIntervalSince1970) ?? f.mtime,
                 c.turns.count, c.gitBranch, f.size, f.mtime, f.inode, indexedBytes, fp,
                 c.lastTurnOffset, c.turns.last?.uuid, f.agent.rawValue, c.internalSession,
             ])
+        try recordSourceSignature(f, prefixHash: p.prefixHash)
         try finishDigestTurnProjection(for: f.id)
         try reconcileDigestRewinds(f, parsed: p)
         return true
@@ -559,14 +622,21 @@ public final class SessionIndex {
         if try hasDigestRewind(f.id) { return false }
         // An older writer may have indexed a prefix that never entered the lookup table.
         if try digestTurnProjectionNeedsRepair(for: f.id) { return false }
-        guard try Self.fingerprint(f.url, endingAt: old.indexedBytes) == old.tailFP else { return false }
+        let signature = try db.prepare("SELECT change_time,prefix_sha256 FROM session_source_signatures WHERE session_id=?")
+        try signature.bind([f.id])
+        guard let oldHash = old.prefixHash, try signature.step(), signature.string(0) == old.changeTime,
+              signature.data(1) == oldHash else { return false }
+        guard var prefix = try Self.prefixHasher(f.url, endingAt: old.indexedBytes),
+              Data(prefix.finalize()) == oldHash else { return false }
         let start = old.lastTurnUuid != nil ? (old.lastTurnOffset ?? -1) : old.indexedBytes
         guard start >= 0, start <= old.indexedBytes else { return false }
         let data = try Self.readCompleteLines(f.url, from: start)
         let newEnd = start + data.count
         guard newEnd > old.indexedBytes else {
             // Only a partial line was added; remember size/mtime, nothing to index yet.
+            guard f.stillMatchesSource() else { return false }
             try db.run("UPDATE sessions SET file_size=?, file_mtime=? WHERE id=?", [f.size, f.mtime, f.id])
+            try recordSourceSignature(f, prefixHash: oldHash)
             return true
         }
         let c = f.agent == .codex ? Self.parseCodex(data, at: start) : Self.parse(data)
@@ -576,8 +646,13 @@ public final class SessionIndex {
             guard c.turns.first?.uuid == lastUuid else { return false }
             base = old.turnCount - 1
         }
+        // Extend the verified prefix using the same complete lines read for parsing.
+        prefix.update(data: data.suffix(newEnd - old.indexedBytes))
+        let prefixHash = Data(prefix.finalize())
+        let tail = try Self.fingerprint(f.url, endingAt: newEnd)
+        guard f.stillMatchesSource() else { return false }
 
-        let cur = try db.prepare("SELECT cwd, first_prompt, last_turn_offset FROM sessions WHERE id=?")
+        let cur = try db.prepare("SELECT cwd, first_prompt, last_turn_offset, digest_cwd FROM sessions WHERE id=?")
         try cur.bind([f.id])
         _ = try cur.step()
         let oldCwd = cur.string(0)
@@ -587,7 +662,9 @@ public final class SessionIndex {
            oldCwd == nil || Self.projectDirectoryName(forCwd: picked) == f.projectDir {
             cwd = picked
         }
-        if canonicalDigestCwd(oldCwd ?? "") != canonicalDigestCwd(cwd ?? "") {
+        let previousDigestCwd = Self.indexedDigestCwd(raw: oldCwd, stored: cur.string(3))
+        let digestCwd = oldCwd == cwd ? previousDigestCwd : canonicalDigestCwd(cwd ?? "")
+        if previousDigestCwd != digestCwd {
             try invalidateDigest(forSessionID: f.id)
         } else if old.lastTurnUuid != nil,
                   let changed = try firstChangedDigestTurn(sessionID: f.id, in: c.turns, startingAt: old.turnCount) {
@@ -599,21 +676,27 @@ public final class SessionIndex {
         try insertTurns(c.turns, sessionId: f.id, base: base)
         let firstPrompt = cur.string(1) ?? c.turns.first.map { Self.norm($0.prompt) }
         let lastTurnOffset = c.lastTurnOffset.map { start + $0 } ?? cur.optInt(2)
-        let fp = try Self.fingerprint(f.url, endingAt: newEnd)
         try db.run("""
-            UPDATE sessions SET cwd=?, first_prompt=?,
+            UPDATE sessions SET cwd=?, digest_cwd=?, first_prompt=?,
               custom_title=COALESCE(?, custom_title), ai_title=COALESCE(?, ai_title), summary=COALESCE(?, summary),
               updated=COALESCE(?, updated), turn_count=?, git_branch=COALESCE(?, git_branch),
               file_size=?, file_mtime=?, indexed_bytes=?, tail_fp=?, last_turn_offset=?,
               last_turn_uuid=COALESCE(?, last_turn_uuid)
             WHERE id=?
             """, [
-                cwd, firstPrompt, c.customTitle, c.aiTitle, c.summary,
+                cwd, digestCwd, firstPrompt, c.customTitle, c.aiTitle, c.summary,
                 c.lastTimestamp?.timeIntervalSince1970, base + c.turns.count, c.gitBranch,
-                f.size, f.mtime, newEnd, fp, lastTurnOffset, c.turns.last?.uuid, f.id,
+                f.size, f.mtime, newEnd, tail, lastTurnOffset, c.turns.last?.uuid, f.id,
             ])
+        try recordSourceSignature(f, prefixHash: prefixHash)
         try finishDigestTurnProjection(for: f.id)
         return true
+    }
+
+    private func recordSourceSignature(_ file: FileInfo, prefixHash: Data) throws {
+        // The sessions write clears any older signature, including writes from older lmux processes.
+        try db.run("INSERT INTO session_source_signatures(session_id,change_time,prefix_sha256) VALUES(?,?,?)",
+                   [file.id, file.changeTime, prefixHash])
     }
 
     static func norm(_ s: String) -> String { s.precomposedStringWithCanonicalMapping }
@@ -739,16 +822,17 @@ public final class SessionIndex {
 
     // MARK: - Soft delete
 
-    /// Hide a session from the list and search. Its transcript is archived first: nothing
-    /// in lmux points at it any more, so Claude's cleanup would be the end of it.
-    public func setHidden(_ id: String, _ hidden: Bool = true) throws {
-        try db.transaction {
+    /// Hide a session from the list and search, then archive its transcript for retention.
+    /// Publish the commit before the archive touches the filesystem.
+    public func setHidden(_ id: String, _ hidden: Bool = true, onCommit: () -> Void = {}) throws {
+        try withDigestSourceWrite {
             guard let source = try digestSource(id) else { throw SessionIndexError.notFound(id) }
             if source.hidden != hidden {
                 try invalidateDigest(forSessionID: id)
                 try db.run("UPDATE sessions SET hidden=? WHERE id=?", [hidden, id])
             }
         }
+        onCommit()
         if hidden, archiveDirectory != nil, let r = try? session(id), !r.isArchived, r.agent == .claude { _ = try? archive(id) }
     }
 
@@ -857,7 +941,7 @@ public final class SessionIndex {
            FileManager.default.fileExists(atPath: a.path), isInside(a, root) {
             try FileManager.default.removeItem(at: a)
         }
-        try db.transaction {
+        try withDigestSourceWrite {
             try invalidateDigest(forSessionID: id)
             try deleteIndexedTurns(sessionID: id)
             try db.run("""
@@ -882,8 +966,8 @@ public final class SessionIndex {
     /// tool results) and lmux's archived copy to the macOS Trash (recoverable; nothing is
     /// unlinked), then drops the session from the index. Returns the items' Trash URLs.
     @discardableResult
-    public func moveToTrash(_ id: String) throws -> [URL] {
-        try moveToTrash(id, movingItem: Self.trashItem)
+    public func moveToTrash(_ id: String, onCommit: () -> Void = {}) throws -> [URL] {
+        try moveToTrash(id, onCommit: onCommit, movingItem: Self.trashItem)
     }
 
     /// IDs with remaining Trash work, even after the corresponding session rows have been removed.
@@ -912,7 +996,7 @@ public final class SessionIndex {
         return result.map { $0 as URL }
     }
 
-    func moveToTrash(_ id: String, movingItem: (URL) throws -> URL?) throws -> [URL] {
+    func moveToTrash(_ id: String, onCommit: () -> Void = {}, movingItem: (URL) throws -> URL?) throws -> [URL] {
         // An explicit delete removes the History row even when the transcript is
         // missing. With no indexed row, allow a same-ID retry.
         guard let r = try session(id) else {
@@ -944,7 +1028,7 @@ public final class SessionIndex {
         if hasTranscript, let url = try movingItem(jsonl) {
             trashed.append(url)
         }
-        try db.transaction {
+        try withDigestSourceWrite {
             try invalidateDigest(forSessionID: id, path: jsonl.path)
             try rememberRemovedDigestSource(id, path: jsonl.path)
             try deleteIndexedTurns(sessionID: id)
@@ -959,6 +1043,7 @@ public final class SessionIndex {
                     """, [id, item.url.path, item.archived, item.device, item.inode])
             }
         }
+        onCommit()
         return trashed + (try finishPendingTrash(id, movingItem: movingItem) ?? [])
     }
 
